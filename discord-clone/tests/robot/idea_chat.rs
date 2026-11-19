@@ -990,3 +990,79 @@ fn a_members_name_on_a_message_takes_the_colour_of_their_role(_app: &mut App) {
     }
     shot(&mut browser_b.app, "chat-member-name-colour");
 }
+
+// ---- message search ----------------------------------------------------------
+//
+// The bridge maps RWND's `search_messages` onto idea-chat's `search(scope,
+// query)` verb: the server answers one page of hits from the channels the
+// CALLER may read, so B's search never sees the locked channel's message
+// even though the same word is in both.
+
+#[robot_test(suites = idea_chat)]
+fn a_search_finds_only_the_channels_the_caller_can_read(_app: &mut App) {
+    // idea-chat's admin mask: the one bit its `channel_access` gate asks.
+    const ADMIN: u64 = 1 << 63;
+
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-search-a");
+    let mut browser_b = open_chat_browser("chat-search-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Search Hq ");
+    create_server(&mut browser_a.app, &server);
+    let space = space_of(&server);
+
+    // A private channel: added through the owner's menu (which selects it)
+    // and locked to admins with the channel's own verb, so a plain member
+    // may see the row but not read it.
+    let private = fresh_name("vault");
+    add_text_channel(&mut browser_a.app, &private);
+    let lounge = db_row(&format!(
+        "select c.id from channels c where c.space_id::text = {} and c.name = {}",
+        q(&space), q(&private)));
+    let topic = db_row(&format!(
+        "select c.topic from channels c where c.id::text = {}", q(&lounge)));
+
+    // Three messages, the word in two. The lounge message is posted while
+    // the channel is still open — a locked row is not clickable — and then
+    // the channel is locked to admins, so only the reader's own access
+    // decides whether the hit surfaces.
+    browser_a.app.text("lounge").click();
+    browser_a.app.set_timeout(WAIT);
+    send(&mut browser_a.app, "zephyrword in the private lounge");
+    let in_lounge = db_row(&format!(
+        "select count(m.id) from messages m where m.channel_id::text = {} and m.body = {}",
+        q(&lounge), q(&"zephyrword in the private lounge")));
+    assert_eq!(in_lounge, "1", "the private message never landed in #lounge");
+
+    chat_srv("update_channel".to_string(),
+        vec![json!(lounge), json!(private), json!(topic), json!(null), json!(ADMIN), json!(ADMIN)],
+        &a.session);
+
+    browser_a.app.text("general").click();
+    browser_a.app.set_timeout(WAIT);
+    send(&mut browser_a.app, "zephyrword in the open");
+    send(&mut browser_a.app, "a third note with no match");
+
+    // B joins the same server as a plain member.
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A reads both channels: the search shows both hits.
+    let word = "zephyrword";
+    browser_a.app.test_id("message-search").fill(word);
+    browser_a.app.test_id("message-search").press_key("Enter");
+    let both = eventually(20, || browser_a.app.text("2 results").count() > 0);
+    assert!(both, "A's search never reported the two hits");
+    browser_a.app.text("private lounge").assert_visible();
+
+    // B cannot read #lounge: the same search answers one hit, and the
+    // locked channel's message never comes to B's page.
+    browser_b.app.test_id("message-search").fill(word);
+    browser_b.app.test_id("message-search").press_key("Enter");
+    let one = eventually(20, || browser_b.app.text("1 result").count() > 0);
+    assert!(one, "B's search never reported its single readable hit");
+    browser_b.app.text("zephyrword in the open").assert_visible();
+    browser_b.app.text("private lounge").assert_hidden();
+    shot(&mut browser_a.app, "chat-search-a");
+    shot(&mut browser_b.app, "chat-search-b");
+}
