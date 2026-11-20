@@ -23,6 +23,7 @@ use crate::backend::idea_chat::model;
 use crate::backend::idea_chat::model::{Down, Up, Window};
 use crate::backend::idea_chat::idmap;
 use crate::backend::idea_chat::client;
+use crate::backend::idea_chat::emoji;
 
 // --- the reducer's world ---------------------------------------------------
 
@@ -465,7 +466,7 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
     let world = snapshot();
     let content = readable_body(&message.body, &world);
     let mentioned = mentioned_ids(&message, &world);
-    let viewer = match world.me {
+    let viewer = match &world.me {
         Some(me) => me.user.id,
         None => message.author,
     };
@@ -516,7 +517,10 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
         reactions,
         attachments,
         embeds: Vec::new(),
-        sticker: None,
+        sticker: match message.sticker {
+            Some(sticker) => emoji::sticker_copy(&world, sticker),
+            None => None,
+        },
         seq: next_frame_seq(),
     }
 }
@@ -637,12 +641,13 @@ async fn client_send(channel_id: i64, content: String, reply_to_message_id: Opti
         None => Value::Null,
     });
     args.push(client::arg(uploads));
-    // Stickers are RWND-only: a sticker send has no idea-chat counterpart and
-    // the server refuses an empty body, so a sticker-only send fails there.
-    match sticker_id {
-        Some(_) => Err(model::not_supported()),
-        None => client::call_as::<Message>("send", args).await,
-    }
+    // The sticker rides as its id; a sticker-only message is allowed here,
+    // and the server checks it is one of the space's.
+    args.push(match sticker_id {
+        Some(id) => client::arg(wire_of(id)),
+        None => Value::Null,
+    });
+    client::call_as::<Message>("send", args).await
 }
 
 async fn client_edit(message_id: i64, content: String) -> Result<Message, ServerError> {

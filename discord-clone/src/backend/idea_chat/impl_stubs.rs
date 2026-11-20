@@ -1,8 +1,9 @@
 //! The RWND-only areas with no counterpart on this server's model:
-//! notification settings, custom emoji, stickers, the GIF service, the
-//! custom role system, channel permissions, custom themes — all answer the
-//! shared refusal. Text search is not stubbed: idea-chat's `search` RPC
-//! covers it, so it maps here.
+//! notification settings, the GIF service, the custom role system, channel
+//! permissions, custom themes — all answer the shared refusal. Custom emoji
+//! and stickers are not stubbed: the `spaces` expression verbs cover them
+//! (see `emoji.rs`). Text search is not stubbed either: idea-chat's `search`
+//! RPC covers it, so it maps here.
 
 use crate::backend::*;
 use crate::backend::idea_chat::{client, live, model};
@@ -15,35 +16,6 @@ impl NotificationsApi for IdeaChatBackend {
     }
 
     async fn set_notification_setting(_setting: NotificationSetting) -> Result<NotificationSetting, ServerError> {
-        Err(model::not_supported())
-    }
-}
-
-impl StickersApi for IdeaChatBackend {
-    async fn list_stickers(_server_id: i64) -> Result<Vec<Sticker>, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn upload_sticker(
-        _server_id: i64,
-        _name: String,
-        _description: String,
-        _related_emoji: String,
-        _data_url: String,
-    ) -> Result<Sticker, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn edit_sticker(
-        _sticker_id: i64,
-        _name: String,
-        _description: String,
-        _related_emoji: String,
-    ) -> Result<Sticker, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn delete_sticker(_sticker_id: i64) -> Result<(), ServerError> {
         Err(model::not_supported())
     }
 }
