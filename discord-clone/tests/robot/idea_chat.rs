@@ -43,9 +43,7 @@
 //! proves it holds.
 //!
 //! A row that cannot work over idea-chat yet, written and marked ignored:
-//! `a_server_tile_carries_an_unread_badge` (the rail's server tile draws no
-//! unread marker in the app at all — the channel rows do, which the unread
-//! test covers). Uploads need an object store: the wrapper gives the chat
+//! uploads need an object store: the wrapper gives the chat
 //! server the host's Garage (`~/s3.env`), and `an_image_attachment_shows_in_both_browsers`
 //! pushes an image through the whole path.
 
@@ -819,11 +817,61 @@ fn unread_badges_show_on_the_channel_row(_app: &mut App) {
 }
 
 #[robot_test(suites = idea_chat)]
-#[ignore = "the app draws no unread marker on the rail's server tile: the tile renders its face and the active pill only, so a server-level badge is a screen feature, not a backend gap — the channel-row badge above covers what the chat state can feed"]
 fn a_server_tile_carries_an_unread_badge(_app: &mut App) {
-    // The scenario is `unread_badges_show_on_the_channel_row` (a second channel, a message in the other one). If the rail
-    // ever grows a server badge, this is where its test_id assertion belongs. (A tagged test is a module, so it can no
-    // longer be called from another test.)
+    // A sits on a second server while B posts in the FIRST server's
+    // #general, so the first server is unread for A and not the open one:
+    // its rail tile carries the white unread dot (a plain unread), and no
+    // mention pill.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-rail-a");
+    let mut browser_b = open_chat_browser("chat-rail-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let first = fresh_name("Rail One ");
+    create_server(&mut browser_a.app, &first);
+    let code = mint_invite(&mut browser_a.app);
+    // A moves on to a second server, so the first one is a tile it is not
+    // looking at.
+    create_server(&mut browser_a.app, &fresh_name("Rail Two "));
+    join_by_code(&mut browser_b.app, &code);
+    send(&mut browser_b.app, "from the other server");
+
+    browser_a.app.test_id("rail-unread-dot").assert_visible();
+    browser_a.app.test_id("rail-mention-badge").assert_count(0);
+    shot(&mut browser_a.app, "chat-rail-unread-dot");
+
+    // Opening the first server clears its tile: entering selects its
+    // #general, whose open resets the unread counts.
+    browser_a.app.test_id("rail-server").nth(0).click();
+    browser_a.app.set_timeout(WAIT);
+    browser_a.app.text(&first).assert_visible();
+    browser_a.app.test_id("rail-unread-dot").assert_hidden();
+    browser_a.app.test_id("rail-mention-badge").assert_count(0);
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_rail_tile_counts_the_unread_mentions(_app: &mut App) {
+    // A sits on a second server while B posts an `@everyone` mention in the
+    // FIRST server's #general: that tile's badge is the red mention pill
+    // carrying the count, not the plain white dot.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-rail-mention-a");
+    let mut browser_b = open_chat_browser("chat-rail-mention-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let first = fresh_name("Rail Mention One ");
+    create_server(&mut browser_a.app, &first);
+    let code = mint_invite(&mut browser_a.app);
+    create_server(&mut browser_a.app, &fresh_name("Rail Mention Two "));
+    join_by_code(&mut browser_b.app, &code);
+    browser_b.app.test_id("composer").fill("@everyone rail tally");
+    browser_b.app.test_id("composer").press_key("Enter");
+    browser_b.app.text("rail tally").assert_visible();
+
+    eventually(20, || browser_a.app.test_id("rail-mention-badge").count() > 0);
+    browser_a.app.test_id("rail-mention-badge").assert_visible();
+    browser_a.app.text("rail tally").within(Selector::test_id("rail-mention-badge")).assert_visible();
+    shot(&mut browser_a.app, "chat-rail-mention-badge");
 }
 
 #[robot_test(suites = idea_chat)]
