@@ -37,6 +37,30 @@ fn cursor() -> &'static std::sync::Mutex<Cursor> {
     CURSOR.get_or_init(Default::default)
 }
 
+/// An upload id → its `Attachment.url` (`/f/<key>`), remembered for the
+/// emoji and sticker records, whose `upload` ids carry no url of their own:
+/// the bytes only ever ride the wire as the upload id, so the url a client
+/// uploaded under is kept in this session's holder — one entry per upload,
+/// written as its triplet finishes. An id another client uploaded has no url
+/// here (the key is random, so it is not derivable); those records then draw
+/// the `:name:` / name fallback until a url-capable snapshot rev lands.
+static UPLOAD_URLS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Id, String>>> = std::sync::OnceLock::new();
+
+fn upload_urls() -> &'static std::sync::Mutex<std::collections::HashMap<Id, String>> {
+    UPLOAD_URLS.get_or_init(Default::default)
+}
+
+/// An absolute image URL for an upload id: the remembered `/f/<key>` when this
+/// browser uploaded it, else the empty string — the picker's fallback to the
+/// `:name:` word. The key is random, so an id another client uploaded has no
+/// url here.
+pub(crate) fn file_url(upload: Id) -> String {
+    match upload_urls().lock().map(move |urls| urls.get(&upload).cloned()).unwrap_or_else(move |p| p.into_inner().get(&upload).cloned()) {
+        None => "".to_string(),
+        Some(url) => client::origin() + url.as_str(),
+    }
+}
+
 /// Who has reacted with what, per message. The app applies a reaction frame's `count` as the emoji's TOTAL (and a total of 0
 /// drops the pill), but idea-chat's `ReactionChanged` event names one user and carries no total. So the sets are seeded from
 /// every message row that crosses (history and live rows carry the full lists) and moved by each event, and the frame says
@@ -691,16 +715,8 @@ pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, pur
     // The expression caps are small enough to check before the round-trip:
     // refuse the same way the server words it so a too-large upload never
     // PUTs a slot. The server re-checks and its refusal rides through anyway.
-    match purpose {
-        model::Purpose::Emoji => match bytes.len() <= chat_model::expressions::EMOJI_MAX_BYTES {
-            false => return Err(ServerError::failed("Files can be up to 256 KiB.")),
-            true => {},
-        },
-        model::Purpose::Sticker => match bytes.len() <= chat_model::expressions::STICKER_MAX_BYTES {
-            false => return Err(ServerError::failed("Files can be up to 512 KiB.")),
-            true => {},
-        },
-        _ => {},
+    if let Some(refusal) = purpose.size_refusal(bytes.len()) {
+        return Err(refusal);
     }
     let mut args = Vec::new();
     args.push(client::arg(name));
@@ -720,9 +736,17 @@ pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, pur
     finish.push(client::arg(upload_id));
     finish.push(Value::Null);
     finish.push(Value::Null);
-    match client::post("finish_upload", finish).await {
+    // `finish_upload` answers the `Attachment` whose `url` (`/f/<key>`) is the
+    // upload's capability — the only place a fetchable url for the bytes ever
+    // appears, so it is remembered against the id: an emoji's or sticker's
+    // `upload` id on the snapshot carries no url of its own.
+    match client::call_as::<chat_model::Attachment>("finish_upload", finish).await {
         Err(e) => Err(e),
-        Ok(_) => Ok(upload_id),
+        Ok(attachment) => {
+            upload_urls().lock().unwrap_or_else(move |p| p.into_inner())
+                .insert(upload_id, attachment.url.clone());
+            Ok(upload_id)
+        },
     }
 }
 
@@ -873,6 +897,7 @@ mod tests {
                 thread: None,
                 mentions: Vec::new(),
                 mentions_everyone: false,
+                sticker: None,
                 at: 1_700_000_000_000,
                 edited_at: None,
             }
@@ -908,6 +933,7 @@ mod tests {
                 thread: None,
                 mentions: Vec::new(),
                 mentions_everyone: false,
+                sticker: None,
                 at: 1_700_000_000_000,
                 edited_at: Some(1_700_000_005_000),
             }
@@ -1122,14 +1148,14 @@ mod tests {
                     id: uid(100), channel: uid(10), author: uid(7),
                     kind: MessageKind::Text, body: "one".to_string(),
                     attachments: Vec::new(), reply_to: None, reactions: Vec::new(),
-                    thread: None, mentions: Vec::new(), mentions_everyone: false,
+                    thread: None, mentions: Vec::new(), mentions_everyone: false, sticker: None,
                     at: 1_700_000_000_000, edited_at: None,
                 },
                 Message {
                     id: uid(101), channel: uid(10), author: uid(8),
                     kind: MessageKind::Text, body: "two".to_string(),
                     attachments: Vec::new(), reply_to: None, reactions: Vec::new(),
-                    thread: None, mentions: Vec::new(), mentions_everyone: false,
+                    thread: None, mentions: Vec::new(), mentions_everyone: false, sticker: None,
                     at: 1_700_000_001_000, edited_at: None,
                 },
             ],

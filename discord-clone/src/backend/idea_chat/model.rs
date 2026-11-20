@@ -78,6 +78,24 @@ pub enum Purpose {
     Sticker,
 }
 
+impl Purpose {
+    /// The client-side cap for this use, from `chat_model::expressions`: an
+    /// over-cap upload earns the same text `begin_upload` words for it, so a
+    /// too-large image never PUTs a slot the server will refuse. The server
+    /// re-checks and its own refusal rides through anyway.
+    pub(crate) fn size_refusal(self, size: usize) -> Option<ServerError> {
+        let limit = match self {
+            Purpose::Emoji => chat_model::expressions::EMOJI_MAX_BYTES,
+            Purpose::Sticker => chat_model::expressions::STICKER_MAX_BYTES,
+            _ => return None,
+        };
+        if size <= limit {
+            return None;
+        }
+        Some(ServerError::failed(format!("Files can be up to {} KiB.", limit / 1024)))
+    }
+}
+
 /// Where an upload's bytes go: `begin_upload` answers this, the PUT runs
 /// against `put_url`, then `finish_upload(id, …)` closes the triplet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
