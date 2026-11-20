@@ -99,6 +99,10 @@ pub(super) struct ShellState {
     pub(super) pinned_revision: Signal<u32>,
     pub(super) profile_mode: Signal<bool>,
     pub(super) rail_unread: Rc<RefCell<HashMap<i64, (i64, i64)>>>,
+    // Which live server a channel id belongs to (channel_id -> server_id):
+    // lets the rail sum the per-channel unread map into per-server tallies
+    // for the tile badges.
+    pub(super) unread_channel_server: Rc<RefCell<HashMap<i64, i64>>>,
     pub(super) rc_busy: Signal<bool>,
     pub(super) rc_cid: Signal<Option<i64>>,
     pub(super) rc_err: Signal<String>,
@@ -170,6 +174,7 @@ pub(super) fn enter_live_server(
     let lmem = s.live_members;
     let buf = unread_buf;
     let rev = s.live_unread_rev;
+    let owner = s.unread_channel_server;
     runtime_core::spawn_then_in(
         &crate::app::shell_alive(),
         async move {
@@ -191,6 +196,15 @@ pub(super) fn enter_live_server(
                 rev.set(rev.get() + 1);
             }
             if let Some(channels) = channels {
+                // Record which server these channels belong to, so the rail
+                // can sum the per-channel unread map into per-server tallies
+                // for its tile badges.
+                {
+                    let mut own = owner.borrow_mut();
+                    for c in channels.iter() {
+                        own.insert(c.id, sid);
+                    }
+                }
                 let first = channels
                     .iter()
                     .find(|c| c.kind == "text")

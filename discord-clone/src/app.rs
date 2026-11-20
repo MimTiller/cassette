@@ -729,6 +729,12 @@ fn app_shell(authed: Signal<bool>) -> Element {
     // sidebar `switch` key — exactly the `live_mention_rev` idiom.
     let live_unread: Rc<RefCell<HashMap<i64, (i64, i64)>>> = Rc::new(RefCell::new(HashMap::new()));
     let live_unread_rev: Signal<u32> = signal(0);
+    // Which live server a channel row belongs to (channel_id -> server_id),
+    // filled from the entry fetch's channel list and from the `server_id`
+    // every live `Message` frame carries. The rail sums `live_unread` per
+    // server through it for its tile badges.
+    let unread_channel_server: Rc<RefCell<HashMap<i64, i64>>> =
+        Rc::new(RefCell::new(HashMap::new()));
     // A second `Rc` handle for the rail's live-section fetch closure: both
     // that `move` closure and the sidebar `switch`'s `move` render closure
     // need the map, and `Rc` is not `Copy`, so each captures its own clone
@@ -863,6 +869,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         let jv_restore = joined_voice.clone();
         let lunread = rail_unread.clone();
         let lunread_rev = live_unread_rev.clone();
+        let lunread_owner = unread_channel_server.clone();
         // The live list's scroll state re-arms for the restored channel exactly
         // as the channel-row select handler does (the pane starts "following
         // the live tail" at the bottom, and the fresh pane's `on_handle` gets
@@ -954,6 +961,17 @@ fn app_shell(authed: Signal<bool>) -> Element {
                     buf.borrow_mut()
                         .extend(counts.into_iter().map(|c| (c.channel_id, (c.count, c.unread_mentions))));
                     lunread_rev.set(lunread_rev.get() + 1);
+                }
+                if let Ok(chs) = &channels {
+                    // Record which server these channels belong to, so the rail
+                    // can sum the per-channel unread map into per-server tallies
+                    // for its tile badges.
+                    {
+                        let mut own = lunread_owner.borrow_mut();
+                        for c in chs.iter() {
+                            own.insert(c.id, sid);
+                        }
+                    }
                 }
                 lkick.set(None);
                 lbcm.set(None);
@@ -1521,6 +1539,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         pinned_revision: pinned_revision.clone(),
         profile_mode: profile_mode.clone(),
         rail_unread: rail_unread.clone(),
+        unread_channel_server: unread_channel_server.clone(),
         rc_busy: rc_busy.clone(),
         rc_cid: rc_cid.clone(),
         rc_err: rc_err.clone(),

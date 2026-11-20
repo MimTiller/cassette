@@ -10,7 +10,7 @@ pub(super) struct GatewayEffectsParts {
 }
 
 pub(super) fn build(s: &ShellState) -> GatewayEffectsParts {
-    let ShellState { active_live_channel, active_live_server, friends_snap, gateway, joined_voice, has_more_earlier, live_attachments, live_channels, live_delete_confirm, live_edit_text, live_editing, live_members, live_mention_rev, live_mentioned, live_messages, live_presence, live_presence_rev, live_revision, live_servers, live_typing, live_typing_rev, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, load_busy, notif_level, notif_toast_body, notif_toast_title, notif_toast_visible, reaction_rev, reactions, send_failed, user_status, .. } = s.clone();
+    let ShellState { active_live_channel, active_live_server, friends_snap, gateway, joined_voice, has_more_earlier, live_attachments, live_channels, live_delete_confirm, live_edit_text, live_editing, live_members, live_mention_rev, live_mentioned, live_messages, live_presence, live_presence_rev, live_revision, live_servers, live_typing, live_typing_rev, live_unread, live_unread_rev, unread_channel_server, live_voice_roster, live_voice_rev, load_busy, notif_level, notif_toast_body, notif_toast_title, notif_toast_visible, reaction_rev, reactions, send_failed, user_status, .. } = s.clone();
     // Realtime gateway: the signed session token authenticates the connect
     // (the backend verifies it). Declared above (before the auto-enter
     // effect) so that effect can send the restored channel's initial
@@ -79,6 +79,7 @@ pub(super) fn build(s: &ShellState) -> GatewayEffectsParts {
     let open_chan = active_live_channel.clone();
     let unread_live = live_unread.clone();
     let unread_live_rev = live_unread_rev.clone();
+    let unread_owner = unread_channel_server.clone();
     let my_id = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
     let typing_buf = live_typing.clone();
     let typing_rev = live_typing_rev.clone();
@@ -224,6 +225,13 @@ pub(super) fn build(s: &ShellState) -> GatewayEffectsParts {
                 // the entry to `(0, 0)` (the effect below), so a frame landing
                 // after the reset just re-adds it.
                 if *new && open_chan.get() != Some(*channel_id) {
+                    // The frame names the server its channel lives on, so a
+                    // channel that was never in the entered server's list
+                    // (another server's channel, delivering to this viewer)
+                    // still records its owner for the rail's per-server sums.
+                    if *server_id != 0 {
+                        unread_owner.borrow_mut().insert(*channel_id, *server_id);
+                    }
                     let mut map = unread_live.borrow_mut();
                     let entry = map.entry(*channel_id).or_insert((0, 0));
                     entry.0 += 1;
