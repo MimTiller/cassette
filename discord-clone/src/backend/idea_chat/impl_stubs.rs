@@ -1,5 +1,5 @@
 //! The RWND-only areas with no counterpart on this server's model:
-//! notification settings, custom emoji, stickers, the GIF service, the
+//! custom emoji, stickers, the GIF service, the
 //! custom role system, channel permissions, custom themes — all answer the
 //! shared refusal. Text search is not stubbed: idea-chat's `search` RPC
 //! covers it, so it maps here.
@@ -8,16 +8,6 @@ use crate::backend::*;
 use crate::backend::idea_chat::{client, live, model};
 use chat_model::{Id, Message};
 use discord_server::search::{Query, Has, SearchHit};
-
-impl NotificationsApi for IdeaChatBackend {
-    async fn notification_settings(_server_id: Option<i64>) -> Result<Vec<NotificationSetting>, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn set_notification_setting(_setting: NotificationSetting) -> Result<NotificationSetting, ServerError> {
-        Err(model::not_supported())
-    }
-}
 
 impl EmojiApi for IdeaChatBackend {
     async fn list_server_emoji(_server_id: i64) -> Result<Vec<ServerEmoji>, ServerError> {

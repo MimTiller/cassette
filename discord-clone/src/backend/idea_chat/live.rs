@@ -231,6 +231,14 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         Event::KeyRequested { .. } => {},
         Event::KeyDelivered { .. } => {},
         Event::MutedChanged { .. } => {},
+        // The person's whole notification setting set restated (one of their other sessions changed a row). The folded state
+        // already holds it; RWND re-reads its preferences when a `RolesChanged` frame reaches the server on screen, so each
+        // space the person is in gets that frame.
+        Event::NotificationSettingsChanged { .. } => {
+            for space in snapshot().spaces.keys() {
+                out.push(roles_changed(*space));
+            }
+        },
         Event::DevicesChanged { .. } => {},
         Event::Resync => drop_state(),
         Event::ChannelRemoved { .. } => {},
