@@ -146,6 +146,8 @@ mod tests {
             everyone: chat_model::perms::DEFAULT_EVERYONE,
             categories: Vec::new(),
             created_at: 0,
+            emoji: std::collections::BTreeMap::new(),
+            stickers: std::collections::BTreeMap::new(),
         });
         assert_eq!(s.spaces.get(&uid(3)).and_then(move |x| x.members.get(&uid(8))) != None, true);
         let space = s.spaces.get(&uid(3)).unwrap().clone();

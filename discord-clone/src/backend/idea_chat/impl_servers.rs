@@ -350,6 +350,8 @@ mod tests {
             everyone: chat_model::perms::DEFAULT_EVERYONE,
             categories: Vec::new(),
             created_at: 0,
+            emoji: BTreeMap::new(),
+            stickers: BTreeMap::new(),
         });
         s.spaces.insert(uid(3), Space {
             id: uid(3),
@@ -361,6 +363,8 @@ mod tests {
             everyone: chat_model::perms::DEFAULT_EVERYONE,
             categories: Vec::new(),
             created_at: 0,
+            emoji: BTreeMap::new(),
+            stickers: BTreeMap::new(),
         });
         s.space_order = vec![uid(1), uid(3)];
         s.channels.insert(uid(10), Channel {
