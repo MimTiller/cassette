@@ -218,6 +218,10 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         ),
         Event::Typing { channel, user } => out.push(typing(channel, user)),
         Event::RelationChanged { user, relation } => out.push(friend(user.id, relation)),
+        // The space's custom emoji or stickers restated: members refetch them
+        // (state.apply already folded them into the snapshot).
+        Event::EmojiChanged { space, emoji: _ } => out.push(emoji_changed(space)),
+        Event::StickersChanged { space, stickers: _ } => out.push(stickers_changed(space)),
         // Read, voice, rings, call keys, mutes and devices have no RWND screen
         // behind this backend yet; the state still folds them, the frames stay
         // out. A server-internal restate: this client waits for a fresh
@@ -316,6 +320,14 @@ pub(crate) fn friend(user: Id, relation: Option<Relation>) -> WsServerMsg {
         None => "removed".to_string(),
     };
     WsServerMsg::FriendChanged { friend_id: see(user), action, seq: next_frame_seq() }
+}
+
+pub(crate) fn emoji_changed(space: Id) -> WsServerMsg {
+    WsServerMsg::EmojiChanged { server_id: see(space), seq: next_frame_seq() }
+}
+
+pub(crate) fn stickers_changed(space: Id) -> WsServerMsg {
+    WsServerMsg::StickersChanged { server_id: see(space), seq: next_frame_seq() }
 }
 
 pub(crate) fn deleted(channel: Id, message: Id) -> WsServerMsg {
