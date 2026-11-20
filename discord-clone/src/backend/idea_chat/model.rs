@@ -74,6 +74,8 @@ pub enum Purpose {
     Message,
     Avatar,
     Icon,
+    Emoji,
+    Sticker,
 }
 
 /// Where an upload's bytes go: `begin_upload` answers this, the PUT runs

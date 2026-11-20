@@ -688,6 +688,20 @@ pub(crate) async fn upload_data_url(name: String, data_url: String, purpose: mod
 }
 
 pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, purpose: model::Purpose) -> Result<Id, ServerError> {
+    // The expression caps are small enough to check before the round-trip:
+    // refuse the same way the server words it so a too-large upload never
+    // PUTs a slot. The server re-checks and its refusal rides through anyway.
+    match purpose {
+        model::Purpose::Emoji => match bytes.len() <= chat_model::expressions::EMOJI_MAX_BYTES {
+            false => return Err(ServerError::failed("Files can be up to 256 KiB.")),
+            true => {},
+        },
+        model::Purpose::Sticker => match bytes.len() <= chat_model::expressions::STICKER_MAX_BYTES {
+            false => return Err(ServerError::failed("Files can be up to 512 KiB.")),
+            true => {},
+        },
+        _ => {},
+    }
     let mut args = Vec::new();
     args.push(client::arg(name));
     args.push(client::arg(bytes.len() as u64));
