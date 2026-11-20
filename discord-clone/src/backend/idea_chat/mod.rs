@@ -57,6 +57,10 @@ pub(crate) mod roles;
 /// What the caller may do: the permission reads and channel overwrites.
 pub(crate) mod perms;
 
+/// Custom emoji: the space's records, upload / rename / delete over the
+/// expression verbs.
+pub(crate) mod emoji;
+
 // The area traits' second implementations.
 pub(crate) mod realtime;
 pub(crate) mod impl_account;

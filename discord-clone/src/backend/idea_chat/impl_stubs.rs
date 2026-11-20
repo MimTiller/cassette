@@ -19,24 +19,6 @@ impl NotificationsApi for IdeaChatBackend {
     }
 }
 
-impl EmojiApi for IdeaChatBackend {
-    async fn list_server_emoji(_server_id: i64) -> Result<Vec<ServerEmoji>, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn upload_emoji(_server_id: i64, _name: String, _data_url: String) -> Result<ServerEmoji, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn rename_emoji(_emoji_id: i64, _name: String) -> Result<ServerEmoji, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn delete_emoji(_emoji_id: i64) -> Result<(), ServerError> {
-        Err(model::not_supported())
-    }
-}
-
 impl StickersApi for IdeaChatBackend {
     async fn list_stickers(_server_id: i64) -> Result<Vec<Sticker>, ServerError> {
         Err(model::not_supported())
