@@ -284,7 +284,11 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                 .get()
                 .iter()
                 .map(|c| {
-                    let muted = crate::notif_prefs::muted(discord_server::notification_settings::Scope::Channel, c.id);
+                    // A row is muted for the viewer by its own setting or by
+                    // the server's: the bell and the dim name follow either,
+                    // so the key must carry both.
+                    let muted = crate::notif_prefs::muted(discord_server::notification_settings::Scope::Channel, c.id)
+                        || crate::notif_prefs::muted(discord_server::notification_settings::Scope::Server, active_live_server.get().unwrap_or(0));
                     (c.id, c.name.clone(), format!("{}{}{}", c.kind, if c.private { " private" } else { "" }, if muted { " muted" } else { "" }))
                 })
                 .collect();
@@ -717,7 +721,8 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             let is_text = c.kind == "text";
                             let cid = c.id;
                             let private = c.private;
-                            let muted = crate::notif_prefs::muted(discord_server::notification_settings::Scope::Channel, cid);
+                            let muted = crate::notif_prefs::muted(discord_server::notification_settings::Scope::Channel, cid)
+                                || crate::notif_prefs::muted(discord_server::notification_settings::Scope::Server, live_sid.get().unwrap_or(0));
                             // Which marks this row may show at the viewer's current
                             // settings (`(unread dot, mention badge)`), so a level
                             // change redraws the row.
@@ -1309,9 +1314,12 @@ fn server_dropdown(
     create: Rc<dyn Fn(&str)>,
 ) -> Element {
     let confirm_leave = signal(false);
+    // The mute row the menu shows reads the prefs, so the revision must be in
+    // the key: an open menu redraws when a setting change or a timed mute's
+    // deadline moves the mute.
     switch(
-        move || (open.get(), confirm_leave.get()),
-        move |(is_open, confirming): &(bool, bool)| {
+        move || (open.get(), confirm_leave.get(), crate::notif_prefs::revision()),
+        move |(is_open, confirming, _rev): &(bool, bool, u32)| {
             if !*is_open {
                 return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
             }

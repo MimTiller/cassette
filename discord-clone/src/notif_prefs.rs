@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use discord_server::notification_settings::{Level, NotificationSetting, Scope, is_muted};
+use discord_server::notification_settings::{Level, NotificationSetting, Scope, MUTED_UNTIL_TURNED_OFF, is_muted};
 use runtime_core::Signal;
 
 thread_local! {
@@ -44,6 +44,9 @@ pub(crate) fn load() {
         crate::backend::notification_settings(None),
         move |result| {
             if let Ok(rows) = result {
+                for row in rows.iter() {
+                    arm_expiry(row.muted_until);
+                }
                 ROWS.with(|r| *r.borrow_mut() = rows.into_iter().map(|s| ((s.scope, s.scope_id), s)).collect());
                 bump();
             }
@@ -63,6 +66,20 @@ pub(crate) fn muted(scope: Scope, id: i64) -> bool {
     is_muted(get(scope, id).muted_until, now_ms())
 }
 
+/// Schedule a redraw for the moment a timed mute ends. The marks and the bell
+/// read the mute through `now_ms()`, so nothing else repaints a row when the
+/// clock crosses its deadline: without this a mute that expires on its own
+/// stays painted until a reload. `None` and the no-end marker have no deadline
+/// to wait for.
+fn arm_expiry(until: Option<i64>) {
+    let Some(until) = until else { return };
+    if until == MUTED_UNTIL_TURNED_OFF {
+        return;
+    }
+    let delay = (until - now_ms()).clamp(0, i32::MAX as i64) as i32;
+    runtime_core::after_ms_detached(delay, bump);
+}
+
 /// Save a setting: shown at once, then sent; a refusal reloads them all.
 pub(crate) fn set(s: NotificationSetting) {
     ROWS.with(|r| {
@@ -74,6 +91,11 @@ pub(crate) fn set(s: NotificationSetting) {
         }
     });
     bump();
+    // A timed mute repaints when its deadline passes: the marks and the bell
+    // read the mute through `now_ms()`, so nothing else redraws a row at the
+    // deadline — schedule the bump for it. `arm_expiry` is the same rule for
+    // rows that arrive through `load()` (a second browser, a robot set).
+    arm_expiry(s.muted_until);
     // Detached on purpose: the save RPC's result is never put on screen
     // (the row was already shown optimistically above); it only reloads
     // everything on a refusal, and that reload re-anchors through
