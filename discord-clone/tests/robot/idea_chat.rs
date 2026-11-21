@@ -342,6 +342,16 @@ pub fn shot(app: &mut App, label: &str) {
     eprintln!("[shot] {label}: {path}");
 }
 
+/// Set one of `session`'s own notification rows on the chat server the way the
+/// app's dialog would — the MCP drives one app per project, so the second
+/// browser's dialog cannot be clicked from here. `level` is the wire's variant
+/// name (`chat_model`'s `Scope`/`Level` serde as written). Returns the stored row.
+pub fn set_setting(session: &str, target: String, level: String) -> Value {
+    chat_srv("set_notification_setting".to_string(),
+        vec![json!({"scope": "Channel", "target": target, "level": level, "muted_until": null})],
+        session)
+}
+
 /// Count the run's stored messages whose body is `body` (exact) in the
 /// space's #general channel — the flows script's message-row psql checks.
 pub fn rows_in_channel(space: &str, sql_tail: &str) -> String {
@@ -1113,4 +1123,52 @@ fn a_search_finds_only_the_channels_the_caller_can_read(_app: &mut App) {
     browser_b.app.text("private lounge").assert_hidden();
     shot(&mut browser_a.app, "chat-search-a");
     shot(&mut browser_b.app, "chat-search-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_mentions_level_hides_the_dot_and_keeps_the_mention_count(_app: &mut App) {
+    // B's #general reads "only @mentions": a plain post shows no unread dot,
+    // but an @mention keeps the red count pill.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-mentions-level-a");
+    let mut browser_b = open_chat_browser("chat-mentions-level-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Hq ");
+    create_server(&mut browser_a.app, &server);
+    let side = fresh_name("side");
+    add_text_channel(&mut browser_a.app, &side);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    // B sits in the second channel, so #general is unread for B.
+    browser_b.app.text(&side).assert_visible();
+    browser_b.app.text(&side).click();
+    browser_b.app.set_timeout(WAIT);
+    browser_a.app.text("general").click();
+    browser_b.app.set_timeout(WAIT);
+
+    // The control: at the default level a plain post marks B's #general row
+    // with the unread dot, so the row's marks are live before the setting.
+    send(&mut browser_a.app, "plain text at the default level");
+    browser_b.app.test_id("unread-side-pill").assert_visible();
+
+    // B's own row, applied the way the dialog writes it; the restatement
+    // event makes B's browser re-read its preferences.
+    let general = channel_of(&server);
+    let stored = set_setting(&b.session, general.clone(), "Mentions".to_string());
+    assert_eq!(stored.get("level").and_then(|v| v.as_str()).unwrap_or(""), "Mentions", "the verb stored the mentions level");
+    let b_id = db_row(&format!("select u.id from users u where u.email = {}", q(&b.email)));
+    assert_eq!(db_row(&format!("select n.level from notification_settings n where n.user_id::text = {} and n.target_id::text = {}", q(&b_id), q(&general))), "mentions", "the mentions row is stored for B");
+    assert!(eventually(20, || browser_b.app.test_id("unread-side-pill").count() == 0),
+        "the mentions level left the unread dot painted");
+
+    // A mentions B: under a mentions level the count pill still shows.
+    let mention = format!("@{} keeps the badge", b.handle);
+    browser_a.app.test_id("composer").fill(&mention);
+    browser_a.app.test_id("composer").press_key("Enter");
+    browser_a.app.text("keeps the badge").assert_visible();
+    assert!(eventually(20, || browser_b.app.test_id("unread-count-badge").count() > 0),
+        "the mentions level hid the mention count");
+    assert!(eventually(20, || browser_b.app.test_id("unread-side-pill").count() == 0),
+        "the mentions level painted a dot for a mention");
+    shot(&mut browser_b.app, "chat-mentions-level");
 }
