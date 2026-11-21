@@ -1172,3 +1172,57 @@ fn a_mentions_level_hides_the_dot_and_keeps_the_mention_count(_app: &mut App) {
         "the mentions level painted a dot for a mention");
     shot(&mut browser_b.app, "chat-mentions-level");
 }
+
+#[robot_test(suites = idea_chat)]
+fn a_nothing_level_hides_both_the_dot_and_the_mention_count(_app: &mut App) {
+    // B's #general reads "nothing": neither the unread dot nor the red count
+    // pill paints, for plain text or for an @mention.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-nothing-level-a");
+    let mut browser_b = open_chat_browser("chat-nothing-level-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Hq ");
+    create_server(&mut browser_a.app, &server);
+    let side = fresh_name("side");
+    add_text_channel(&mut browser_a.app, &side);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    browser_b.app.text(&side).assert_visible();
+    browser_b.app.text(&side).click();
+    browser_b.app.set_timeout(WAIT);
+    browser_a.app.text("general").click();
+    browser_b.app.set_timeout(WAIT);
+
+    // The control: both marks show at the default level, so what follows is
+    // the level hiding them, not an empty pipeline.
+    send(&mut browser_a.app, "plain text at the default level");
+    browser_b.app.test_id("unread-side-pill").assert_visible();
+    let mention = format!("@{} shows the count first", b.handle);
+    browser_a.app.test_id("composer").fill(&mention);
+    browser_a.app.test_id("composer").press_key("Enter");
+    browser_a.app.text("shows the count first").assert_visible();
+    assert!(eventually(20, || browser_b.app.test_id("unread-count-badge").count() > 0),
+        "the control mention never reached B's row");
+
+    // B's own row, applied the way the dialog writes it.
+    let general = channel_of(&server);
+    let stored = set_setting(&b.session, general.clone(), "Nothing".to_string());
+    assert_eq!(stored.get("level").and_then(|v| v.as_str()).unwrap_or(""), "Nothing", "the verb stored the nothing level");
+    let b_id = db_row(&format!("select u.id from users u where u.email = {}", q(&b.email)));
+    assert_eq!(db_row(&format!("select n.level from notification_settings n where n.user_id::text = {} and n.target_id::text = {}", q(&b_id), q(&general))), "nothing", "the nothing row is stored for B");
+    assert!(eventually(20, || browser_b.app.test_id("unread-side-pill").count() == 0
+        && browser_b.app.test_id("unread-count-badge").count() == 0),
+        "the nothing level left a mark painted");
+
+    // A new mention is stored on the database, yet B's row shows neither mark
+    // for it.
+    let quiet = format!("@{} shows no mark", b.handle);
+    browser_a.app.test_id("composer").fill(&quiet);
+    browser_a.app.test_id("composer").press_key("Enter");
+    browser_a.app.text("shows no mark").assert_visible();
+    assert_eq!(db_row(&format!("select count(m.id) from messages m where m.channel_id = {} and cardinality(m.mentions) > 0", q(&general))), "2", "both mentions are stored on the chat database");
+    assert!(eventually(30, || browser_b.app.test_id("unread-side-pill").count() == 0
+        && browser_b.app.test_id("unread-count-badge").count() == 0),
+        "the nothing level painted a mark for the new mention");
+    shot(&mut browser_b.app, "chat-nothing-level");
+}
