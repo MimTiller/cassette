@@ -851,14 +851,17 @@ fn a_server_tile_carries_an_unread_badge(_app: &mut App) {
     shot(&mut browser_a.app, "chat-rail-unread-dot");
 
     // Opening the first server clears its tile: entering selects its
-    // #general, whose open resets the unread counts. Under the full-suite
-    // load a keyed-rail redraw can swallow a single tile click, so retry
-    // until entering takes.
+    // #general, whose open resets the unread counts. The run's chat database
+    // keeps the crew's servers from earlier rows, so the rail holds those
+    // tiles before this row's own two: click this row's first server (two
+    // tiles from the end), retry until entering takes, since a keyed-rail
+    // redraw can swallow a single click under the full-suite load.
+    let tiles = browser_a.app.test_id("rail-server").count();
     let entered = eventually(20, || {
-        browser_a.app.test_id("rail-server").nth(0).click();
+        browser_a.app.test_id("rail-server").nth(tiles - 2).click();
         browser_a.app.text(&first).count() > 0
     });
-    assert!(entered, "the first tile never entered its server");
+    assert!(entered, "our first server's tile never entered");
     browser_a.app.test_id("rail-unread-dot").assert_hidden();
     browser_a.app.test_id("rail-mention-badge").assert_count(0);
 }
