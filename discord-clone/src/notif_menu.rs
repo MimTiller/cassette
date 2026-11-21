@@ -36,12 +36,12 @@ pub(crate) fn open_for(scope: Scope, id: i64, name: String) {
     open_signal().set(Some((scope, id, name)));
 }
 
-const MUTES: [(&str, i64); 5] = [
-    ("For 15 minutes", 15 * 60_000),
-    ("For 1 hour", 60 * 60_000),
-    ("For 8 hours", 8 * 60 * 60_000),
-    ("For 24 hours", 24 * 60 * 60_000),
-    ("Until I turn it back on", 0),
+const MUTES: [(&str, i64, &str); 5] = [
+    ("For 15 minutes", 15 * 60_000, "notif-mute-15m"),
+    ("For 1 hour", 60 * 60_000, "notif-mute-1h"),
+    ("For 8 hours", 8 * 60 * 60_000, "notif-mute-8h"),
+    ("For 24 hours", 24 * 60 * 60_000, "notif-mute-24h"),
+    ("Until I turn it back on", 0, "notif-mute-forever"),
 ];
 
 /// "Muted for 37 more minutes" and the like.
@@ -57,7 +57,7 @@ fn mute_note(until: i64) -> String {
     }
 }
 
-fn option_row(label: String, picked: bool, on_tap: impl Fn() + 'static) -> Element {
+fn option_row(label: String, picked: bool, on_tap: impl Fn() + 'static, test_id: &'static str) -> Element {
     let hovered = signal(false);
     let mark = if picked { "✓" } else { "" }.to_string();
     ui! {
@@ -69,7 +69,7 @@ fn option_row(label: String, picked: bool, on_tap: impl Fn() + 'static) -> Eleme
             padding_right: Some(px(10.0)),
             background: Some(col(if hovered.get() { theme::BG_HOVER } else { "transparent" })),
             ..rounded(4.0)
-        }) {
+        }, test_id = test_id) {
             text(style = StyleRules {
                 font_size: Some(px(14.0)),
                 color: Some(col(theme::TEXT_NORMAL)),
@@ -80,7 +80,7 @@ fn option_row(label: String, picked: bool, on_tap: impl Fn() + 'static) -> Eleme
                 font_size: Some(px(14.0)),
                 color: Some(col(theme::ACCENT)),
                 ..Default::default()
-            }) { mark }
+            }, test_id = "notif-mark") { mark }
         }
         .on_hover(move |on| hovered.set(on))
         .on_touch(move |ev| {
@@ -125,10 +125,10 @@ pub(crate) fn dialog() -> Element {
                     Scope::Channel => "Use the server's setting",
                 };
                 let levels = [
-                    ("All messages", Some(Level::All)),
-                    ("Only @mentions", Some(Level::Mentions)),
-                    ("Nothing", Some(Level::Nothing)),
-                    (default_label, None),
+                    ("All messages", Some(Level::All), "notif-level-all"),
+                    ("Only @mentions", Some(Level::Mentions), "notif-level-mentions"),
+                    ("Nothing", Some(Level::Nothing), "notif-level-nothing"),
+                    (default_label, None, "notif-level-default"),
                 ];
                 let title = match scope {
                     Scope::Server => name.to_string(),
@@ -189,22 +189,22 @@ pub(crate) fn dialog() -> Element {
                             }) { note }
                             { option_row("Unmute".to_string(), false, move || {
                                 save(NotificationSetting { muted_until: None, ..current });
-                            }) }
+                            }, "notif-unmute") }
                         } else {
                             // The mute menu is a static list that never reorders,
                             // so the label is the key.
-                            for (label, ms) in MUTES, key = label {
-                                { option_row(label.to_string(), false, move || {
-                                    let until = if ms == 0 { MUTED_UNTIL_TURNED_OFF } else { runtime_shared::time::epoch_millis() + ms };
+                            for mute in MUTES, key = mute.2 {
+                                { option_row(mute.0.to_string(), false, move || {
+                                    let until = if mute.1 == 0 { MUTED_UNTIL_TURNED_OFF } else { runtime_shared::time::epoch_millis() + mute.1 };
                                     save(NotificationSetting { muted_until: Some(until), ..current });
-                                }) }
+                                }, mute.2) }
                             }
                         }
                         { heading("NOTIFY ME ABOUT") }
-                        for (label, level) in levels, key = label {
-                            { option_row(label.to_string(), current.level == level, move || {
-                                save(NotificationSetting { level, ..current });
-                            }) }
+                        for lvl in levels, key = lvl.2 {
+                            { option_row(lvl.0.to_string(), current.level == lvl.1, move || {
+                                save(NotificationSetting { level: lvl.1, ..current });
+                            }, lvl.2) }
                         }
                     }
                 }
