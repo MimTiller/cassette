@@ -219,7 +219,7 @@ pub(super) struct SidebarParts {
 }
 
 pub(super) fn build(s: &ShellState) -> SidebarParts {
-    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, .. } = s.clone();
+    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, .. } = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
     // sidebar's right edge resizes it). A rules *closure* so the width
@@ -325,9 +325,12 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                 // The call provider, so the rows re-render when voice turns
                 // on/off at the seam.
                 crate::backend::capabilities().voice,
+                // The notification settings, so picking a level redraws the
+                // rows (each row's marks follow the level, not just the counts).
+                crate::notif_prefs::revision(),
             )
         },
-        move |(_voice, _live_server, _live_fp, _mention_rev, _unread_rev, _cat_collapsed, _chan_menu, _voice_status, _voice_rev, _voice_provider): &(
+        move |(_voice, _live_server, _live_fp, _mention_rev, _unread_rev, _cat_collapsed, _chan_menu, _voice_status, _voice_rev, _voice_provider, _notif_rev): &(
             Option<(u32, u32)>,
             Option<i64>,
             Vec<(i64, String, String)>,
@@ -338,6 +341,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
             Option<(i64, String)>,
             u32,
             crate::backend::VoiceProvider,
+            u32,
         )| {
             // `switch`'s render is `Fn` — clone the captured styles so the
             // closure borrows them rather than moving them out (whiteboard idiom).
@@ -492,7 +496,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                     // an `Rc<String>` (`Clone`), so neither handler moves a `String`
                     // out of this `Fn` closure (E0507) — the established idiom for
                     // non-`Copy` data in `'static` handlers here.
-                    let chan_actions = |cid: i64, nm: Rc<String>, u_mentions: i64, hovered: Signal<bool>, row_ref: Ref<ViewHandle>| -> Element {
+                    let chan_actions = |cid: i64, nm: Rc<String>, u_mentions: i64, badge_on: bool, hovered: Signal<bool>, row_ref: Ref<ViewHandle>| -> Element {
                         // `nm` is an `Rc` (`Clone`, not `Copy`): each `move` tap
                         // handler captures its own clone, and reads the name via
                         // `(*nm)` without ever moving the `String` out of this
@@ -504,7 +508,9 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                         // mention count only when the channel has an unread
                         // @mention (a plain unread has no pill here — its
                         // unread pill sits at the row's left edge instead).
-                        let badge = if u_mentions > 0 {
+                        // `badge_on` is the notification rule's half: a `Nothing`
+                        // level hides the count even when mentions are stored.
+                        let badge = if u_mentions > 0 && badge_on {
                             Some(ui! {
                                 view(style = StyleRules {
                                     min_width: Some(px(16.0)),
@@ -712,6 +718,10 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             let cid = c.id;
                             let private = c.private;
                             let muted = crate::notif_prefs::muted(discord_server::notification_settings::Scope::Channel, cid);
+                            // Which marks this row may show at the viewer's current
+                            // settings (`(unread dot, mention badge)`), so a level
+                            // change redraws the row.
+                            let marks = crate::notif_prefs::shows(live_sid.get().unwrap_or(0), cid, notif_level.get());
                             // `live_scroll_handle_row` is an `Rc` (not `Copy`); the
                             // row's `on_touch(move …)` closure moves it, so each
                             // row needs its own clone (the `nm: Rc<String>` idiom
@@ -755,7 +765,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             // the right instead, inside `chan_actions`).
                             let unread_pill = ui! {
                                 switch(
-                                    move || u_count > 0 && u_mentions == 0 && !muted,
+                                    move || marks.0 && u_count > 0 && u_mentions == 0 && !muted,
                                     move |on: &bool| {
                                         if !*on {
                                             ui! {
@@ -828,7 +838,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             // does not move it out of the `switch` render
                             // closure.
                             let actions =
-                                chan_actions(cid, Rc::new(name.clone()), u_mentions, hovered, row_ref);
+                                chan_actions(cid, Rc::new(name.clone()), u_mentions, marks.1, hovered, row_ref);
                             let row = if is_text {
                                 // Voice rows stay non-clickable for now — a later
                                 // task handles voice selection. Text rows select

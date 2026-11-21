@@ -85,6 +85,38 @@ pub(crate) fn set(s: NotificationSetting) {
     });
 }
 
+/// Which marks a channel row shows for the viewer, as `(unread dot, mention
+/// badge)`. `Nothing` hides both, `Mentions` hides the dot and keeps the
+/// badge, `All` shows the dot unless a mute is in force (a mute keeps the
+/// badge). The level is the channel's own, else the server's, else the User
+/// Settings default.
+pub(crate) fn shows_for(
+    server: &NotificationSetting,
+    channel: &NotificationSetting,
+    default_mode: u32,
+    now: i64,
+) -> (bool, bool) {
+    let level = channel.level.or(server.level);
+    let muted = is_muted(server.muted_until, now) || is_muted(channel.muted_until, now);
+    match level {
+        Some(Level::Nothing) => (false, false),
+        Some(Level::Mentions) => (false, true),
+        Some(Level::All) => (!muted, true),
+        None => match default_mode {
+            crate::notify::NOTHING => (false, false),
+            crate::notify::MENTIONS_ONLY => (false, true),
+            _ => (!muted, true),
+        },
+    }
+}
+
+/// The same rule read from the live rows for one channel.
+pub(crate) fn shows(server_id: i64, channel_id: i64, default_mode: u32) -> (bool, bool) {
+    let server = get(Scope::Server, server_id);
+    let channel = get(Scope::Channel, channel_id);
+    shows_for(&server, &channel, default_mode, now_ms())
+}
+
 /// The notification mode (`notify::ALL_MESSAGES` / `MENTIONS_ONLY` /
 /// `NOTHING`) for a message in `channel_id` of `server_id`, given the
 /// User Settings default.
@@ -98,5 +130,53 @@ pub(crate) fn mode_for(server_id: i64, channel_id: i64, default_mode: u32) -> u3
         Some(Level::Mentions) => crate::notify::MENTIONS_ONLY,
         Some(Level::Nothing) => crate::notify::NOTHING,
         None => default_mode,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(scope: Scope, id: i64, level: Option<Level>, muted_until: Option<i64>) -> NotificationSetting {
+        NotificationSetting { scope, scope_id: id, level, muted_until }
+    }
+
+    #[test]
+    fn a_mentions_level_hides_the_dot_and_keeps_the_badge() {
+        let server = row(Scope::Server, 1, None, None);
+        let channel = row(Scope::Channel, 2, Some(Level::Mentions), None);
+        assert_eq!(shows_for(&server, &channel, crate::notify::ALL_MESSAGES, 1000), (false, true));
+    }
+
+    #[test]
+    fn a_nothing_level_hides_both_marks() {
+        let server = row(Scope::Server, 1, None, None);
+        let channel = row(Scope::Channel, 2, Some(Level::Nothing), None);
+        assert_eq!(shows_for(&server, &channel, crate::notify::ALL_MESSAGES, 1000), (false, false));
+    }
+
+    #[test]
+    fn a_channel_row_beats_the_servers_level_and_an_empty_one_inherits_it() {
+        let server = row(Scope::Server, 1, Some(Level::Nothing), None);
+        let own = row(Scope::Channel, 2, Some(Level::Mentions), None);
+        assert_eq!(shows_for(&server, &own, crate::notify::ALL_MESSAGES, 1000), (false, true), "the channel's own level wins");
+        let plain = row(Scope::Channel, 2, None, None);
+        assert_eq!(shows_for(&server, &plain, crate::notify::ALL_MESSAGES, 1000), (false, false), "no channel row inherits the server's");
+    }
+
+    #[test]
+    fn the_user_settings_default_applies_when_no_row_names_a_level() {
+        let server = row(Scope::Server, 1, None, None);
+        let channel = row(Scope::Channel, 2, None, None);
+        assert_eq!(shows_for(&server, &channel, crate::notify::MENTIONS_ONLY, 1000), (false, true));
+        assert_eq!(shows_for(&server, &channel, crate::notify::NOTHING, 1000), (false, false));
+    }
+
+    #[test]
+    fn a_mute_in_force_hides_only_the_dot() {
+        let server = row(Scope::Server, 1, None, None);
+        let channel = row(Scope::Channel, 2, Some(Level::All), Some(1000));
+        assert_eq!(shows_for(&server, &channel, crate::notify::ALL_MESSAGES, 999), (false, true), "in force before the deadline");
+        assert_eq!(shows_for(&server, &channel, crate::notify::ALL_MESSAGES, 1000), (true, true), "expired at the deadline");
     }
 }
