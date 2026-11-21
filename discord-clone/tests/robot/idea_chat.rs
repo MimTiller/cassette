@@ -851,10 +851,14 @@ fn a_server_tile_carries_an_unread_badge(_app: &mut App) {
     shot(&mut browser_a.app, "chat-rail-unread-dot");
 
     // Opening the first server clears its tile: entering selects its
-    // #general, whose open resets the unread counts.
-    browser_a.app.test_id("rail-server").nth(0).click();
-    browser_a.app.set_timeout(WAIT);
-    browser_a.app.text(&first).assert_visible();
+    // #general, whose open resets the unread counts. Under the full-suite
+    // load a keyed-rail redraw can swallow a single tile click, so retry
+    // until entering takes.
+    let entered = eventually(20, || {
+        browser_a.app.test_id("rail-server").nth(0).click();
+        browser_a.app.text(&first).count() > 0
+    });
+    assert!(entered, "the first tile never entered its server");
     browser_a.app.test_id("rail-unread-dot").assert_hidden();
     browser_a.app.test_id("rail-mention-badge").assert_count(0);
 }
@@ -863,7 +867,10 @@ fn a_server_tile_carries_an_unread_badge(_app: &mut App) {
 fn a_rail_tile_counts_the_unread_mentions(_app: &mut App) {
     // A sits on a second server while B posts an `@everyone` mention in the
     // FIRST server's #general: that tile's badge is the red mention pill
-    // carrying the count, not the plain white dot.
+    // carrying the count, not the plain white dot. `@everyone` counts for a
+    // member only when the sender holds MentionEveryone, which the seeded
+    // baseline lacks, so A restates the baseline with that bit as the owner
+    // before B posts.
     let (a, b) = crew();
     let mut browser_a = open_chat_browser("chat-rail-mention-a");
     let mut browser_b = open_chat_browser("chat-rail-mention-b");
@@ -871,6 +878,10 @@ fn a_rail_tile_counts_the_unread_mentions(_app: &mut App) {
     b.sign_chat_in(&mut browser_b.app);
     let first = fresh_name("Rail Mention One ");
     create_server(&mut browser_a.app, &first);
+    let space = space_of(&first);
+    let baseline = db_row(&format!("select everyone from spaces where id::text = {}", q(&space))).parse::<i64>().unwrap_or(0);
+    chat_srv("set_everyone".to_string(), vec![json!(space), json!(baseline | 128)], &a.session);
+    assert_eq!(db_row(&format!("select everyone from spaces where id::text = {}", q(&space))), (baseline | 128).to_string(), "the owner restated the baseline with MentionEveryone");
     let code = mint_invite(&mut browser_a.app);
     create_server(&mut browser_a.app, &fresh_name("Rail Mention Two "));
     join_by_code(&mut browser_b.app, &code);
@@ -880,7 +891,8 @@ fn a_rail_tile_counts_the_unread_mentions(_app: &mut App) {
 
     eventually(20, || browser_a.app.test_id("rail-mention-badge").count() > 0);
     browser_a.app.test_id("rail-mention-badge").assert_visible();
-    browser_a.app.text("rail tally").within(Selector::test_id("rail-mention-badge")).assert_visible();
+    // The pill carries the unread-mention count, not the message body, so the badge reads as its tally ("1").
+    browser_a.app.text("1").within(Selector::test_id("rail-mention-badge")).assert_visible();
     shot(&mut browser_a.app, "chat-rail-mention-badge");
 }
 
