@@ -1226,3 +1226,121 @@ fn a_nothing_level_hides_both_the_dot_and_the_mention_count(_app: &mut App) {
         "the nothing level painted a mark for the new mention");
     shot(&mut browser_b.app, "chat-nothing-level");
 }
+
+// ---- timed mute, saved settings and the live restatement -------------------
+
+#[robot_test(suites = idea_chat)]
+fn a_timed_server_mute_shows_the_bell_and_clears_at_the_deadline(_app: &mut App) {
+    // B mutes A's server for a few seconds: her channel rows show the muted
+    // bell, the server menu reads as muted, and the bell goes when the
+    // deadline passes — no reload in between.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-timed-mute-a");
+    let mut browser_b = open_chat_browser("chat-timed-mute-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Mute Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    browser_b.app.text("general").click();
+    browser_b.app.set_timeout(WAIT);
+
+    // The control: an unmuted server paints no bell.
+    assert_eq!(browser_b.app.test_id("muted-bell-icon").count(), 0, "B's row shows no bell before the mute");
+
+    // The dialog only offers whole minutes, so the deadline is a few seconds
+    // out through the verb the dialog calls: the row can cross it inside the
+    // run. A mute set outside the browser reaches B only through the settings
+    // restatement, so this also proves the re-read.
+    let space = space_of(&server);
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    chat_srv("set_notification_setting".to_string(),
+        vec![json!({"scope": "Space", "target": space, "level": null, "muted_until": now_ms + 4000})],
+        &b.session);
+    assert!(eventually(20, || browser_b.app.test_id("muted-bell-icon").count() > 0),
+        "the timed mute never painted B's bell");
+    // A leftover popup's transparent click-outside layer covers the header,
+    // so open the menu through the element's own handler (no hit test) and
+    // read the menu from the tree rather than tapping it.
+    browser_b.app.press_key("Escape");
+    browser_b.app.test_id("server-header").dispatch_click();
+    assert!(eventually(20, || browser_b.app.test_id("menu-unmute-server").count() > 0),
+        "the server menu never read as muted for B");
+
+    // Past the deadline the same row reads as unmuted again, and the open
+    // menu redraws with it — the redraw was armed at the deadline, so
+    // nothing is clicked to see it.
+    assert!(eventually(20, || browser_b.app.test_id("muted-bell-icon").count() == 0
+        && browser_b.app.test_id("menu-mute-server").count() > 0),
+        "the bell and the open server menu stayed as muted after the deadline");
+    shot(&mut browser_b.app, "chat-timed-mute-expired");
+}
+
+#[robot_test(suites = idea_chat)]
+fn the_dialog_shows_the_saved_level_after_a_page_reload(_app: &mut App) {
+    // A level written once is stored for the account, so a fresh page build
+    // shows it picked in the dialog without the user choosing it again.
+    let (_a, b) = crew();
+    let mut browser = open_chat_browser("chat-saved-level");
+    b.sign_chat_in(&mut browser.app);
+    let server = fresh_name("Saved Hq ");
+    create_server(&mut browser.app, &server);
+    let general = channel_of(&server);
+    chat_srv("set_notification_setting".to_string(),
+        vec![json!({"scope": "Channel", "target": general, "level": "Nothing", "muted_until": null})],
+        &b.session);
+
+    browser.app.load_url(&chat_base());
+    assert!(eventually(20, || browser.app.text("Online").count() > 0), "the reload did not sign B in again");
+    // A reload returns to the landing state: the server's rail tile is
+    // restored but not selected, so click into it, then the saved channel.
+    assert!(eventually(20, || browser.app.test_id("rail-server").count() > 0),
+        "the reload did not bring B back to her server");
+    browser.app.test_id("rail-server").click();
+    browser.app.text("general").click();
+    browser.app.set_timeout(WAIT);
+    browser.app.text("general").hover_native();
+    browser.app.test_id("live-channel-gear").click();
+    browser.app.text("Notification Settings").click();
+    browser.app.text("Notification Settings").assert_visible();
+
+    // The picked mark sits inside its option row, so read it as the row's
+    // descendant (`with_text` only matches the element's own label).
+    assert_eq!(browser.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-nothing"))).count(), 1,
+        "the reload's dialog does not show the stored level as picked");
+    assert_eq!(browser.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-default"))).count(), 0,
+        "the reload's dialog still marks the inherited level");
+    shot(&mut browser.app, "chat-saved-level-dialog");
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_level_set_in_one_browser_shows_in_the_same_accounts_other_browser(_app: &mut App) {
+    // Two browsers, one account: the dialog open in the second marks the
+    // level chosen in the first, with no reload — the settings restatement
+    // frame is what repaints it.
+    let (_a, b) = crew();
+    let mut browser1 = open_chat_browser("chat-follow-1");
+    let mut browser2 = open_chat_browser("chat-follow-2");
+    b.sign_chat_in(&mut browser1.app);
+    b.sign_chat_in(&mut browser2.app);
+    let server = fresh_name("Follow Hq ");
+    create_server(&mut browser1.app, &server);
+    join_by_code(&mut browser2.app, &mint_invite(&mut browser1.app));
+
+    // Both dialogs are open before the change: browser 2 is on the inherited
+    // level, and stays open while browser 1 writes the row.
+    for app in [&mut browser1.app, &mut browser2.app] {
+        app.text("general").click();
+        app.set_timeout(WAIT);
+        app.text("general").hover_native();
+        app.test_id("live-channel-gear").click();
+        app.text("Notification Settings").click();
+    }
+    assert_eq!(browser2.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-default"))).count(), 1,
+        "browser 2's dialog does not start on the inherited level");
+
+    browser1.app.test_id("notif-level-nothing").click();
+    assert!(eventually(20, || browser2.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-nothing"))).count() == 1),
+        "the level set in browser 1 never reached browser 2's open dialog");
+    shot(&mut browser2.app, "chat-level-followed-to-browser2");
+}
