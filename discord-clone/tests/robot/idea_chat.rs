@@ -1359,3 +1359,353 @@ fn a_level_set_in_one_browser_shows_in_the_same_accounts_other_browser(_app: &mu
         "the level set in browser 1 never reached browser 2's open dialog");
     shot(&mut browser2.app, "chat-level-followed-to-browser2");
 }
+
+// ---- profile, status, settings, and the friends/DM flows -------------------
+//
+// Ported from the deleted RWND-server suite (profile_status.rs, settings.rs,
+// dms_friends.rs), restricted to what IdeaChatBackend can do. Everything here
+// was surveyed live on an idea-chat app through the MCP first: the profile
+// fields, the status menu, the friends panel, the settings rename and password
+// rows, the appearance picker, the group picker and the block action in the
+// user menu all answer; the profile-effects tiles refuse with "not supported
+// on this server", so no row exists for them.
+//
+// The CREW pair is shared with the other rows, so each social row clears the
+// pair's relation rows at its start (the run's throwaway database is the
+// suite's own, like the verification UPDATE above) — that keeps the rows
+// independent, in any order. The rename and password rows use their own
+// accounts so they never touch the handles the other rows name.
+
+/// A chat account made for a single row: one sign_up, verified through the
+/// database, plus its session token. The signup route throttles, so only the
+/// rows that must not disturb CREW make their own.
+fn solo(handle: &str) -> ChatAccount {
+    make_chat_account(handle.to_string())
+}
+
+/// The pair's relation rows, removed so each social row starts from none.
+fn clear_relations() {
+    db_row("delete from relations where user_id in (select id from users where handle in ('rwnda', 'rwndb'))");
+}
+
+/// The chat user's database UUID by handle.
+fn handle_of(handle: &str) -> String {
+    db_row(&format!("select id from users where handle = {}", q(handle)))
+}
+
+/// A robot function's numeric reply: the bare number or an `Ok`-wrapped one.
+fn robot_number(v: Value) -> i64 {
+    v.as_i64().or_else(|| v.get("Ok").and_then(|o| o.as_i64())).unwrap_or(0)
+}
+
+/// Open the live DM screen from the rail's chat-bubble icon.
+fn open_dms(app: &mut App) {
+    app.test_id("rail-direct-messages").click();
+    app.test_id("live-dm-find").assert_visible();
+}
+
+/// The app's own i64 for a chat handle (the `cassette.handle_id` hook): the
+/// UI speaks first-seen ids, the chat database UUIDs.
+fn handle_user_id(app: &mut App, handle: &str) -> i64 {
+    robot_number(app.call_function("cassette.handle_id", json!({ "handle": handle })))
+}
+
+#[robot_test(suites = idea_chat)]
+fn profile_fields_saved_on_the_settings_page_show_on_the_others_card(_app: &mut App) {
+    let (a, b) = crew();
+    let (mut browser_a, mut browser_b) = duo();
+    let server = fresh_name("Profile Crew ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A edits the display name and about-me through User Settings > Profile.
+    let (disp, about) = (fresh_name("PName "), fresh_name("PAbout "));
+    browser_a.app.test_id("user-settings").click();
+    browser_a.app.text("USER SETTINGS").assert_visible();
+    browser_a.app.test_id("settings-nav-profile").click();
+    browser_a.app.test_id("profile-display-name").fill(&disp);
+    browser_a.app.test_id("profile-about").fill(&about);
+    browser_a.app.test_id("profile-save").click();
+    browser_a.app.text("Saved.").assert_visible();
+    shot(&mut browser_a.app, "chat-profile-saved");
+
+    // B (already watching the crew) opens A's card from the member rail:
+    // the card shows the saved name and about-me.
+    browser_b.app.text(&disp).click();
+    browser_b.app.text("Member since").assert_visible();
+    browser_b.app.text(&about).assert_visible();
+    shot(&mut browser_b.app, "chat-profile-card-b");
+
+    // The fields are stored on the chat database.
+    assert_eq!(db_row(&format!("select display_name from users where handle = {}", q(&a.handle))), disp,
+        "the saved display name is not on the chat database");
+    assert_eq!(db_row(&format!("select bio from users where handle = {}", q(&a.handle))), about,
+        "the saved about-me is not on the chat database");
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_status_picked_by_a_shows_on_bs_member_row(_app: &mut App) {
+    let (a, b) = crew();
+    let (mut browser_a, mut browser_b) = duo();
+    let server = fresh_name("Status Crew ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A opens the status menu from the user panel's avatar and picks DND.
+    browser_a.app.test_id("user-panel-avatar").click();
+    browser_a.app.test_id("status-menu").assert_visible();
+    browser_a.app.test_id("status-row-dnd").click();
+
+    // A's own member rail row shows the dnd dot, and B — already connected
+    // — sees the same dot on A's row through the live Presence frame.
+    browser_a.app.test_id("member-presence-dnd").assert_visible();
+    assert!(eventually(20, || browser_b.app.test_id("member-presence-dnd").is_visible()),
+        "B never saw the red Do Not Disturb dot on A's rail row");
+    shot(&mut browser_b.app, "chat-dnd-b");
+
+    // The chat database stored the pick: the busy status word.
+    assert_eq!(db_row(&format!("select status_presence from users where handle = {}", q(&a.handle))), "busy",
+        "the picked status is not stored on the chat database");
+
+    // Back to Online before leaving: later rows' sign-in check reads the
+    // "Online" word on the panel, so the row restores the pair's state. The
+    // menu closed at the pick, so open it again first.
+    browser_a.app.test_id("user-panel-avatar").click();
+    browser_a.app.test_id("status-menu").assert_visible();
+    browser_a.app.test_id("status-row-online").click();
+    assert!(eventually(10, || browser_a.app.text("Online").count() > 0),
+        "A never came back to Online");
+}
+
+#[robot_test(suites = idea_chat)]
+fn the_settings_rename_reaches_the_chat_database(_app: &mut App) {
+    let a = solo("rwnde");
+    let mut browser = open_chat_browser("chat-rename");
+    a.sign_chat_in(&mut browser.app);
+
+    // The My Account row renames the handle through the settings input.
+    browser.app.test_id("user-settings").click();
+    browser.app.test_id("settings-nav-my-account").click();
+    browser.app.test_id("settings-name-input").assert_visible();
+    let new_handle = fresh_name("rwnde");
+    if new_handle.len() > 32 {
+        panic!("the fresh name is longer than the chat handle limit: {new_handle}");
+    }
+    browser.app.test_id("settings-name-input").fill(&new_handle);
+    browser.app.text("Save name").click();
+    browser.app.text(&format!("Display name set to {new_handle}.")).assert_visible();
+    shot(&mut browser.app, "chat-settings-rename");
+
+    // The chat database holds the new handle on the account row.
+    assert_eq!(db_row(&format!("select handle from users where handle = {}", q(&new_handle))), new_handle,
+        "the settings rename is not stored on the chat database");
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_password_change_stamps_the_account_on_the_chat_database(_app: &mut App) {
+    let a = solo("rwndf");
+    let mut browser = open_chat_browser("chat-password");
+    a.sign_chat_in(&mut browser.app);
+
+    // The current password is verified server-side before the new one lands.
+    browser.app.test_id("user-settings").click();
+    browser.app.test_id("settings-nav-my-account").click();
+    browser.app.test_id("settings-pw-current").fill(&a.password);
+    browser.app.test_id("settings-pw-new").fill("pass-rwndf-new-2026");
+    browser.app.test_id("settings-pw-save").click();
+    browser.app.text("Password changed.").assert_visible();
+    shot(&mut browser.app, "chat-password-changed");
+
+    // The change stamps the row: the auth epoch goes up, so a session minted
+    // under the old password is refused.
+    assert_eq!(db_row(&format!("select auth_epoch from users where handle = {}", q(&a.handle))), "1",
+        "the password change did not stamp the account's auth epoch");
+    let refused = chat_srv_refused("sign_in".to_string(),
+        vec![json!(a.email.to_string()), json!(a.password.to_string())], "");
+    assert!(!refused.is_empty(), "the old password still signs in (refusal text: {refused})");
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_friend_request_across_browsers_is_accepted_live(_app: &mut App) {
+    let (a, b) = crew();
+    clear_relations();
+    let (mut browser_a, mut browser_b) = duo();
+
+    // A: the DM screen, then the Friends panel's Add Friend tab.
+    open_dms(&mut browser_a.app);
+    browser_a.app.test_id("friends-entry").click();
+    browser_a.app.test_id("friends-tab-add").click();
+    browser_a.app.test_id("friends-add-username").fill(&b.handle);
+    browser_a.app.test_id("friends-add-send").click();
+
+    // A's Pending tab lists the outgoing request.
+    browser_a.app.test_id("friends-tab-pending").click();
+    browser_a.app.test_id("friends-act").with_label("Cancel").assert_visible();
+    browser_a.app.text(&b.handle).assert_visible();
+
+    // B sees A's request as pending and accepts it.
+    open_dms(&mut browser_b.app);
+    browser_b.app.test_id("friends-entry").click();
+    browser_b.app.test_id("friends-tab-pending").click();
+    browser_b.app.text(&a.handle).assert_visible();
+    browser_b.app.test_id("friends-act").with_label("Accept").click();
+    browser_b.app.test_id("friends-tab-all").click();
+    browser_b.app.text(&a.handle).assert_visible();
+    shot(&mut browser_b.app, "chat-b-accepted");
+
+    // The acceptance is live on A too.
+    browser_a.app.test_id("friends-tab-pending").click();
+    browser_a.app.test_id("friends-act").with_label("Cancel").assert_hidden();
+    browser_a.app.test_id("friends-tab-all").click();
+    browser_a.app.text(&b.handle).assert_visible();
+
+    // Both sides of the relation are stored as friends on the chat database.
+    let a_id = handle_of(&a.handle);
+    let b_id = handle_of(&b.handle);
+    assert_eq!(db_row(&format!("select kind from relations where user_id = {}::uuid and other_id = {}::uuid", q(&a_id), q(&b_id))), "friend",
+        "A's side of the relation is not stored as friend");
+    assert_eq!(db_row(&format!("select kind from relations where user_id = {}::uuid and other_id = {}::uuid", q(&b_id), q(&a_id))), "friend",
+        "B's side of the relation is not stored as friend");
+}
+
+#[robot_test(suites = idea_chat)]
+fn blocking_from_the_dm_user_menu_hides_the_blocked_messages(_app: &mut App) {
+    let (a, b) = crew();
+    clear_relations();
+
+    // Friends first, seeded before the browsers open so the fresh sign-ins
+    // read the relation straight from the chat database: the user menu's
+    // friend action sits at index 3, so Block is the 4th row (Profile,
+    // Mention, Message, friend action, Block, Copy User ID). B sent the
+    // request, so both sides store as friends once A accepts.
+    let a_id = handle_of(&a.handle);
+    let b_id = handle_of(&b.handle);
+    chat_srv("add_friend".to_string(), vec![json!(a.handle.to_string())], &b.session);
+    chat_srv("accept_friend".to_string(), vec![json!(b_id)], &a.session);
+    let (mut browser_a, mut browser_b) = duo();
+
+    // A shared server fills the members signal the DM search reads (a seeded
+    // relation alone leaves the friends snapshot empty until the panel opens).
+    let server = fresh_name("Block Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A opens the DM and posts a message B can read.
+    open_dms(&mut browser_a.app);
+    browser_a.app.test_id("live-dm-find").fill(&b.handle);
+    browser_a.app.test_id("live-dm-find-result").click();
+    let dm_msg = fresh_name("blocked note ");
+    browser_a.app.test_id("live-dm-composer").assert_visible();
+    browser_a.app.test_id("live-dm-composer").fill(&dm_msg);
+    browser_a.app.test_id("live-dm-composer").press_key("Enter");
+    browser_a.app.text(&dm_msg).assert_visible();
+
+    // B opens A's DM through the find box: the crew's DM list carries rows
+    // from earlier rows of this run, and a plain `live-dm-row` resolves to the
+    // last-mounted match, not necessarily A's.
+    open_dms(&mut browser_b.app);
+    browser_b.app.test_id("live-dm-find").fill(&a.handle);
+    browser_b.app.test_id("live-dm-find-result").click();
+    browser_b.app.text(&dm_msg).assert_visible();
+
+    // B has no right-click, so the menu opens through the hook, naming A by
+    // the app's own id for the handle; press the Block row. The live frames
+    // other rows push at the same time can close the menu between open and
+    // press, so press until the block is stored.
+    assert_ne!(handle_user_id(&mut browser_b.app, &b.handle), 0, "the app does not know B's own handle");
+    let a_user_id = handle_user_id(&mut browser_b.app, &a.handle);
+    assert_ne!(a_user_id, 0, "B's app does not know A's handle yet");
+    let stored = eventually(30, || {
+        browser_b.app.call_function("cassette.open_user_menu", json!({ "user_id": a_user_id }));
+        if browser_b.app.test_id("user-menu-action").count() == 6 {
+            browser_b.app.test_id("user-menu-action").nth(4).click();
+        }
+        db_row(&format!(
+            "select kind from relations where user_id = {}::uuid and other_id = {}::uuid",
+            q(&b_id), q(&a_id))) == "blocked"
+    });
+    assert!(stored, "the Block row never stored the block");
+
+    // A's message collapses into the hidden row. The pill's count includes
+    // earlier rows' messages the shared crew left in this conversation, so
+    // match the label without its number.
+    browser_b.app.text("Blocked Message").assert_visible();
+    browser_b.app.text(&dm_msg).assert_hidden();
+    shot(&mut browser_b.app, "chat-blocked-message");
+
+    // B's side of the relation is stored as blocked on the chat database.
+    assert_eq!(db_row(&format!("select kind from relations where user_id = {}::uuid and other_id = {}::uuid", q(&b_id), q(&a_id))), "blocked",
+        "the block is not stored on the chat database");
+}
+
+#[robot_test(suites = idea_chat)]
+fn a_group_dm_seeded_by_the_chat_server_shows_in_the_dm_list(_app: &mut App) {
+    let (a, b) = crew();
+    clear_relations();
+    let mut browser_a = open_chat_browser("chat-group");
+    a.sign_chat_in(&mut browser_a.app);
+
+    // Friend first (the picker lists friends), then the group through the
+    // verb the app's group path calls — `create_group` works on this
+    // backend, so the group is seeded server-side like the old suite's
+    // `a.call("create_group_dm", ...)`.
+    chat_srv("add_friend".to_string(), vec![json!(b.handle.to_string())], &a.session);
+    let a_id = handle_of(&a.handle);
+    let b_id = handle_of(&b.handle);
+    chat_srv("accept_friend".to_string(), vec![json!(a_id)], &b.session);
+    let grp = fresh_name("Squad ");
+    chat_srv("create_group".to_string(), vec![json!(vec![b_id]), json!(grp.to_string())], &a.session);
+
+    // A fresh page reads the stored state: the group's row is in the DM list.
+    browser_a.app.load_url(&chat_base());
+    assert!(eventually(20, || browser_a.app.text("Online").count() > 0), "the reload did not sign A back in");
+    open_dms(&mut browser_a.app);
+    browser_a.app.test_id("live-dm-row").assert_visible();
+    browser_a.app.text(&grp).assert_visible();
+    browser_a.app.test_id("live-dm-row").click();
+    browser_a.app.text("2 Members").assert_visible();
+    shot(&mut browser_a.app, "chat-group-dm");
+
+    // The friend shows in the picker as well (the group entry is live). The
+    // picker is an overlay the Done pill closes (Escape never does).
+    browser_a.app.test_id("new-group-dm").click();
+    browser_a.app.text("Select Friends").assert_visible();
+    browser_a.app.test_id("picker-friend").assert_visible();
+    browser_a.app.test_id("dm-done-pill").click();
+
+    // The group channel is stored on the chat database with both members
+    // (the participants ride the channel_members rows).
+    assert_eq!(db_row(&format!("select kind from channels where name = {}", q(&grp))), "group",
+        "the group DM is not stored as a group channel");
+    assert_eq!(db_row(&format!("select count(cm.user_id) from channel_members cm join channels c on c.id = cm.channel_id where c.name = {}", q(&grp))), "2",
+        "the stored group does not hold both members");
+}
+
+#[robot_test(suites = idea_chat)]
+fn switching_the_theme_recolours_the_chat_app(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-theme");
+    a.sign_chat_in(&mut browser.app);
+
+    // The Appearance picker's theme cards work on this backend (the theme is
+    // the account's own stored pick, not a server call). A fresh browser
+    // starts on the default dark, so light is provably a change.
+    browser.app.test_id("user-settings").click();
+    browser.app.test_id("settings-nav-appearance").click();
+    let before = robot_string(&mut browser.app, "cassette.theme");
+    assert_eq!(before, "dark", "a fresh chat browser starts on the default dark theme (got {before})");
+
+    browser.app.test_id("theme-card-light").click();
+    let changed = eventually(10, || robot_string(&mut browser.app, "cassette.theme") != before);
+    assert!(changed, "picking the light theme should change the theme (before {before})");
+    shot(&mut browser.app, "chat-theme-switched");
+}
+
+/// A robot function's string reply: the bare string or an `Ok`-wrapped one.
+fn robot_string(app: &mut App, name: &str) -> String {
+    let v = app.call_function(name, json!({}));
+    if let Some(s) = v.as_str() {
+        return s.to_string();
+    }
+    v.get("Ok").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_default()
+}
