@@ -366,6 +366,7 @@ fn account_tab(blocked: Signal<Vec<crate::blocks::BlockedUser>>, live_rev: Signa
             on_change = on_name_change,
             placeholder = "New display name",
             style = input_style.clone(),
+            test_id = "settings-name-input",
         )
     };
     let name_save = ui! {

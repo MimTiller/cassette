@@ -116,6 +116,14 @@ fn open_user_menu(user_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// The app's i64 for a chat handle: the suite needs it to name a person to
+/// `cassette.open_user_menu`, since the chat database speaks UUIDs and the
+/// app its first-seen ids.
+#[runtime_core::robot_fn(name = "cassette.handle_id")]
+fn handle_id(handle: String) -> Result<i64, String> {
+    Ok(crate::backend::chat_user_id_of(&handle))
+}
+
 /// The active server's custom emoji names. The suite waits on this before
 /// typing `:name:` so the composer's client-side encode sees the new emoji.
 #[runtime_core::robot_fn(name = "cassette.custom_emoji_names")]
@@ -233,6 +241,7 @@ pub(crate) fn register() {
     runtime_vocabulary::robot_fn::register(name_color::robot());
     runtime_vocabulary::robot_fn::register(rearm_perms::robot());
     runtime_vocabulary::robot_fn::register(open_user_menu::robot());
+    runtime_vocabulary::robot_fn::register(handle_id::robot());
     runtime_vocabulary::robot_fn::register(md_runs::robot());
     runtime_vocabulary::robot_fn::register(custom_emoji_names::robot());
     runtime_vocabulary::robot_fn::register(upload_server_icon::robot());

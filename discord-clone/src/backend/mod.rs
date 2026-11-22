@@ -530,6 +530,13 @@ mod idea_chat;
 
 // --- the accessors (the single place the UI gets the backend) ---------------
 
+/// The i64 the UI holds for a chat handle, from the live snapshot's id table
+/// (the robot suite needs it to name a person to the user-menu hook: the chat
+/// database speaks UUIDs, the app its first-seen i64s).
+pub fn chat_user_id_of(handle: &str) -> i64 {
+    idea_chat::live::handle_id_of(handle)
+}
+
 /// Seed the idea-chat client's schema config (the open question in wire doc
 /// §7: the `x-srv-schema` header is sent only when a value has been
 /// configured).
