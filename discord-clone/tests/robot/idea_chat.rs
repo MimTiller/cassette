@@ -824,6 +824,33 @@ fn expr_emoji_delete_reaches_other(_app: &mut App) {
 }
 
 #[robot_test(suites = idea_chat)]
+fn expr_member_without_permission_cannot_open_expression_sections(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-perm-a");
+    let mut browser_b = open_chat_browser("chat-expr-perm-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Perm ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // The owner holds every permission: Server Settings lists Emoji and Stickers.
+    browser_a.app.test_id("server-header").click();
+    browser_a.app.test_id("menu-server-settings").click();
+    let owner_sees = eventually(30, || browser_a.app.test_id("settings-nav-emoji").count() > 0 && browser_a.app.test_id("settings-nav-stickers").count() > 0);
+    assert!(owner_sees, "the owner's Server Settings does not list Emoji and Stickers");
+    shot(&mut browser_a.app, "chat-expr-perm-a");
+
+    // A member with no manage permission is not offered Server Settings at all (the menu lists it only when some
+    // section is allowed), so the Emoji and Stickers sections, and their Upload and Delete controls, cannot be reached.
+    browser_b.app.test_id("server-header").click();
+    let menu_open = eventually(30, || browser_b.app.test_id("menu-leave-server").count() > 0);
+    assert!(menu_open, "the member's server menu never opened");
+    assert_eq!(browser_b.app.test_id("menu-server-settings").count(), 0, "a member without Manage Expressions is offered Server Settings");
+    shot(&mut browser_b.app, "chat-expr-perm-b");
+}
+
+#[robot_test(suites = idea_chat)]
 fn scrolling_back_pulls_earlier_pages_of_a_busy_channel(_app: &mut App) {
     let (a, _b) = crew();
     let mut browser_a = open_chat_browser("chat-scroll");
