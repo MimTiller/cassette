@@ -791,6 +791,39 @@ fn expr_emoji_rename_reaches_other(_app: &mut App) {
 }
 
 #[robot_test(suites = idea_chat)]
+fn expr_emoji_delete_reaches_other(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-del-a");
+    let mut browser_b = open_chat_browser("chat-expr-del-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A uploads; B's picker learns of it and mounts a cell for it.
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's emoji picker never learned of the uploaded emoji {name}");
+    browser_b.app.test_id("composer-emoji").click();
+    browser_b.app.set_timeout(WAIT);
+    let cell = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() > 0);
+    assert!(cell, "B's picker shows no cell for the uploaded emoji {name}");
+
+    // A deletes it; the EmojiChanged frame drops it from the space, so the
+    // cell leaves B's open picker without a reload.
+    chat_srv("delete_emoji".to_string(),
+        vec![json!(space_of(&server)), json!(emoji_id_of(&server, &name))], &a.session);
+    let gone = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() == 0);
+    assert!(gone, "B's picker still shows the deleted emoji {name}");
+    let name_gone = eventually(60, || !emoji_names(&mut browser_b.app).contains(&name));
+    assert!(name_gone, "B's picker data still lists the deleted emoji {name}");
+    shot(&mut browser_a.app, "chat-expr-del-a");
+    shot(&mut browser_b.app, "chat-expr-del-b");
+}
+
+#[robot_test(suites = idea_chat)]
 fn scrolling_back_pulls_earlier_pages_of_a_busy_channel(_app: &mut App) {
     let (a, _b) = crew();
     let mut browser_a = open_chat_browser("chat-scroll");
