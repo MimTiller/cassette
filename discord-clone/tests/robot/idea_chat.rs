@@ -639,7 +639,7 @@ fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
 
     // Sent with a caption, it shows in both browsers.
     let caption = fresh_name("pic ");
-    chat_srv("send".to_string(), vec![json!(channel_of(&server)), json!(caption), Value::Null, json!([id])], &a.session);
+    chat_srv("send".to_string(), vec![json!(channel_of(&server)), json!(caption), Value::Null, json!([id]), Value::Null], &a.session);
     browser_a.app.text(&caption).assert_visible();
     browser_b.app.text(&caption).assert_visible();
     shot(&mut browser_a.app, "chat-attachment-a");
