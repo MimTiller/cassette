@@ -771,6 +771,52 @@ fn expr_sticker_upload_in_picker(_app: &mut App) {
 }
 
 #[robot_test(suites = idea_chat)]
+fn expr_sticker_only_message(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-stkmsg-a");
+    let mut browser_b = open_chat_browser("chat-expr-stkmsg-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Sticker ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner) uploads a sticker; A learns of it the next time the
+    // picker opens (it fetches only while open), so retry open + tile check.
+    let name = fresh_name("sticker_");
+    upload_sticker(a, &server, &name);
+
+    let mut reopen = 0;
+    let tile = eventually(60, || {
+        if browser_a.app.test_id("sticker-tile").count() > 0 {
+            return true;
+        }
+        let open = browser_a.app.test_id("sticker-picker").count() > 0;
+        browser_a.app.test_id("sticker-button").click();
+        browser_a.app.set_timeout(WAIT);
+        if open {
+            browser_a.app.test_id("sticker-button").click();
+            browser_a.app.set_timeout(WAIT);
+        }
+        reopen += 1;
+        false
+    });
+    assert!(tile, "A's sticker picker never listed a tile for the uploaded sticker {name}");
+    assert!(reopen < 5, "A's picker kept reopening without the sticker appearing ({reopen} reopens)");
+
+    // Picking the tile sends a sticker-only message (no text): the composer's
+    // on_pick sends an empty body carrying the sticker id, and the row shows
+    // the sticker image, not a literal `:name:`.
+    browser_a.app.test_id("sticker-tile").nth(0).click();
+    let a_img = eventually(60, || browser_a.app.test_id("sticker-image").count() > 0);
+    assert!(a_img, "A's message did not render the sticker");
+    let b_img = eventually(60, || browser_b.app.test_id("sticker-image").count() > 0);
+    assert!(b_img, "B's message did not render the sticker");
+    shot(&mut browser_a.app, "chat-expr-stkmsg-a");
+    shot(&mut browser_b.app, "chat-expr-stkmsg-b");
+}
+
+#[robot_test(suites = idea_chat)]
 fn expr_emoji_renders_inline(_app: &mut App) {
     let (a, b) = crew();
     let mut browser_a = open_chat_browser("chat-expr-inline-a");
