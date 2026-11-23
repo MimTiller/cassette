@@ -678,6 +678,22 @@ fn upload_emoji(owner: &ChatAccount, server: &str, name: &str) {
     chat_srv("create_emoji".to_string(), vec![json!(space_of(server)), json!(name), json!(id)], &owner.session);
 }
 
+/// Upload a 1x1 custom sticker for the active server the way the Stickers
+/// settings section's upload would: `begin_upload` → PUT the bytes to the
+/// presigned slot → `finish_upload` → `create_sticker`. Like `upload_emoji`,
+/// the PUT goes from the test process (the headless browser can't reach the
+/// object store's slot).
+fn upload_sticker(owner: &ChatAccount, server: &str, name: &str) {
+    let slot = chat_srv("begin_upload".to_string(),
+        vec![json!(format!("{name}.png")), json!(TINY_PNG.len() as u64), json!("image/png"), json!("sticker")], &owner.session);
+    let id = slot["id"].as_str().expect("the slot has an id").to_string();
+    let put_url = slot["put_url"].as_str().expect("the slot has a put_url").to_string();
+    let put = ureq::put(&put_url).set("content-type", "image/png").send_bytes(TINY_PNG);
+    assert!(put.is_ok(), "the PUT to the presigned slot failed: {:?}", put.err());
+    chat_srv("finish_upload".to_string(), vec![json!(id), json!(1u32), json!(1u32)], &owner.session);
+    chat_srv("create_sticker".to_string(), vec![json!(space_of(server)), json!(name), json!("a test sticker"), json!(id)], &owner.session);
+}
+
 /// The chat database id (uuid) of the space `server`'s emoji named `name`.
 fn emoji_id_of(server: &str, name: &str) -> String {
     db_row(&format!(
@@ -712,6 +728,46 @@ fn expr_emoji_upload_reaches_other_picker(_app: &mut App) {
     assert!(cell, "B's emoji picker shows no cell for the uploaded emoji {name}");
     shot(&mut browser_a.app, "chat-expr-up-a");
     shot(&mut browser_b.app, "chat-expr-up-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_sticker_upload_in_picker(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-stk-a");
+    let mut browser_b = open_chat_browser("chat-expr-stk-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Sticker ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner, who has ManageExpressions) uploads the sticker server-side;
+    // B learns of it the next time it opens the picker.
+    let name = fresh_name("sticker_");
+    upload_sticker(a, &server, &name);
+
+    // B opens the sticker picker and a tile appears for the uploaded sticker.
+    // The picker fetches only while it is open, so if its first open raced the
+    // upload it shows empty and a close + reopen forces a fresh fetch.
+    let mut reopen = 0;
+    let seen = eventually(60, || {
+        if browser_b.app.test_id("sticker-tile").count() > 0 {
+            return true;
+        }
+        let open = browser_b.app.test_id("sticker-picker").count() > 0;
+        browser_b.app.test_id("sticker-button").click();
+        browser_b.app.set_timeout(WAIT);
+        if open {
+            browser_b.app.test_id("sticker-button").click();
+            browser_b.app.set_timeout(WAIT);
+        }
+        reopen += 1;
+        false
+    });
+    assert!(seen, "B's sticker picker never listed a tile for the uploaded sticker {name}");
+    assert!(reopen < 5, "B's picker kept reopening without the sticker appearing ({reopen} reopens)");
+    shot(&mut browser_a.app, "chat-expr-stk-a");
+    shot(&mut browser_b.app, "chat-expr-stk-b");
 }
 
 #[robot_test(suites = idea_chat)]
