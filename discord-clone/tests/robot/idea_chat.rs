@@ -678,6 +678,13 @@ fn upload_emoji(owner: &ChatAccount, server: &str, name: &str) {
     chat_srv("create_emoji".to_string(), vec![json!(space_of(server)), json!(name), json!(id)], &owner.session);
 }
 
+/// The chat database id (uuid) of the space `server`'s emoji named `name`.
+fn emoji_id_of(server: &str, name: &str) -> String {
+    db_row(&format!(
+        "select emoji_id from space_emoji where space_id = {} and name = {}",
+        q(&space_of(server)), q(name)))
+}
+
 #[robot_test(suites = idea_chat)]
 fn expr_emoji_upload_reaches_other_picker(_app: &mut App) {
     let (a, b) = crew();
@@ -741,6 +748,46 @@ fn expr_emoji_renders_inline(_app: &mut App) {
     assert!(b_img, "B's message did not render the emoji inline");
     shot(&mut browser_a.app, "chat-expr-inline-a");
     shot(&mut browser_b.app, "chat-expr-inline-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_emoji_rename_reaches_other(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-rename-a");
+    let mut browser_b = open_chat_browser("chat-expr-rename-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner, who has ManageExpressions) uploads; the server restates the
+    // space's emoji and the gateway's EmojiChanged frame reaches B.
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's emoji picker never learned of the uploaded emoji {name}");
+
+    // A renames it; the same EmojiChanged frame restates the name, so B's
+    // in-memory picker data (what the picker card and the `:name:` encode read)
+    // swaps the old name for the new one.
+    let new_name = fresh_name("renamed_");
+    chat_srv("rename_emoji".to_string(),
+        vec![json!(space_of(&server)), json!(emoji_id_of(&server, &name)), json!(new_name)], &a.session);
+    let renamed = eventually(60, || {
+        let names = emoji_names(&mut browser_b.app);
+        names.contains(&new_name) && !names.contains(&name)
+    });
+    assert!(renamed, "B's picker never renamed the emoji to {new_name} (still lists {name})");
+
+    // The picker card shows the cell for it (open it — the cells mount only
+    // while it is open), mirroring the upload row.
+    browser_b.app.test_id("composer-emoji").click();
+    browser_b.app.set_timeout(WAIT);
+    let cell = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() > 0);
+    assert!(cell, "B's picker shows no cell for the renamed emoji {new_name}");
+    shot(&mut browser_a.app, "chat-expr-rename-a");
+    shot(&mut browser_b.app, "chat-expr-rename-b");
 }
 
 #[robot_test(suites = idea_chat)]
