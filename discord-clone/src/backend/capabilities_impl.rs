@@ -113,12 +113,13 @@ impl CapabilitiesApi for IdeaChatBackend {
             // chat-model speaks VoiceJoined/KeyDelivered, but this build has
             // no bridge to it yet (call_media refuses), so: none.
             voice: VoiceProvider::None,
-            // EmojiApi, StickersApi, ThemesApi, GifApi, RolesApi and the
-            // per-channel permission overwrites refuse (`not_supported`);
-            // invites exist (`create_invite` / `invite_preview` + `join_space`)
-            // and pins do not.
+            // StickersApi is implemented over the `spaces` verbs; ThemesApi,
+            // GifApi, RolesApi and the per-channel permission overwrites
+            // refuse (`not_supported`); invites exist
+            // (`create_invite` / `invite_preview` + `join_space`) and pins
+            // do not.
             custom_emoji: false,
-            stickers: false,
+            stickers: true,
             themes_sync: false,
             gifs: false,
             roles: false,
