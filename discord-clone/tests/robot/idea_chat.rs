@@ -603,11 +603,6 @@ fn a_opens_a_dm_with_b_that_delivers_to_both(_app: &mut App) {
 
 /// A 1x1 PNG: the smallest real image to push through the upload path.
 const TINY_PNG: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47, 0xba, 0x92, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
-/// The same PNG, base64: the format the `upload_server_emoji` robot hook takes (a
-/// robot can't drive the settings panel's native file picker, so the emoji is
-/// pushed through the hook the way the Upload Image button's bytes would be).
-const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-
 #[robot_test(suites = idea_chat)]
 fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
     let (a, b) = crew();
@@ -668,11 +663,19 @@ fn emoji_names(app: &mut App) -> Vec<String> {
 }
 
 /// Upload a 1x1 custom emoji for the active server the way the Emoji settings
-/// section's Upload Image button would (minus its native file picker): the
-/// hook runs the same validate → encode → `upload_emoji` path.
-fn upload_emoji(app: &mut App, name: &str) {
-    app.call_function("cassette.upload_server_emoji",
-        json!({ "name": name, "mime": "image/png", "data_b64": TINY_PNG_B64 }));
+/// section's Upload Image button would: `begin_upload` → PUT the bytes to the
+/// presigned slot → `finish_upload` → `create_emoji`. The PUT goes from the
+/// test process (the headless browser can't reach the object store's slot),
+/// like the attachment row's upload does.
+fn upload_emoji(owner: &ChatAccount, server: &str, name: &str) {
+    let slot = chat_srv("begin_upload".to_string(),
+        vec![json!(format!("{name}.png")), json!(TINY_PNG.len() as u64), json!("image/png"), json!("emoji")], &owner.session);
+    let id = slot["id"].as_str().expect("the slot has an id").to_string();
+    let put_url = slot["put_url"].as_str().expect("the slot has a put_url").to_string();
+    let put = ureq::put(&put_url).set("content-type", "image/png").send_bytes(TINY_PNG);
+    assert!(put.is_ok(), "the PUT to the presigned slot failed: {:?}", put.err());
+    chat_srv("finish_upload".to_string(), vec![json!(id), json!(1u32), json!(1u32)], &owner.session);
+    chat_srv("create_emoji".to_string(), vec![json!(space_of(server)), json!(name), json!(id)], &owner.session);
 }
 
 #[robot_test(suites = idea_chat)]
@@ -689,16 +692,55 @@ fn expr_emoji_upload_reaches_other_picker(_app: &mut App) {
     // A (the owner, who has ManageExpressions) uploads; the server restates the
     // space's emoji and the gateway's EmojiChanged frame reaches B.
     let name = fresh_name("emote_");
-    upload_emoji(&mut browser_a.app, &name);
+    upload_emoji(a, &server, &name);
 
     // B's in-memory picker data picks up the new emoji on the refetch…
     let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
     assert!(in_b, "B's emoji picker never learned of the uploaded emoji {name}");
-    // …and the picker card's row gains a cell for it (the fresh server had none).
+    // …and the picker card's row gains a cell for it (the fresh server had
+    // none). Open B's picker first — the cells mount only while it is open.
+    browser_b.app.test_id("composer-emoji").click();
+    browser_b.app.set_timeout(WAIT);
     let cell = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() > 0);
     assert!(cell, "B's emoji picker shows no cell for the uploaded emoji {name}");
     shot(&mut browser_a.app, "chat-expr-up-a");
     shot(&mut browser_b.app, "chat-expr-up-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_emoji_renders_inline(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-inline-a");
+    let mut browser_b = open_chat_browser("chat-expr-inline-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+
+    // Wait until A's in-memory list holds it (the composer encodes `:name:` to
+    // the token against it on send); the gateway's refetch does this for A too.
+    let in_a = eventually(60, || emoji_names(&mut browser_a.app).contains(&name));
+    assert!(in_a, "A's composer never learned of the uploaded emoji {name}");
+
+    // A sends the emoji by typing its name; the composer's send encodes it to
+    // the token, so the row is an inline image, not the literal `:name:` text.
+    // A send the server rejects (or a fill that lands mid-render) leaves no
+    // image, so retry until one renders — the `send` helper can't confirm an
+    // encoded body the way it confirms a literal one.
+    let a_img = eventually(60, || {
+        browser_a.app.test_id("composer").fill(&format!(":{name}:"));
+        browser_a.app.test_id("composer").press_key("Enter");
+        eventually(8, || browser_a.app.test_id("emoji-image").count() > 0)
+    });
+    assert!(a_img, "A's message did not render the emoji inline");
+    let b_img = eventually(60, || browser_b.app.test_id("emoji-image").count() > 0);
+    assert!(b_img, "B's message did not render the emoji inline");
+    shot(&mut browser_a.app, "chat-expr-inline-a");
+    shot(&mut browser_b.app, "chat-expr-inline-b");
 }
 
 #[robot_test(suites = idea_chat)]
