@@ -953,6 +953,18 @@ fn expr_member_without_permission_cannot_open_expression_sections(_app: &mut App
 }
 
 #[robot_test(suites = idea_chat)]
+fn expr_oversize_refused(_app: &mut App) {
+    // The browser shrinks an oversize still image before it uploads (emoji_upload.rs), so the refusal the owner can
+    // meet is the server's: asking for an upload slot one byte over the emoji cap (256 KiB) is refused, in words
+    // that name the limit, not with a raw error.
+    let (a, _b) = crew();
+    let over = 256 * 1024 + 1;
+    let said = chat_srv_refused("begin_upload".to_string(),
+        vec![json!("big.png"), json!(over as u64), json!("image/png"), json!("emoji")], &a.session);
+    assert!(said.contains("256 KiB"), "the refusal does not name the 256 KiB limit: {said}");
+}
+
+#[robot_test(suites = idea_chat)]
 fn scrolling_back_pulls_earlier_pages_of_a_busy_channel(_app: &mut App) {
     let (a, _b) = crew();
     let mut browser_a = open_chat_browser("chat-scroll");
