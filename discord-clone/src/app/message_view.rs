@@ -548,7 +548,7 @@ pub(super) fn message_body(body: &str) -> Element {
     // construct); the two features never stack on one row.
     // Markdown can't hold inline images, so custom emoji show as `:name:`.
     let md_body = crate::custom_emoji::plain(body);
-    if !body.contains("||") && looks_like_markdown(&crate::mentions::without_mentions(&md_body)) {
+    if body_needs_markdown(body) {
         return Element::from(markdown::markdown(linkify_bare_urls(&md_body), md_chat_theme()));
     }
     // Split the body into `(is_spoiler, text)` runs. A `||…||` pair becomes a
@@ -844,6 +844,14 @@ pub(super) fn md_chat_theme() -> markdown::MdTheme {
         heading_scale: [1.6, 1.3, 1.15, 1.05, 1.0, 0.9],
         mono_family: None,
     }
+}
+
+/// Whether a body goes through the Markdown renderer. The emoji tokens are taken out first: an emoji's NAME
+/// (`cat_2`) carries a `_` that is not emphasis, and routing the message down the Markdown path would show it as
+/// `:cat_2:` text instead of an inline image.
+pub(super) fn body_needs_markdown(body: &str) -> bool {
+    let (rest, _) = crate::custom_emoji::without_tokens(body);
+    !body.contains("||") && looks_like_markdown(&crate::mentions::without_mentions(&rest))
 }
 
 /// Cheap super-set test for Markdown worth routing through the SDK: does the
@@ -1741,5 +1749,22 @@ mod grouping_tests {
     #[test]
     fn out_of_order_never_groups() {
         assert!(!same_group("alice", 1_000_000, "alice", 999_999));
+    }
+}
+
+#[cfg(test)]
+mod emoji_markdown_decision_tests {
+    use super::body_needs_markdown;
+
+    #[test]
+    fn an_emoji_name_with_an_underscore_is_not_markdown() {
+        assert!(!body_needs_markdown("<:cat_2:12>"));
+        assert!(!body_needs_markdown("hi <:cat_2:12> there"));
+    }
+
+    #[test]
+    fn real_markdown_still_is() {
+        assert!(body_needs_markdown("a_b"));
+        assert!(body_needs_markdown("<:cat_2:12> *hi*"));
     }
 }
