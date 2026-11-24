@@ -29,7 +29,7 @@ impl GifApi for IdeaChatBackend {
         args.push(client::arg(&query));
         args.push(client::arg(&offset));
         match client::call_as::<gifs::ChatPage>("gif_search", args).await {
-            Err(e) => Err(e),
+            Err(e) => Err(gifs::gif_error(e)),
             Ok(page) => Ok(gifs::map_page(page)),
         }
     }

@@ -9,6 +9,7 @@
 
 use crate::backend::GifPage;
 use discord_server::gifs::Gif;
+use server::ServerError;
 
 /// One Giphy result as idea-chat's `gif_search` verb answers it.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -50,6 +51,19 @@ pub(super) fn map_page(page: ChatPage) -> GifPage {
             })
             .collect(),
         next_offset: page.next_offset,
+    }
+}
+
+/// Turn the verb's refusal into a `ServerError` the picker can read. The
+/// client already decodes the wire envelope's typed refusal into a
+/// `ServerError` whose text is the server's own sentence (the "not
+/// configured" refusal carries `GIF search isn't set up on this server.`);
+/// keep that text, and only fall back to the sentence when the refusal
+/// carried none at all.
+pub(super) fn gif_error(err: ServerError) -> ServerError {
+    match err {
+        ServerError::Failed(message) if !message.trim().is_empty() => ServerError::Failed(message),
+        _ => ServerError::Failed("GIF search isn't set up on this server.".to_string()),
     }
 }
 
@@ -108,6 +122,36 @@ mod tests {
         assert_eq!(
             page.gifs[0].url,
             "https://media2.giphy.com/media/abc/giphy.gif#480x360"
+        );
+    }
+
+    #[test]
+    fn the_not_configured_refusal_reads_as_a_sentence() {
+        // The server's typed "not configured" refusal decodes to a `Failed`
+        // carrying its own sentence; `gif_error` keeps that text, readable
+        // and not a Debug dump (no braces, no enum variant name).
+        let err = gif_error(ServerError::Failed(
+            "GIF search isn't set up on this server.".to_string(),
+        ));
+        let message = match err {
+            ServerError::Failed(ref text) => text.clone(),
+            other => panic!("expected the sentence to survive, got {other:?}"),
+        };
+        assert!(!message.is_empty());
+        assert!(!message.contains('{'));
+        assert!(!message.contains('}'));
+        assert!(!message.contains("ServerError"));
+        assert!(!message.contains("Unavailable"));
+        assert_eq!(crate::errors::friendly(&err), "GIF search isn't set up on this server.");
+    }
+
+    #[test]
+    fn a_refusal_with_no_message_reads_as_the_fallback_sentence() {
+        // Any other refusal without text of its own gets the same sentence.
+        let err = gif_error(ServerError::Failed(String::new()));
+        assert_eq!(
+            crate::errors::friendly(&err),
+            "GIF search isn't set up on this server."
         );
     }
 }
