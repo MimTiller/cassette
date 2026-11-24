@@ -113,15 +113,16 @@ impl CapabilitiesApi for IdeaChatBackend {
             // chat-model speaks VoiceJoined/KeyDelivered, but this build has
             // no bridge to it yet (call_media refuses), so: none.
             voice: VoiceProvider::None,
-            // StickersApi is implemented over the `spaces` verbs; ThemesApi,
-            // GifApi, RolesApi and the per-channel permission overwrites
-            // refuse (`not_supported`); invites exist
+            // StickersApi is implemented over the `spaces` verbs and GifApi
+            // over the `gif_search` verb; ThemesApi, RolesApi and the
+            // per-channel permission overwrites refuse (`not_supported`);
+            // invites exist
             // (`create_invite` / `invite_preview` + `join_space`) and pins
             // do not.
             custom_emoji: false,
             stickers: true,
             themes_sync: false,
-            gifs: false,
+            gifs: true,
             roles: false,
             invites: true,
             pins: false,
@@ -318,7 +319,7 @@ mod tests {
         assert_eq!(caps.search == SearchSource::OnDevice, true);
         assert_eq!(caps.link_previews == LinkPreviewSource::None, true);
         assert_eq!(caps.voice == VoiceProvider::None, true);
-        assert_eq!(caps.gifs, false);
+        assert_eq!(caps.gifs, true);
         assert_eq!(caps.invites, true);
     }
 
