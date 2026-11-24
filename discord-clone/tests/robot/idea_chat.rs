@@ -942,6 +942,80 @@ fn expr_oversize_refused(_app: &mut App) {
     assert!(said.contains("256 KiB"), "the refusal does not name the 256 KiB limit: {said}");
 }
 
+/// A stub Giphy on 127.0.0.1:38977 (the pack runner points the chat server's CHAT_GIPHY_BASE here): it answers any
+/// request, /search and /trending alike, with the same two GIFs in Giphy's reply shape. The image links use an
+/// approved media host (the server drops any other) so the picker gets real tiles.
+fn gif_stub() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::OnceLock;
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:38977") else { return };
+        std::thread::spawn(move || {
+            let body = r#"{"data":[
+{"id":"robot1","title":"robot one","images":{"fixed_width":{"url":"https://media0.giphy.com/media/robot1/200w.gif","width":"200","height":"150"},"downsized":{"url":"https://media0.giphy.com/media/robot1/giphy.gif","width":"480","height":"360"}}},
+{"id":"robot2","title":"robot two","images":{"fixed_width":{"url":"https://media0.giphy.com/media/robot2/200w.gif","width":"200","height":"200"},"downsized":{"url":"https://media0.giphy.com/media/robot2/giphy.gif","width":"480","height":"480"}}}
+],"pagination":{"total_count":2,"count":2,"offset":0}}"#;
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+            }
+        });
+    });
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_gif_search_shows_results(_app: &mut App) {
+    gif_stub();
+    let (a, _b) = crew();
+    let mut browser_a = open_chat_browser("chat-gif-search-a");
+    a.sign_chat_in(&mut browser_a.app);
+    let server = fresh_name("Chat Gif ");
+    create_server(&mut browser_a.app, &server);
+
+    // An empty query shows the trending page: the stub's two GIFs.
+    browser_a.app.test_id("gif-button").click();
+    let trending = eventually(60, || browser_a.app.test_id("gif-tile").count() >= 2);
+    shot(&mut browser_a.app, "chat-gif-trending-a");
+    assert!(trending, "the GIF picker shows no tiles for the trending page");
+
+    // A search answers with tiles too.
+    browser_a.app.test_id("gif-search-input").fill("robot");
+    let searched = eventually(60, || browser_a.app.test_id("gif-tile").count() >= 2);
+    shot(&mut browser_a.app, "chat-gif-search-a");
+    assert!(searched, "the GIF picker shows no tiles for a search");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_gif_pick_sends_it(_app: &mut App) {
+    gif_stub();
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-gif-pick-a");
+    let mut browser_b = open_chat_browser("chat-gif-pick-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Gif ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A picks the first GIF; the message body is its media link.
+    browser_a.app.test_id("gif-button").click();
+    let tiles = eventually(60, || browser_a.app.test_id("gif-tile").count() >= 1);
+    assert!(tiles, "the GIF picker shows no tiles to pick from");
+    browser_a.app.test_id("gif-tile").nth(0).click();
+
+    // It is drawn as a GIF in both browsers (the app's `gif-image` element).
+    let a_gif = eventually(60, || browser_a.app.test_id("gif-image").count() > 0);
+    shot(&mut browser_a.app, "chat-gif-pick-a");
+    assert!(a_gif, "A's GIF message was not drawn as a GIF");
+    let b_gif = eventually(60, || browser_b.app.test_id("gif-image").count() > 0);
+    shot(&mut browser_b.app, "chat-gif-pick-b");
+    assert!(b_gif, "B's GIF message was not drawn as a GIF");
+}
+
 #[robot_test(suites = idea_chat)]
 fn scrolling_back_pulls_earlier_pages_of_a_busy_channel(_app: &mut App) {
     let (a, _b) = crew();
