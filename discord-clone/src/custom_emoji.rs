@@ -236,7 +236,7 @@ pub(crate) fn picker_cell(e: ServerEmoji, pick: Rc<dyn Fn(String)>) -> Element {
             align_items: Some(AlignItems::Center),
             justify_content: Some(runtime_core::JustifyContent::Center),
             ..rounded(8.0)
-        }) {
+        }, test_id = "custom-emoji-cell") {
             image(
                 src = crate::auth::media_url(e.image.clone()),
                 alt = format!(":{}:", e.name),

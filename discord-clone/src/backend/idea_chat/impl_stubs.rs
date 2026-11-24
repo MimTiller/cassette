@@ -1,64 +1,27 @@
 //! The RWND-only areas with no counterpart on this server's model:
-//! custom emoji, stickers, the GIF service, the
-//! custom role system, channel permissions, custom themes — all answer the
-//! shared refusal. Text search is not stubbed: idea-chat's `search` RPC
-//! covers it, so it maps here.
+//! voice calls, instance settings and custom themes all answer the shared
+//! refusal. Notification levels (`impl_notifications.rs`), custom emoji and
+//! stickers (`emoji.rs`) and GIF search (`gifs.rs`) are not stubbed: idea-chat
+//! has verbs for them. Text search is not stubbed either: idea-chat's `search`
+//! RPC covers it, so it maps here.
 
 use crate::backend::*;
-use crate::backend::idea_chat::{client, live, model};
+use crate::backend::idea_chat::{client, gifs, live, model};
 use chat_model::{Id, Message};
 use discord_server::search::{Query, Has, SearchHit};
 
-impl EmojiApi for IdeaChatBackend {
-    async fn list_server_emoji(_server_id: i64) -> Result<Vec<ServerEmoji>, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn upload_emoji(_server_id: i64, _name: String, _data_url: String) -> Result<ServerEmoji, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn rename_emoji(_emoji_id: i64, _name: String) -> Result<ServerEmoji, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn delete_emoji(_emoji_id: i64) -> Result<(), ServerError> {
-        Err(model::not_supported())
-    }
-}
-
-impl StickersApi for IdeaChatBackend {
-    async fn list_stickers(_server_id: i64) -> Result<Vec<Sticker>, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn upload_sticker(
-        _server_id: i64,
-        _name: String,
-        _description: String,
-        _related_emoji: String,
-        _data_url: String,
-    ) -> Result<Sticker, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn edit_sticker(
-        _sticker_id: i64,
-        _name: String,
-        _description: String,
-        _related_emoji: String,
-    ) -> Result<Sticker, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn delete_sticker(_sticker_id: i64) -> Result<(), ServerError> {
-        Err(model::not_supported())
-    }
-}
-
 impl GifApi for IdeaChatBackend {
-    async fn gif_search(_query: String, _offset: u32) -> Result<GifPage, ServerError> {
-        Err(model::not_supported())
+    // `gif_search(query, offset)` answers a page of Giphy results; the
+    // server's `not configured` refusal is a typed answer, so it surfaces as
+    // a normal error to the picker.
+    async fn gif_search(query: String, offset: u32) -> Result<GifPage, ServerError> {
+        let mut args = Vec::new();
+        args.push(client::arg(&query));
+        args.push(client::arg(&offset));
+        match client::call_as::<gifs::ChatPage>("gif_search", args).await {
+            Err(e) => Err(gifs::gif_error(e)),
+            Ok(page) => Ok(gifs::map_page(page)),
+        }
     }
 }
 

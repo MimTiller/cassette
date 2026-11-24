@@ -232,6 +232,7 @@ mod tests {
             id: uid(3), name: "a".to_string(), icon: None, owner: uid(7),
             members: empty_members(), roles: empty_roles(),
             everyone: perms::EVERYONE, categories: Vec::new(), created_at: 0,
+            emoji: std::collections::BTreeMap::new(), stickers: std::collections::BTreeMap::new(),
         };
         assert_eq!(chat_model::perms::effective(&space, uid(8)).is_some(), false);
     }
@@ -250,6 +251,7 @@ mod tests {
             id: uid(3), name: "a".to_string(), icon: None, owner: uid(7),
             members: members, roles: roles, everyone: perms::EVERYONE,
             categories: Vec::new(), created_at: 0,
+            emoji: std::collections::BTreeMap::new(), stickers: std::collections::BTreeMap::new(),
         };
         let mut world = State::default();
         world.spaces.insert(uid(3), space);

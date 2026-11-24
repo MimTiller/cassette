@@ -29,9 +29,8 @@
 //! | ADMINISTRATOR | IsAdmin (tag) | tag: expands to everything on either side |
 //! | CONNECT | VoiceConnect | |
 //! | SPEAK | VoiceSpeak | |
+//! | MANAGE_EXPRESSIONS | ManageExpressions | gates the Emoji and Stickers settings sections and the expression verbs |
 //!
-//! RWND flags with no counterpart: MANAGE_EXPRESSIONS — idea-chat has no
-//! custom emoji anywhere in its model.
 //! idea-chat permissions with no RWND flag: EditOwnMessage, DeleteOwnMessage,
 //! DeleteOthersMessage, VoiceVideo, VoiceShareScreen, VoiceForceMute, VoiceMoveMember,
 //! ManageChannelRoles (RWND's channel-role setting rides MANAGE_CHANNELS);
@@ -43,7 +42,7 @@ use discord_server::permissions::Permissions;
 /// `(RWND flag, idea-chat bit)` pairs — the one table, read both ways. The
 /// idea-chat side is `Permission::bit`, so an idea-chat flag renamed upstream
 /// moves here rather than silently drifting.
-const PAIRS: [(Permissions, u64); 17] = [
+const PAIRS: [(Permissions, u64); 18] = [
     (Permissions::VIEW_CHANNEL, Permission::ViewChannel.bit()),
     (Permissions::SEND_MESSAGES, Permission::SendMessage.bit()),
     (Permissions::ADD_REACTIONS, Permission::AddReaction.bit()),
@@ -58,6 +57,7 @@ const PAIRS: [(Permissions, u64); 17] = [
     (Permissions::MANAGE_CHANNELS, Permission::ManageChannels.bit()),
     (Permissions::MANAGE_ROLES, Permission::ManageRoles.bit()),
     (Permissions::MANAGE_SERVER, Permission::ManageSpaceSettings.bit()),
+    (Permissions::MANAGE_EXPRESSIONS, Permission::ManageExpressions.bit()),
     (Permissions::ADMINISTRATOR, Permission::IsAdmin.bit()),
     (Permissions::CONNECT, Permission::VoiceConnect.bit()),
     (Permissions::SPEAK, Permission::VoiceSpeak.bit()),
@@ -104,10 +104,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unmapped_rwnd_bit_drops_on_write() {
-        // MANAGE_EXPRESSIONS has no counterpart: a role written with only it
-        // carries nothing this server can enforce.
-        assert_eq!(to_idea(Permissions::MANAGE_EXPRESSIONS), 0);
+    fn manage_expressions_maps_both_ways() {
+        // The expression bit: written to idea-chat's bit 24 and read back,
+        // so the settings' Upload/Delete gate sees a role the chat server
+        // can actually enforce.
+        assert_eq!(to_idea(Permissions::MANAGE_EXPRESSIONS), Permission::ManageExpressions.bit());
+        assert!(to_rwnd(Permission::ManageExpressions.bit()).contains(Permissions::MANAGE_EXPRESSIONS));
     }
 
     #[test]

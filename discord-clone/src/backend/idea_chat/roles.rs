@@ -273,6 +273,8 @@ mod tests {
             everyone: perms::DEFAULT_EVERYONE,
             categories: Vec::new(),
             created_at: 0,
+            emoji: std::collections::BTreeMap::new(),
+            stickers: std::collections::BTreeMap::new(),
         };
         let snap = roles_snapshot_of(uid(3), space);
         assert_eq!(snap.roles.len(), 1);

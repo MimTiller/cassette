@@ -23,6 +23,7 @@ use crate::backend::idea_chat::model;
 use crate::backend::idea_chat::model::{Down, Up, Window};
 use crate::backend::idea_chat::idmap;
 use crate::backend::idea_chat::client;
+use crate::backend::idea_chat::emoji;
 
 // --- the reducer's world ---------------------------------------------------
 
@@ -35,6 +36,30 @@ fn state() -> &'static std::sync::Mutex<State> {
 
 fn cursor() -> &'static std::sync::Mutex<Cursor> {
     CURSOR.get_or_init(Default::default)
+}
+
+/// An upload id → its `Attachment.url` (`/f/<key>`), remembered for the
+/// emoji and sticker records, whose `upload` ids carry no url of their own:
+/// the bytes only ever ride the wire as the upload id, so the url a client
+/// uploaded under is kept in this session's holder — one entry per upload,
+/// written as its triplet finishes. An id another client uploaded has no url
+/// here (the key is random, so it is not derivable); those records then draw
+/// the `:name:` / name fallback until a url-capable snapshot rev lands.
+static UPLOAD_URLS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Id, String>>> = std::sync::OnceLock::new();
+
+fn upload_urls() -> &'static std::sync::Mutex<std::collections::HashMap<Id, String>> {
+    UPLOAD_URLS.get_or_init(Default::default)
+}
+
+/// An absolute image URL for an upload id: the remembered `/f/<key>` when this
+/// browser uploaded it, else the empty string — the picker's fallback to the
+/// `:name:` word. The key is random, so an id another client uploaded has no
+/// url here.
+pub(crate) fn file_url(upload: Id) -> String {
+    match upload_urls().lock().map(move |urls| urls.get(&upload).cloned()).unwrap_or_else(move |p| p.into_inner().get(&upload).cloned()) {
+        None => "".to_string(),
+        Some(url) => client::origin() + url.as_str(),
+    }
 }
 
 /// Who has reacted with what, per message. The app applies a reaction frame's `count` as the emoji's TOTAL (and a total of 0
@@ -229,6 +254,10 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         ),
         Event::Typing { channel, user } => out.push(typing(channel, user)),
         Event::RelationChanged { user, relation } => out.push(friend(user.id, relation)),
+        // The space's custom emoji or stickers restated: members refetch them
+        // (state.apply already folded them into the snapshot).
+        Event::EmojiChanged { space, emoji: _ } => out.push(emoji_changed(space)),
+        Event::StickersChanged { space, stickers: _ } => out.push(stickers_changed(space)),
         // Read, voice, rings, call keys, mutes and devices have no RWND screen
         // behind this backend yet; the state still folds them, the frames stay
         // out. A server-internal restate: this client waits for a fresh
@@ -337,6 +366,14 @@ pub(crate) fn friend(user: Id, relation: Option<Relation>) -> WsServerMsg {
     WsServerMsg::FriendChanged { friend_id: see(user), action, seq: next_frame_seq() }
 }
 
+pub(crate) fn emoji_changed(space: Id) -> WsServerMsg {
+    WsServerMsg::EmojiChanged { server_id: see(space), seq: next_frame_seq() }
+}
+
+pub(crate) fn stickers_changed(space: Id) -> WsServerMsg {
+    WsServerMsg::StickersChanged { server_id: see(space), seq: next_frame_seq() }
+}
+
 pub(crate) fn deleted(channel: Id, message: Id) -> WsServerMsg {
     WsServerMsg::MessageDeleted { message_id: see(message), channel_id: see(channel), seq: next_frame_seq() }
 }
@@ -365,7 +402,8 @@ fn deliver_spaced(incoming: Signal<Option<WsServerMsg>>, frames: Vec<WsServerMsg
 /// A stored body written the way people read it: the server keeps a mention as
 /// `<@uuid>`, a role mention as `<%uuid>` and a channel link as `<#uuid>`, but
 /// the app's mention pills and channel links work on `@handle`, `@RoleName` and
-/// `#name`. Tokens it cannot name stay as they are.
+/// `#name`. Tokens it cannot name stay as they are. A custom emoji's token comes
+/// back with this account's own number for it (see `emoji::from_wire`).
 pub(crate) fn readable_body(body: &str, world: &State) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -400,7 +438,7 @@ pub(crate) fn readable_body(body: &str, world: &State) -> String {
         }
     }
     out.push_str(rest);
-    out
+    emoji::from_wire(&out)
 }
 
 /// The people a message mentions, as the app counts them. `@everyone` names no
@@ -473,7 +511,7 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
     let world = snapshot();
     let content = readable_body(&message.body, &world);
     let mentioned = mentioned_ids(&message, &world);
-    let viewer = match world.me {
+    let viewer = match &world.me {
         Some(me) => me.user.id,
         None => message.author,
     };
@@ -524,7 +562,10 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
         reactions,
         attachments,
         embeds: Vec::new(),
-        sticker: None,
+        sticker: match message.sticker {
+            Some(sticker) => emoji::sticker_copy(&world, sticker),
+            None => None,
+        },
         seq: next_frame_seq(),
     }
 }
@@ -639,24 +680,25 @@ async fn client_send(channel_id: i64, content: String, reply_to_message_id: Opti
     }
     let mut args = Vec::new();
     args.push(client::arg(wire_of(channel_id)));
-    args.push(client::arg(content));
+    args.push(client::arg(emoji::to_wire(&content)));
     args.push(match reply_to_message_id {
         Some(id) => client::arg(wire_of(id)),
         None => Value::Null,
     });
     args.push(client::arg(uploads));
-    // Stickers are RWND-only: a sticker send has no idea-chat counterpart and
-    // the server refuses an empty body, so a sticker-only send fails there.
-    match sticker_id {
-        Some(_) => Err(model::not_supported()),
-        None => client::call_as::<Message>("send", args).await,
-    }
+    // The sticker rides as its id; a sticker-only message is allowed here,
+    // and the server checks it is one of the space's.
+    args.push(match sticker_id {
+        Some(id) => client::arg(wire_of(id)),
+        None => Value::Null,
+    });
+    client::call_as::<Message>("send", args).await
 }
 
 async fn client_edit(message_id: i64, content: String) -> Result<Message, ServerError> {
     let mut args = Vec::new();
     args.push(client::arg(wire_of(message_id)));
-    args.push(client::arg(content));
+    args.push(client::arg(emoji::to_wire(&content)));
     client::call_as::<Message>("edit", args).await
 }
 
@@ -720,6 +762,12 @@ pub(crate) async fn upload_data_url(name: String, data_url: String, purpose: mod
 }
 
 pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, purpose: model::Purpose) -> Result<Id, ServerError> {
+    // The expression caps are small enough to check before the round-trip:
+    // refuse the same way the server words it so a too-large upload never
+    // PUTs a slot. The server re-checks and its refusal rides through anyway.
+    if let Some(refusal) = purpose.size_refusal(bytes.len()) {
+        return Err(refusal);
+    }
     let mut args = Vec::new();
     args.push(client::arg(name));
     args.push(client::arg(bytes.len() as u64));
@@ -738,9 +786,17 @@ pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, pur
     finish.push(client::arg(upload_id));
     finish.push(Value::Null);
     finish.push(Value::Null);
-    match client::post("finish_upload", finish).await {
+    // `finish_upload` answers the `Attachment` whose `url` (`/f/<key>`) is the
+    // upload's capability — the only place a fetchable url for the bytes ever
+    // appears, so it is remembered against the id: an emoji's or sticker's
+    // `upload` id on the snapshot carries no url of its own.
+    match client::call_as::<chat_model::Attachment>("finish_upload", finish).await {
         Err(e) => Err(e),
-        Ok(_) => Ok(upload_id),
+        Ok(attachment) => {
+            upload_urls().lock().unwrap_or_else(move |p| p.into_inner())
+                .insert(upload_id, attachment.url.clone());
+            Ok(upload_id)
+        },
     }
 }
 
@@ -892,6 +948,7 @@ mod tests {
                 mentions: Vec::new(),
                 mentions_everyone: false,
                 mention_roles: Vec::new(),
+                sticker: None,
                 at: 1_700_000_000_000,
                 edited_at: None,
             }
@@ -925,6 +982,8 @@ mod tests {
             name: "Alpha".to_string(),
             icon: None,
             owner: uid(7),
+            emoji: std::collections::BTreeMap::new(),
+            stickers: std::collections::BTreeMap::new(),
             members: {
                 let mut members: std::collections::BTreeMap<Id, Member> = std::collections::BTreeMap::new();
                 members.insert(uid(7), Member { roles: Vec::new(), joined_at: 0 });
@@ -980,6 +1039,7 @@ mod tests {
             mentions: Vec::new(),
             mentions_everyone: false,
             mention_roles: vec!(helper),
+            sticker: None,
             at: 1_700_000_000_000,
             edited_at: None,
         };
@@ -1011,6 +1071,7 @@ mod tests {
                 mentions: Vec::new(),
                 mentions_everyone: false,
                 mention_roles: Vec::new(),
+                sticker: None,
                 at: 1_700_000_000_000,
                 edited_at: Some(1_700_000_005_000),
             }
@@ -1225,7 +1286,7 @@ mod tests {
                     id: uid(100), channel: uid(10), author: uid(7),
                     kind: MessageKind::Text, body: "one".to_string(),
                     attachments: Vec::new(), reply_to: None, reactions: Vec::new(),
-                    thread: None, mentions: Vec::new(), mentions_everyone: false,
+                    thread: None, mentions: Vec::new(), mentions_everyone: false, sticker: None,
                     mention_roles: Vec::new(),
                     at: 1_700_000_000_000, edited_at: None,
                 },
@@ -1233,7 +1294,7 @@ mod tests {
                     id: uid(101), channel: uid(10), author: uid(8),
                     kind: MessageKind::Text, body: "two".to_string(),
                     attachments: Vec::new(), reply_to: None, reactions: Vec::new(),
-                    thread: None, mentions: Vec::new(), mentions_everyone: false,
+                    thread: None, mentions: Vec::new(), mentions_everyone: false, sticker: None,
                     mention_roles: Vec::new(),
                     at: 1_700_000_001_000, edited_at: None,
                 },

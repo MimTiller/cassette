@@ -611,7 +611,6 @@ fn a_opens_a_dm_with_b_that_delivers_to_both(_app: &mut App) {
 
 /// A 1x1 PNG: the smallest real image to push through the upload path.
 const TINY_PNG: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47, 0xba, 0x92, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
-
 #[robot_test(suites = idea_chat)]
 fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
     let (a, b) = crew();
@@ -647,7 +646,7 @@ fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
 
     // Sent with a caption, it shows in both browsers.
     let caption = fresh_name("pic ");
-    chat_srv("send".to_string(), vec![json!(channel_of(&server)), json!(caption), Value::Null, json!([id])], &a.session);
+    chat_srv("send".to_string(), vec![json!(channel_of(&server)), json!(caption), Value::Null, json!([id]), Value::Null], &a.session);
     browser_a.app.text(&caption).assert_visible();
     browser_b.app.text(&caption).assert_visible();
     shot(&mut browser_a.app, "chat-attachment-a");
@@ -656,6 +655,373 @@ fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
     // The row is attached to its message and marked uploaded.
     assert_eq!(db_row(&format!("select count(a.id) from attachments a where a.id = {}::uuid and a.message_id is not null and a.uploaded", q(&id))), "1",
         "the attachment is not linked to the sent message on the chat database");
+}
+
+/// The active server's custom emoji names as the app's in-memory picker data
+/// holds them: the suite waits on this before reading the picker or typing
+/// `:name:`, so the gateway's refetch has landed in each browser.
+fn emoji_names(app: &mut App) -> Vec<String> {
+    app.call_function("cassette.custom_emoji_names", json!({}))
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect()
+}
+
+/// Upload a 1x1 custom emoji for the active server the way the Emoji settings
+/// section's Upload Image button would: `begin_upload` → PUT the bytes to the
+/// presigned slot → `finish_upload` → `create_emoji`. The PUT goes from the
+/// test process (the headless browser can't reach the object store's slot),
+/// like the attachment row's upload does.
+fn upload_emoji(owner: &ChatAccount, server: &str, name: &str) {
+    let slot = chat_srv("begin_upload".to_string(),
+        vec![json!(format!("{name}.png")), json!(TINY_PNG.len() as u64), json!("image/png"), json!("emoji")], &owner.session);
+    let id = slot["id"].as_str().expect("the slot has an id").to_string();
+    let put_url = slot["put_url"].as_str().expect("the slot has a put_url").to_string();
+    let put = ureq::put(&put_url).set("content-type", "image/png").send_bytes(TINY_PNG);
+    assert!(put.is_ok(), "the PUT to the presigned slot failed: {:?}", put.err());
+    chat_srv("finish_upload".to_string(), vec![json!(id), json!(1u32), json!(1u32)], &owner.session);
+    chat_srv("create_emoji".to_string(), vec![json!(space_of(server)), json!(name), json!(id)], &owner.session);
+}
+
+/// Upload a 1x1 custom sticker for the active server the way the Stickers
+/// settings section's upload would: `begin_upload` → PUT the bytes to the
+/// presigned slot → `finish_upload` → `create_sticker`. Like `upload_emoji`,
+/// the PUT goes from the test process (the headless browser can't reach the
+/// object store's slot).
+fn upload_sticker(owner: &ChatAccount, server: &str, name: &str) {
+    let slot = chat_srv("begin_upload".to_string(),
+        vec![json!(format!("{name}.png")), json!(TINY_PNG.len() as u64), json!("image/png"), json!("sticker")], &owner.session);
+    let id = slot["id"].as_str().expect("the slot has an id").to_string();
+    let put_url = slot["put_url"].as_str().expect("the slot has a put_url").to_string();
+    let put = ureq::put(&put_url).set("content-type", "image/png").send_bytes(TINY_PNG);
+    assert!(put.is_ok(), "the PUT to the presigned slot failed: {:?}", put.err());
+    chat_srv("finish_upload".to_string(), vec![json!(id), json!(1u32), json!(1u32)], &owner.session);
+    chat_srv("create_sticker".to_string(), vec![json!(space_of(server)), json!(name), json!("a test sticker"), json!(id)], &owner.session);
+}
+
+/// The chat database id (uuid) of the space `server`'s emoji named `name`.
+fn emoji_id_of(server: &str, name: &str) -> String {
+    db_row(&format!(
+        "select emoji_id from space_emoji where space_id = {} and name = {}",
+        q(&space_of(server)), q(name)))
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_emoji_upload_reaches_other_picker(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-up-a");
+    let mut browser_b = open_chat_browser("chat-expr-up-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner, who has ManageExpressions) uploads; the server restates the
+    // space's emoji and the gateway's EmojiChanged frame reaches B.
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+
+    // B's in-memory picker data picks up the new emoji on the refetch…
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's emoji picker never learned of the uploaded emoji {name}");
+    // …and the picker card's row gains a cell for it (the fresh server had
+    // none). Open B's picker first — the cells mount only while it is open.
+    browser_b.app.test_id("composer-emoji").click();
+    browser_b.app.set_timeout(WAIT);
+    let cell = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() > 0);
+    assert!(cell, "B's emoji picker shows no cell for the uploaded emoji {name}");
+    shot(&mut browser_a.app, "chat-expr-up-a");
+    shot(&mut browser_b.app, "chat-expr-up-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_sticker_upload_in_picker(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-stk-a");
+    let mut browser_b = open_chat_browser("chat-expr-stk-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Sticker ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner, who has ManageExpressions) uploads the sticker server-side;
+    // B learns of it the next time it opens the picker.
+    let name = fresh_name("sticker_");
+    upload_sticker(a, &server, &name);
+
+    // B opens the sticker picker; the sticker was committed before this, so the
+    // picker's open-time fetch already lists it — just wait for the tile.
+    browser_b.app.test_id("sticker-button").click();
+    let seen = eventually(60, || browser_b.app.test_id("sticker-tile").count() > 0);
+    assert!(seen, "B's sticker picker never listed a tile for the uploaded sticker {name}");
+    shot(&mut browser_a.app, "chat-expr-stk-a");
+    shot(&mut browser_b.app, "chat-expr-stk-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_sticker_only_message(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-stkmsg-a");
+    let mut browser_b = open_chat_browser("chat-expr-stkmsg-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Sticker ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner) uploads a sticker; A learns of it the next time the
+    // picker opens (it fetches only while open), so retry open + tile check.
+    let name = fresh_name("sticker_");
+    upload_sticker(a, &server, &name);
+
+    // A opens the sticker picker; the sticker was committed before this, so the
+    // picker's open-time fetch already lists it — just wait for the tile.
+    browser_a.app.test_id("sticker-button").click();
+    let tile = eventually(60, || browser_a.app.test_id("sticker-tile").count() > 0);
+    assert!(tile, "A's sticker picker never listed a tile for the uploaded sticker {name}");
+
+    // Picking the tile sends a sticker-only message (no text): the composer's
+    // on_pick sends an empty body carrying the sticker id, and the row shows
+    // the sticker image, not a literal `:name:`.
+    browser_a.app.test_id("sticker-tile").nth(0).click();
+    let a_img = eventually(60, || browser_a.app.test_id("sticker-image").count() > 0);
+    assert!(a_img, "A's message did not render the sticker");
+    let b_img = eventually(60, || browser_b.app.test_id("sticker-image").count() > 0);
+    assert!(b_img, "B's message did not render the sticker");
+    shot(&mut browser_a.app, "chat-expr-stkmsg-a");
+    shot(&mut browser_b.app, "chat-expr-stkmsg-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_emoji_renders_inline(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-inline-a");
+    let mut browser_b = open_chat_browser("chat-expr-inline-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+
+    // Wait until A's in-memory list holds it (the composer encodes `:name:` to
+    // the token against it on send); the gateway's refetch does this for A too.
+    let in_a = eventually(60, || emoji_names(&mut browser_a.app).contains(&name));
+    assert!(in_a, "A's composer never learned of the uploaded emoji {name}");
+
+    // B's renderer needs the emoji in its list to draw the token as an image;
+    // wait for the live update to land before A sends so B renders it on arrival.
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's list never learned of the uploaded emoji {name}");
+
+    // A sends the emoji by typing its name; the composer's send encodes it to
+    // the token, so the row is an inline image, not the literal `:name:` text.
+    // A send the server rejects (or a fill that lands mid-render) leaves no
+    // image, so retry until one renders — the `send` helper can't confirm an
+    // encoded body the way it confirms a literal one.
+    let a_img = eventually(60, || {
+        browser_a.app.test_id("composer").fill(&format!(":{name}:"));
+        browser_a.app.test_id("composer").press_key("Enter");
+        eventually(8, || browser_a.app.test_id("emoji-image").count() > 0)
+    });
+    assert!(a_img, "A's message did not render the emoji inline");
+    let b_img = eventually(60, || browser_b.app.test_id("emoji-image").count() > 0);
+    assert!(b_img, "B's message did not render the emoji inline");
+    shot(&mut browser_a.app, "chat-expr-inline-a");
+    shot(&mut browser_b.app, "chat-expr-inline-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_emoji_rename_reaches_other(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-rename-a");
+    let mut browser_b = open_chat_browser("chat-expr-rename-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A (the owner, who has ManageExpressions) uploads; the server restates the
+    // space's emoji and the gateway's EmojiChanged frame reaches B.
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's emoji picker never learned of the uploaded emoji {name}");
+
+    // A renames it; the same EmojiChanged frame restates the name, so B's
+    // in-memory picker data (what the picker card and the `:name:` encode read)
+    // swaps the old name for the new one.
+    let new_name = fresh_name("renamed_");
+    chat_srv("rename_emoji".to_string(),
+        vec![json!(space_of(&server)), json!(emoji_id_of(&server, &name)), json!(new_name)], &a.session);
+    let renamed = eventually(60, || {
+        let names = emoji_names(&mut browser_b.app);
+        names.contains(&new_name) && !names.contains(&name)
+    });
+    assert!(renamed, "B's picker never renamed the emoji to {new_name} (still lists {name})");
+
+    // The picker card shows the cell for it (open it — the cells mount only
+    // while it is open), mirroring the upload row.
+    browser_b.app.test_id("composer-emoji").click();
+    browser_b.app.set_timeout(WAIT);
+    let cell = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() > 0);
+    assert!(cell, "B's picker shows no cell for the renamed emoji {new_name}");
+    shot(&mut browser_a.app, "chat-expr-rename-a");
+    shot(&mut browser_b.app, "chat-expr-rename-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_emoji_delete_reaches_other(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-del-a");
+    let mut browser_b = open_chat_browser("chat-expr-del-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Emote ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A uploads; B's picker learns of it and mounts a cell for it.
+    let name = fresh_name("emote_");
+    upload_emoji(a, &server, &name);
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's emoji picker never learned of the uploaded emoji {name}");
+    browser_b.app.test_id("composer-emoji").click();
+    browser_b.app.set_timeout(WAIT);
+    let cell = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() > 0);
+    assert!(cell, "B's picker shows no cell for the uploaded emoji {name}");
+
+    // A deletes it; the EmojiChanged frame drops it from the space, so the
+    // cell leaves B's open picker without a reload.
+    chat_srv("delete_emoji".to_string(),
+        vec![json!(space_of(&server)), json!(emoji_id_of(&server, &name))], &a.session);
+    let gone = eventually(60, || browser_b.app.test_id("custom-emoji-cell").count() == 0);
+    assert!(gone, "B's picker still shows the deleted emoji {name}");
+    let name_gone = eventually(60, || !emoji_names(&mut browser_b.app).contains(&name));
+    assert!(name_gone, "B's picker data still lists the deleted emoji {name}");
+    shot(&mut browser_a.app, "chat-expr-del-a");
+    shot(&mut browser_b.app, "chat-expr-del-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_member_without_permission_cannot_open_expression_sections(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-expr-perm-a");
+    let mut browser_b = open_chat_browser("chat-expr-perm-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Perm ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // The owner holds every permission: Server Settings lists Emoji and Stickers.
+    browser_a.app.test_id("server-header").click();
+    browser_a.app.test_id("menu-server-settings").click();
+    let owner_sees = eventually(30, || browser_a.app.test_id("settings-nav-emoji").count() > 0 && browser_a.app.test_id("settings-nav-stickers").count() > 0);
+    assert!(owner_sees, "the owner's Server Settings does not list Emoji and Stickers");
+    shot(&mut browser_a.app, "chat-expr-perm-a");
+
+    // A member with no manage permission is not offered Server Settings at all (the menu lists it only when some
+    // section is allowed), so the Emoji and Stickers sections, and their Upload and Delete controls, cannot be reached.
+    browser_b.app.test_id("server-header").click();
+    let menu_open = eventually(30, || browser_b.app.test_id("menu-leave-server").count() > 0);
+    assert!(menu_open, "the member's server menu never opened");
+    assert_eq!(browser_b.app.test_id("menu-server-settings").count(), 0, "a member without Manage Expressions is offered Server Settings");
+    shot(&mut browser_b.app, "chat-expr-perm-b");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_oversize_refused(_app: &mut App) {
+    // The browser shrinks an oversize still image before it uploads (emoji_upload.rs), so the refusal the owner can
+    // meet is the server's: asking for an upload slot one byte over the emoji cap (256 KiB) is refused, in words
+    // that name the limit, not with a raw error.
+    let (a, _b) = crew();
+    let over = 256 * 1024 + 1;
+    let said = chat_srv_refused("begin_upload".to_string(),
+        vec![json!("big.png"), json!(over as u64), json!("image/png"), json!("emoji")], &a.session);
+    assert!(said.contains("256 KiB"), "the refusal does not name the 256 KiB limit: {said}");
+}
+
+/// A stub Giphy on 127.0.0.1:38977 (the pack runner points the chat server's CHAT_GIPHY_BASE here): it answers any
+/// request, /search and /trending alike, with the same two GIFs in Giphy's reply shape. The image links use an
+/// approved media host (the server drops any other) so the picker gets real tiles.
+fn gif_stub() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::OnceLock;
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:38977") else { return };
+        std::thread::spawn(move || {
+            let body = r#"{"data":[
+{"id":"robot1","title":"robot one","images":{"fixed_width":{"url":"https://media0.giphy.com/media/robot1/200w.gif","width":"200","height":"150"},"downsized":{"url":"https://media0.giphy.com/media/robot1/giphy.gif","width":"480","height":"360"}}},
+{"id":"robot2","title":"robot two","images":{"fixed_width":{"url":"https://media0.giphy.com/media/robot2/200w.gif","width":"200","height":"200"},"downsized":{"url":"https://media0.giphy.com/media/robot2/giphy.gif","width":"480","height":"480"}}}
+],"pagination":{"total_count":2,"count":2,"offset":0}}"#;
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+            }
+        });
+    });
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_gif_search_shows_results(_app: &mut App) {
+    gif_stub();
+    let (a, _b) = crew();
+    let mut browser_a = open_chat_browser("chat-gif-search-a");
+    a.sign_chat_in(&mut browser_a.app);
+    let server = fresh_name("Chat Gif ");
+    create_server(&mut browser_a.app, &server);
+
+    // An empty query shows the trending page: the stub's two GIFs.
+    browser_a.app.test_id("gif-button").click();
+    let trending = eventually(60, || browser_a.app.test_id("gif-tile").count() >= 2);
+    shot(&mut browser_a.app, "chat-gif-trending-a");
+    assert!(trending, "the GIF picker shows no tiles for the trending page");
+
+    // A search answers with tiles too.
+    browser_a.app.test_id("gif-search-input").fill("robot");
+    let searched = eventually(60, || browser_a.app.test_id("gif-tile").count() >= 2);
+    shot(&mut browser_a.app, "chat-gif-search-a");
+    assert!(searched, "the GIF picker shows no tiles for a search");
+}
+
+#[robot_test(suites = idea_chat)]
+fn expr_gif_pick_sends_it(_app: &mut App) {
+    gif_stub();
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-gif-pick-a");
+    let mut browser_b = open_chat_browser("chat-gif-pick-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Chat Gif ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A picks the first GIF; the message body is its media link.
+    browser_a.app.test_id("gif-button").click();
+    let tiles = eventually(60, || browser_a.app.test_id("gif-tile").count() >= 1);
+    assert!(tiles, "the GIF picker shows no tiles to pick from");
+    browser_a.app.test_id("gif-tile").nth(0).click();
+
+    // It is drawn as a GIF in both browsers (the app's `gif-image` element).
+    let a_gif = eventually(60, || browser_a.app.test_id("gif-image").count() > 0);
+    shot(&mut browser_a.app, "chat-gif-pick-a");
+    assert!(a_gif, "A's GIF message was not drawn as a GIF");
+    let b_gif = eventually(60, || browser_b.app.test_id("gif-image").count() > 0);
+    shot(&mut browser_b.app, "chat-gif-pick-b");
+    assert!(b_gif, "B's GIF message was not drawn as a GIF");
 }
 
 #[robot_test(suites = idea_chat)]

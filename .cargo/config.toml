@@ -7,5 +7,5 @@ index = "sparse+https://crates.idealyst.io/index/"
 # yet, so the pinned rev cannot answer them. Point the two crates this
 # worktree links at that checkout until the fork publishes.
 [patch."https://github.com/MimTiller/idea-chat"]
-chat-model = { path = "/root/idea-chat-roles-defaults/crates/chat-model" }
-idea-state = { path = "/root/idea-chat-roles-defaults/crates/idea-state" }
+chat-model = { path = "/root/idea-chat-unified/crates/chat-model" }
+idea-state = { path = "/root/idea-chat-unified/crates/idea-state" }
