@@ -61,6 +61,10 @@ pub(crate) mod perms;
 /// expression verbs.
 pub(crate) mod emoji;
 
+/// GIF search: idea-chat's `gif_search` verb answers the same fields as
+/// RWND's page, so it maps field for field.
+pub(crate) mod gifs;
+
 // The area traits' second implementations.
 pub(crate) mod realtime;
 pub(crate) mod impl_account;

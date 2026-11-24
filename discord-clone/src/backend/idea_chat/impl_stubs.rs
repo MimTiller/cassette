@@ -6,7 +6,7 @@
 //! RPC covers it, so it maps here.
 
 use crate::backend::*;
-use crate::backend::idea_chat::{client, live, model};
+use crate::backend::idea_chat::{client, gifs, live, model};
 use chat_model::{Id, Message};
 use discord_server::search::{Query, SearchHit};
 
@@ -21,8 +21,17 @@ impl NotificationsApi for IdeaChatBackend {
 }
 
 impl GifApi for IdeaChatBackend {
-    async fn gif_search(_query: String, _offset: u32) -> Result<GifPage, ServerError> {
-        Err(model::not_supported())
+    // `gif_search(query, offset)` answers a page of Giphy results; the
+    // server's `not configured` refusal is a typed answer, so it surfaces as
+    // a normal error to the picker.
+    async fn gif_search(query: String, offset: u32) -> Result<GifPage, ServerError> {
+        let mut args = Vec::new();
+        args.push(client::arg(&query));
+        args.push(client::arg(&offset));
+        match client::call_as::<gifs::ChatPage>("gif_search", args).await {
+            Err(e) => Err(e),
+            Ok(page) => Ok(gifs::map_page(page)),
+        }
     }
 }
 
