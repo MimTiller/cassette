@@ -36,7 +36,6 @@ use runtime_core::{
 
 use crate::style_helpers::{col, pct, px, rounded};
 use crate::server_icon_upload_placeholder::ServerIconUploadPlaceholder;
-use crate::server_region_selector::ServerRegionSelector;
 
 // Discord dark palette (kept local so the component is self-contained).
 
@@ -201,11 +200,9 @@ pub fn create_server_modal(
                 style = input_style.clone(),
                 test_id = "create-server-name-input",
             )
-            // Add-a-Server flow extras (mock/local, no backend): a server-icon
-            // upload placeholder and a region selector. Both are self-contained
-            // components; they sit between the name field and the action row
-            // the way Discord's create-server form stacks icon + region above
-            // the Create button.
+            // Self-contained server-icon upload placeholder, between the name
+            // field and the action row the way Discord's create-server form
+            // stacks icon above the Create button.
             view(style = StyleRules {
                 margin_top: Some(px(16.0)),
                 width: Some(pct(100.0)),
@@ -214,7 +211,6 @@ pub fn create_server_modal(
                 ..Default::default()
             }) {
                 ServerIconUploadPlaceholder()
-                ServerRegionSelector()
             }
             // Inline backend rejection (the backend's own wording — e.g. an
             // empty name). Shown only when a Create attempt was rejected; the
