@@ -746,26 +746,11 @@ fn expr_sticker_upload_in_picker(_app: &mut App) {
     let name = fresh_name("sticker_");
     upload_sticker(a, &server, &name);
 
-    // B opens the sticker picker and a tile appears for the uploaded sticker.
-    // The picker fetches only while it is open, so if its first open raced the
-    // upload it shows empty and a close + reopen forces a fresh fetch.
-    let mut reopen = 0;
-    let seen = eventually(60, || {
-        if browser_b.app.test_id("sticker-tile").count() > 0 {
-            return true;
-        }
-        let open = browser_b.app.test_id("sticker-picker").count() > 0;
-        browser_b.app.test_id("sticker-button").click();
-        browser_b.app.set_timeout(WAIT);
-        if open {
-            browser_b.app.test_id("sticker-button").click();
-            browser_b.app.set_timeout(WAIT);
-        }
-        reopen += 1;
-        false
-    });
+    // B opens the sticker picker; the sticker was committed before this, so the
+    // picker's open-time fetch already lists it — just wait for the tile.
+    browser_b.app.test_id("sticker-button").click();
+    let seen = eventually(60, || browser_b.app.test_id("sticker-tile").count() > 0);
     assert!(seen, "B's sticker picker never listed a tile for the uploaded sticker {name}");
-    assert!(reopen < 5, "B's picker kept reopening without the sticker appearing ({reopen} reopens)");
     shot(&mut browser_a.app, "chat-expr-stk-a");
     shot(&mut browser_b.app, "chat-expr-stk-b");
 }
@@ -786,23 +771,11 @@ fn expr_sticker_only_message(_app: &mut App) {
     let name = fresh_name("sticker_");
     upload_sticker(a, &server, &name);
 
-    let mut reopen = 0;
-    let tile = eventually(60, || {
-        if browser_a.app.test_id("sticker-tile").count() > 0 {
-            return true;
-        }
-        let open = browser_a.app.test_id("sticker-picker").count() > 0;
-        browser_a.app.test_id("sticker-button").click();
-        browser_a.app.set_timeout(WAIT);
-        if open {
-            browser_a.app.test_id("sticker-button").click();
-            browser_a.app.set_timeout(WAIT);
-        }
-        reopen += 1;
-        false
-    });
+    // A opens the sticker picker; the sticker was committed before this, so the
+    // picker's open-time fetch already lists it — just wait for the tile.
+    browser_a.app.test_id("sticker-button").click();
+    let tile = eventually(60, || browser_a.app.test_id("sticker-tile").count() > 0);
     assert!(tile, "A's sticker picker never listed a tile for the uploaded sticker {name}");
-    assert!(reopen < 5, "A's picker kept reopening without the sticker appearing ({reopen} reopens)");
 
     // Picking the tile sends a sticker-only message (no text): the composer's
     // on_pick sends an empty body carrying the sticker id, and the row shows
@@ -834,6 +807,11 @@ fn expr_emoji_renders_inline(_app: &mut App) {
     // the token against it on send); the gateway's refetch does this for A too.
     let in_a = eventually(60, || emoji_names(&mut browser_a.app).contains(&name));
     assert!(in_a, "A's composer never learned of the uploaded emoji {name}");
+
+    // B's renderer needs the emoji in its list to draw the token as an image;
+    // wait for the live update to land before A sends so B renders it on arrival.
+    let in_b = eventually(60, || emoji_names(&mut browser_b.app).contains(&name));
+    assert!(in_b, "B's list never learned of the uploaded emoji {name}");
 
     // A sends the emoji by typing its name; the composer's send encodes it to
     // the token, so the row is an inline image, not the literal `:name:` text.
