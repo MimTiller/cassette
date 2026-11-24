@@ -19,6 +19,13 @@ pub(super) const GROUP_WINDOW_SECS: i64 = 420;
 pub(crate) fn same_group(prev_author: &str, prev_ts: i64, cur_author: &str, cur_ts: i64) -> bool {
     prev_author == cur_author && cur_ts >= prev_ts && cur_ts - prev_ts < GROUP_WINDOW_SECS
 }
+
+/// "Should the overflow menu show 'Pin message'?" — the caller can manage
+/// messages here AND the backend supports pinning. On a backend that refuses
+/// pins, the entry is hidden even for permitted callers.
+pub(crate) fn pin_entry_shown(can_manage: bool, backend_pins: bool) -> bool {
+    can_manage && backend_pins
+}
 /// The largest box a single attachment is shown in. Smaller images keep
 /// their own size (never upscaled); larger ones shrink to fit, keeping their
 /// shape.
@@ -1170,7 +1177,10 @@ pub(super) fn message_overflow_menu(
                 }) {
                     { menu_row("Copy text", "menu-copy-text", on_copy.clone(), open) }
                     {
-                        if crate::mentions::can_here(discord_server::permissions::Permissions::MANAGE_MESSAGES) {
+                        if pin_entry_shown(
+                            crate::mentions::can_here(discord_server::permissions::Permissions::MANAGE_MESSAGES),
+                            crate::backend::capabilities().pins,
+                        ) {
                             menu_row("Pin message", "menu-pin-message", pin.clone(), open)
                         } else {
                             ui! {
@@ -1741,5 +1751,30 @@ mod grouping_tests {
     #[test]
     fn out_of_order_never_groups() {
         assert!(!same_group("alice", 1_000_000, "alice", 999_999));
+    }
+}
+
+#[cfg(test)]
+mod pin_entry_tests {
+    use super::*;
+
+    #[test]
+    fn shown_when_permitted_and_backend_supports() {
+        assert!(pin_entry_shown(true, true));
+    }
+
+    #[test]
+    fn hidden_when_backend_refuses_pins() {
+        assert!(!pin_entry_shown(true, false));
+    }
+
+    #[test]
+    fn hidden_when_caller_lacks_permission() {
+        assert!(!pin_entry_shown(false, true));
+    }
+
+    #[test]
+    fn hidden_when_neither() {
+        assert!(!pin_entry_shown(false, false));
     }
 }
