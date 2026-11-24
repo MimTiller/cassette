@@ -301,6 +301,8 @@ fn rail_server_tile(
     active_live: Signal<Option<i64>>,
 ) -> Element {
     let initial = s.name.chars().next().unwrap_or('?').to_string();
+    let owner_map = shell.unread_channel_server.clone();
+    let unread_rev = shell.live_unread_rev;
     // The uploaded icon fills the 48px tile with the tile's own
     // rounding; servers without one keep the initial letter.
     let face = match s.icon_url.clone().filter(|u| !u.is_empty()) {
@@ -321,6 +323,24 @@ fn rail_server_tile(
         None => ui! { text(style = initial_style.clone()) { initial } },
     };
     let sid = s.id;
+    // The tile's unread badge: `live_unread` summed over this server's
+    // channels (via the channel->server owner map) — the same per-channel
+    // data the sidebar badges read. `unread_rev` is the change counter every
+    // bump writes, so it keys the `switch` and the badge clears when a
+    // channel is opened and follows live frames without a reload.
+    let counts_buf = unread_buf.clone();
+    let counts = move |server_id: i64| -> (i64, i64) {
+        let unread = counts_buf.borrow();
+        let owners = owner_map.borrow();
+        let mut totals: (i64, i64) = (0, 0);
+        for (cid, (count, mentions)) in unread.iter() {
+            if owners.get(cid).map(move |v| *v == server_id).unwrap_or(false) {
+                totals.0 += *count;
+                totals.1 += *mentions;
+            }
+        }
+        totals
+    };
     let dm_open = shell.live_dm_mode;
     ui! {
         view(style = base.clone(), test_id = "rail-server") {
@@ -342,6 +362,65 @@ fn rail_server_tile(
                 ..rounded(2.0)
             }) {}
             { face }
+            // The unread badge at the tile's lower-right corner: a red pill
+            // carrying the unread-mention count ("99+" capped) when there
+            // are mentions, a plain white dot when the server only has
+            // unread messages, and nothing while this server is the open
+            // one (a watcher reads it) or when it is fully clear.
+            { switch(
+                move || (
+                    unread_rev.get(),
+                    active_live.get() == Some(sid) && !dm_open.get(),
+                    counts(sid),
+                ),
+                move |(_rev, active, (unread, men)): &(u32, bool, (i64, i64))| {
+                    if *active || *unread == 0 {
+                        ui! {
+                            view(style = StyleRules {
+                                width: Some(px(0.0)),
+                                height: Some(px(0.0)),
+                                ..Default::default()
+                            }) {}
+                        }
+                    } else if *men > 0 {
+                        let label = if *men > 99 { "99+".to_string() } else { (*men).to_string() };
+                        ui! {
+                            view(style = StyleRules {
+                                position: Some(Position::Absolute),
+                                left: Some(px(28.0)),
+                                top: Some(px(34.0)),
+                                min_width: Some(px(16.0)),
+                                height: Some(px(16.0)),
+                                background: Some(col(BADGE)),
+                                align_items: Some(AlignItems::Center),
+                                justify_content: Some(JustifyContent::Center),
+                                padding_left: Some(px(4.0)),
+                                padding_right: Some(px(4.0)),
+                                ..rounded(8.0)
+                            }, test_id = "rail-mention-badge") {
+                                text(style = StyleRules {
+                                    font_size: Some(px(11.0)),
+                                    font_weight: Some(FontWeight::Bold),
+                                    color: Some(col(TEXT)),
+                                    ..Default::default()
+                                }) { label }
+                            }
+                        }
+                    } else {
+                        ui! {
+                            view(style = StyleRules {
+                                position: Some(Position::Absolute),
+                                left: Some(px(32.0)),
+                                top: Some(px(38.0)),
+                                width: Some(px(8.0)),
+                                height: Some(px(8.0)),
+                                background: Some(col(PILL)),
+                                ..rounded(4.0)
+                            }, test_id = "rail-unread-dot") {}
+                        }
+                    }
+                },
+            ) }
         }
         // Enter live mode: select this real server and pull its
         // channels/roster/unread via the shared enter-live helper

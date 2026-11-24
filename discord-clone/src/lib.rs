@@ -122,8 +122,6 @@ mod rename_channel_modal;
 mod delete_channel_modal;
 #[path = "components/server_settings_panel.rs"]
 mod server_settings_panel;
-#[path = "components/server_region_selector.rs"]
-mod server_region_selector;
 #[path = "components/slash_command_dropdown.rs"]
 mod slash_command_dropdown;
 #[path = "components/emoji_picker.rs"]

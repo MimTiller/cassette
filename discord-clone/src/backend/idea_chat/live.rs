@@ -101,6 +101,17 @@ pub(crate) fn see(uuid: Id) -> i64 {
     idmap::see(account(), uuid_to_string(uuid))
 }
 
+/// The i64 the UI holds for `handle` (0 when the handle is not in the
+/// snapshot the app is reading): the suite needs it to name a chat user to
+/// the `cassette.open_user_menu` hook, since the chat database's UUIDs are
+/// not the ids the UI speaks.
+pub(crate) fn handle_id_of(handle: &str) -> i64 {
+    match snapshot().users.iter().find(|(_, user)| user.handle == handle) {
+        Some((uuid, _)) => see(*uuid),
+        None => 0,
+    }
+}
+
 /// The wire UUID behind an i64 the UI holds.
 pub(crate) fn wire_of(id: i64) -> Id {
     let raw = idmap::uuid_of(account(), id).unwrap_or_default();
@@ -231,6 +242,14 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         Event::KeyRequested { .. } => {},
         Event::KeyDelivered { .. } => {},
         Event::MutedChanged { .. } => {},
+        // The person's whole notification setting set restated (one of their other sessions changed a row). The folded state
+        // already holds it; RWND re-reads its preferences when a `RolesChanged` frame reaches the server on screen, so each
+        // space the person is in gets that frame.
+        Event::NotificationSettingsChanged { .. } => {
+            for space in snapshot().spaces.keys() {
+                out.push(roles_changed(*space));
+            }
+        },
         Event::DevicesChanged { .. } => {},
         Event::Resync => drop_state(),
         Event::ChannelRemoved { .. } => {},

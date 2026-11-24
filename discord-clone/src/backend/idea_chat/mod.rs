@@ -65,4 +65,5 @@ pub(crate) mod impl_members;
 pub(crate) mod impl_dms;
 pub(crate) mod impl_social;
 pub(crate) mod impl_messages;
+pub(crate) mod impl_notifications;
 pub(crate) mod impl_stubs;

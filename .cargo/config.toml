@@ -1,3 +1,11 @@
 # The idealyst framework crates come from its own registry.
 [registries.idealyst]
 index = "sparse+https://crates.idealyst.io/index/"
+
+# The q183 verbs (notification levels and timed mutes) live on the
+# roles-defaults fork's `notifications` branch, which has no published commit
+# yet, so the pinned rev cannot answer them. Point the two crates this
+# worktree links at that checkout until the fork publishes.
+[patch."https://github.com/MimTiller/idea-chat"]
+chat-model = { path = "/root/idea-chat-roles-defaults/crates/chat-model" }
+idea-state = { path = "/root/idea-chat-roles-defaults/crates/idea-state" }
