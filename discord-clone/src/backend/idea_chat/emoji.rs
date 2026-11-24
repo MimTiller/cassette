@@ -26,6 +26,82 @@ pub(crate) fn server_emoji_of(space: Id, emoji: Emoji) -> ServerEmoji {
     }
 }
 
+/// `text` with the id of every custom-emoji token (`<:name:ID>`) mapped by `f`. A token `f` has no answer for, and
+/// anything that is not a token, stays as it is.
+fn map_tokens(text: &str, f: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<:") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let mapped = tail.find('>').and_then(|end| {
+            let (name, id) = tail[2..end].split_once(':')?;
+            if !discord_server::server_emoji::name_ok(name) || id.is_empty() || id.contains(':') {
+                return None;
+            }
+            Some((end, format!("<:{name}:{}>", f(id)?)))
+        });
+        match mapped {
+            Some((end, token)) => {
+                out.push_str(&token);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push_str("<:");
+                rest = &tail[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A message body for the wire. The app's tokens carry this account's own number for an emoji (the id table is per
+/// account, first seen first numbered), which means nothing to anyone else, so each goes out as the emoji's wire id.
+pub(crate) fn to_wire(text: &str) -> String {
+    map_tokens(text, |id| {
+        let wire = live::wire_of(id.parse::<i64>().ok()?);
+        (!wire.is_nil()).then(|| wire.to_string())
+    })
+}
+
+/// A body from the wire for the app: each token's wire id becomes this account's number for that emoji.
+pub(crate) fn from_wire(text: &str) -> String {
+    map_tokens(text, |id| Id::parse_str(id).ok().map(|wire| live::see(wire).to_string()))
+}
+
+#[cfg(test)]
+mod wire_token_tests {
+    use super::map_tokens;
+
+    fn tag(id: &str) -> Option<String> {
+        Some(format!("W{id}"))
+    }
+
+    #[test]
+    fn every_token_gets_its_id_mapped() {
+        assert_eq!(map_tokens("hi <:cat_2:12> and <:dog:7>!", tag), "hi <:cat_2:W12> and <:dog:W7>!");
+        assert_eq!(map_tokens("<:cat_2:12>", tag), "<:cat_2:W12>");
+    }
+
+    #[test]
+    fn text_that_is_not_a_token_is_left_alone() {
+        for t in ["plain", "a < b", "<b>bold</b>", "<:", "<:cat:1", "<::1>", "<:bad name:1>", "<:cat:>", ":cat:", "<@0190c1a2-0000-7000-8000-000000000001>"] {
+            assert_eq!(map_tokens(t, tag), t, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_token_without_an_answer_stays_as_it_was() {
+        assert_eq!(map_tokens("<:cat:1> <:dog:2>", |id| (id == "2").then(|| "X".to_string())), "<:cat:1> <:dog:X>");
+    }
+
+    #[test]
+    fn a_stray_opener_does_not_hide_the_next_token() {
+        assert_eq!(map_tokens("<: <:cat:1>", tag), "<: <:cat:W1>");
+    }
+}
+
 impl EmojiApi for IdeaChatBackend {
     // `list_emoji(space)` reads the snapshot's records, membership only.
     async fn list_server_emoji(server_id: i64) -> Result<Vec<ServerEmoji>, ServerError> {

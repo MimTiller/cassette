@@ -381,7 +381,8 @@ fn deliver_spaced(incoming: Signal<Option<WsServerMsg>>, frames: Vec<WsServerMsg
 }
 
 /// A stored body written the way people read it: the server keeps a mention as `<@uuid>` and a channel link as `<#uuid>`, but
-/// the app's mention pills and channel links work on `@handle` and `#name`. Tokens it cannot name stay as they are.
+/// the app's mention pills and channel links work on `@handle` and `#name`. Tokens it cannot name stay as they are. A custom
+/// emoji's token comes back with this account's own number for it (see `emoji::from_wire`).
 pub(crate) fn readable_body(body: &str, world: &State) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -409,7 +410,7 @@ pub(crate) fn readable_body(body: &str, world: &State) -> String {
         }
     }
     out.push_str(rest);
-    out
+    emoji::from_wire(&out)
 }
 
 /// The people a message mentions, as the app counts them. `@everyone` names no one, but the server notifies everyone who can read
@@ -635,7 +636,7 @@ async fn client_send(channel_id: i64, content: String, reply_to_message_id: Opti
     }
     let mut args = Vec::new();
     args.push(client::arg(wire_of(channel_id)));
-    args.push(client::arg(content));
+    args.push(client::arg(emoji::to_wire(&content)));
     args.push(match reply_to_message_id {
         Some(id) => client::arg(wire_of(id)),
         None => Value::Null,
@@ -653,7 +654,7 @@ async fn client_send(channel_id: i64, content: String, reply_to_message_id: Opti
 async fn client_edit(message_id: i64, content: String) -> Result<Message, ServerError> {
     let mut args = Vec::new();
     args.push(client::arg(wire_of(message_id)));
-    args.push(client::arg(content));
+    args.push(client::arg(emoji::to_wire(&content)));
     client::call_as::<Message>("edit", args).await
 }
 
