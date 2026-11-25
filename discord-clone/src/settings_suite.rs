@@ -814,6 +814,9 @@ pub fn UserSettings(
     // The accent is owned here (the gateway doesn't read it) and seeded from
     // storage (default Discord blurple).
     let accent = signal(crate::notify::load_accent().unwrap_or_else(|| theme::current().value(theme::ACCENT).to_string()));
+    // Profile Effects is a backend capability: an idea-chat build has nothing
+    // to set there, so its sidebar row is hidden.
+    let effects = crate::backend::capabilities().profile_effects;
 
     // The selected section, rebuilt when `active` changes. `notif_mode` is
     // the SHARED notification level the gateway reads on every message.
@@ -854,6 +857,9 @@ pub fn UserSettings(
             let group = group.to_string();
             nav.push(nav_heading(move || group.clone(), i == 0));
         }
+        if !section_shown(label, effects) {
+            continue;
+        }
         nav.push(nav_row(label, false, nav_id(label), active, i, None));
     }
     // The Instance Settings row: shown only to instance admins (and while
@@ -877,6 +883,12 @@ pub fn UserSettings(
     nav.push(nav_divider());
     nav.push(nav_row("Log Out", true, nav_id("Log Out"), active, usize::MAX, on_logout));
     settings_layout(nav, panel, on_close)
+}
+
+/// The Profile Effects row is hidden when the active backend has nothing to
+/// set there; every other sidebar label is always shown.
+pub(crate) fn section_shown(label: &str, profile_effects: bool) -> bool {
+    label != "Profile Effects" || profile_effects
 }
 
 /// A sidebar group heading ("USER SETTINGS", a server's name). `first` drops
@@ -1084,5 +1096,24 @@ pub(crate) fn nav_row(label: &str, danger: bool, test_id: &'static str, active: 
             }
             TouchResponse::CONSUMED
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::section_shown;
+
+    #[test]
+    fn profile_effects_row_hides_only_when_the_backend_has_nothing_to_set() {
+        assert_eq!(section_shown("Profile Effects", false), false);
+        assert_eq!(section_shown("Profile Effects", true), true);
+    }
+
+    #[test]
+    fn every_other_label_shows_whatever_the_backend_can_do() {
+        for label in ["My Account", "Profile", "Appearance", "Notifications", "Keybinds"] {
+            assert_eq!(section_shown(label, false), true);
+            assert_eq!(section_shown(label, true), true);
+        }
     }
 }

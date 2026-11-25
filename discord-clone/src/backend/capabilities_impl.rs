@@ -64,6 +64,7 @@ pub struct Capabilities {
     pub invites: bool,
     pub pins: bool,
     pub private_channels: bool,
+    pub profile_effects: bool,
 }
 
 /// What today's `discord-server` can do: every feature the screens ship
@@ -83,6 +84,7 @@ pub(crate) const CASSETTE_CAPABILITIES: Capabilities = Capabilities {
     invites: true,
     pins: true,
     private_channels: true,
+    profile_effects: true,
 };
 
 /// The seam-level capability trait: the active backend answers what it
@@ -129,6 +131,7 @@ impl CapabilitiesApi for IdeaChatBackend {
             invites: true,
             pins: false,
             private_channels: false,
+            profile_effects: false,
         }
     }
 }
@@ -221,7 +224,8 @@ pub(crate) fn describe() -> String {
     let invites = on_off(caps.invites);
     let pins = on_off(caps.pins);
     let private = on_off(caps.private_channels);
-    format!("search={search} link_previews={previews} e2ee={e2ee} voice={voice} custom_emoji={emoji} stickers={stickers} themes_sync={themes} gifs={gifs} roles={roles} invites={invites} pins={pins} private_channels={private}")
+    let effects = on_off(caps.profile_effects);
+    format!("search={search} link_previews={previews} e2ee={e2ee} voice={voice} custom_emoji={emoji} stickers={stickers} themes_sync={themes} gifs={gifs} roles={roles} invites={invites} pins={pins} private_channels={private} profile_effects={effects}")
 }
 
 /// A boolean as `true`/`false` for the report's text form.
@@ -267,6 +271,8 @@ pub(crate) fn apply_override(base: Capabilities, spec: String) -> Capabilities {
             ("pins", "false") => out.pins = false,
             ("private_channels", "true") => out.private_channels = true,
             ("private_channels", "false") => out.private_channels = false,
+            ("profile_effects", "true") => out.profile_effects = true,
+            ("profile_effects", "false") => out.profile_effects = false,
             ("link_previews", "server") => out.link_previews = LinkPreviewSource::Server,
             ("link_previews", "sender") => out.link_previews = LinkPreviewSource::Sender,
             ("link_previews", "none") => out.link_previews = LinkPreviewSource::None,
@@ -316,6 +322,7 @@ mod tests {
         assert_eq!(caps.invites, true);
         assert_eq!(caps.pins, true);
         assert_eq!(caps.private_channels, true);
+        assert_eq!(caps.profile_effects, true);
     }
 
     #[cfg(feature = "idea-chat")]
@@ -329,6 +336,7 @@ mod tests {
         assert_eq!(caps.gifs, true);
         assert_eq!(caps.invites, true);
         assert_eq!(caps.private_channels, false);
+        assert_eq!(caps.profile_effects, false);
     }
 
     #[test]
