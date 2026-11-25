@@ -2087,3 +2087,106 @@ fn robot_string(app: &mut App, name: &str) -> String {
     }
     v.get("Ok").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_default()
 }
+
+
+/// Land `app` on THIS row's own server: chat rows share the crew accounts
+/// across the run, so the crew carries the earlier rows' servers too, and a
+/// plain `text("general")` can hit another row's sidebar. The newest rail
+/// tile is this row's own server; select it, then its #general.
+fn focus_own_server(app: &mut App, name: &str) {
+    let picked = eventually(30, || {
+        let tiles = app.test_id("rail-server").count();
+        if tiles == 0 {
+            return false;
+        }
+        app.test_id("rail-server").nth(tiles - 1).click();
+        app.set_timeout(WAIT);
+        app.text(name).count() > 0 && app.text("general").count() > 0
+    });
+    assert!(picked, "this row's own server tile never came up");
+    app.text("general").click();
+    app.set_timeout(WAIT);
+}
+
+#[robot_test(suites = idea_chat)]
+fn pins_owner_pins_from_menu_and_sees_it_in_panel(_app: &mut App) {
+    let (mut browser_a, mut browser_b) = duo();
+    let server = fresh_name("Chat Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    focus_own_server(&mut browser_a.app, &server);
+    focus_own_server(&mut browser_b.app, &server);
+
+    let body = "the pinned message body";
+    send(&mut browser_a.app, body);
+    // Let the invite/join frames settle: hovering while something still covers the row is refused.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    // The owner's overflow menu offers Pin message; the menu can close again
+    // when a live frame re-renders the list right after it opens, so open it
+    // until the row is there.
+    let menu_up = eventually(30, || {
+        if browser_a.app.test_id("menu-pin-message").count() > 0 {
+            return true;
+        }
+        browser_a.app.text(body).hover_native();
+        browser_a.app.test_id("msg-more").click();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        browser_a.app.test_id("menu-pin-message").count() > 0
+    });
+    assert!(menu_up, "the owner's message menu never offered Pin message");
+    browser_a.app.test_id("menu-pin-message").click();
+
+    // A opens the Pinned messages panel through the header's pin control. The
+    // body now paints twice — the chat row plus the panel row — which is the
+    // panel showing the pinned message.
+    browser_a.app.test_id("pin-live").click();
+    browser_a.app.test_id("pins-panel-title").assert_visible();
+    let shown = eventually(30, || browser_a.app.text(body).count() >= 2);
+    assert!(shown, "A's Pinned messages panel never showed the pinned message");
+    assert_eq!(db_row(&format!("select count(m.id) from pins p join messages m on m.id = p.message_id where m.channel_id = {}",
+        q(&channel_of(&server)))), "1", "the pin is stored on the chat database");
+    shot(&mut browser_a.app, "pins-panel-owner-a");
+
+    // B, a plain member, opens the same panel and sees the same pinned row.
+    browser_b.app.test_id("pin-live").click();
+    browser_b.app.test_id("pins-panel-title").assert_visible();
+    let shown_b = eventually(30, || browser_b.app.text(body).count() >= 2);
+    assert!(shown_b, "B's Pinned messages panel never showed the pinned message");
+    shot(&mut browser_b.app, "pins-panel-member-b");
+
+    browser_b.app.test_id("pins-panel-close").click();
+    browser_a.app.test_id("pins-panel-close").click();
+}
+
+#[robot_test(suites = idea_chat)]
+fn pins_member_without_permission_has_no_pin_entry(_app: &mut App) {
+    let (mut browser_a, mut browser_b) = duo();
+    let server = fresh_name("Chat Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // B is a plain member: the chat server's everyone baseline stops before
+    // ManagePins, so the app must hide the pin row in B's overflow menu.
+    browser_b.app.call_function("cassette.rearm_perms", json!({}));
+    let body = "the member message body";
+    send(&mut browser_b.app, body);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+
+    // An absence assertion passes vacuously before the menu mounts, so prove
+    // B's menu really opens with its unpermissioned row first.
+    let menu_up = eventually(30, || {
+        if browser_b.app.test_id("menu-copy-text").count() > 0 {
+            return true;
+        }
+        browser_b.app.text(body).hover_native();
+        browser_b.app.test_id("msg-more").click();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        browser_b.app.test_id("menu-copy-text").count() > 0
+    });
+    assert!(menu_up, "B's message menu never opened");
+    browser_b.app.test_id("menu-copy-text").assert_visible();
+    assert_eq!(browser_b.app.test_id("menu-pin-message").count(), 0,
+        "a plain member without ManagePins should not see the Pin message row");
+    shot(&mut browser_b.app, "pins-member-no-pin-entry");
+}
