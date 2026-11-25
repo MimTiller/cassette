@@ -101,11 +101,23 @@ pub fn chat_srv(function: String, args: Vec<Value>, session: &str) -> Value {
 /// The same call as a bare request (no cookie), handing back the raw
 /// `ureq` result so `chat_srv_refused` can read a refused reply's body.
 fn ureq_chat(function: String, args: Vec<Value>, session: &str) -> Result<ureq::Response, ureq::Error> {
-    let mut req = ureq::post(&format!("{}/_srv/{}", chat_base(), function)).set("content-type", "application/json");
-    if !session.is_empty() {
-        req = req.set("cookie", &format!("idea_chat_session={}", session));
+    // The chat server rate-limits (429, "slow down a little"). A pack this size can trip it on a direct call, so wait a
+    // little longer each time and try again; anything else, success or refusal, comes straight back.
+    let body = json!(args).to_string();
+    let mut waited = 0u64;
+    loop {
+        let mut req = ureq::post(&format!("{}/_srv/{}", chat_base(), function)).set("content-type", "application/json");
+        if !session.is_empty() {
+            req = req.set("cookie", &format!("idea_chat_session={}", session));
+        }
+        match req.send_string(&body) {
+            Err(ureq::Error::Status(429, _)) if waited < 8 => {
+                waited += 1;
+                std::thread::sleep(std::time::Duration::from_millis(1500 * waited));
+            }
+            other => return other,
+        }
     }
-    req.send_string(&json!(args).to_string())
 }
 
 /// The sentence in a refusal: a bare string, or the `message` of an object that may be wrapped
