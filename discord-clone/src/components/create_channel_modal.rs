@@ -203,6 +203,9 @@ pub fn CreateChannelModal(
     // signals.
     let card = move |err: String, is_category: bool, is_private: bool| -> Element {
             let private_row = || -> Element {
+                if !crate::backend::capabilities().private_channels {
+                    return ui! { view {} };
+                }
                 ui! {
                     view(style = StyleRules {
                         flex_direction: Some(FlexDirection::Row),

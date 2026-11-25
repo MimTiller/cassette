@@ -63,6 +63,7 @@ pub struct Capabilities {
     pub roles: bool,
     pub invites: bool,
     pub pins: bool,
+    pub private_channels: bool,
 }
 
 /// What today's `discord-server` can do: every feature the screens ship
@@ -81,6 +82,7 @@ pub(crate) const CASSETTE_CAPABILITIES: Capabilities = Capabilities {
     roles: true,
     invites: true,
     pins: true,
+    private_channels: true,
 };
 
 /// The seam-level capability trait: the active backend answers what it
@@ -126,6 +128,7 @@ impl CapabilitiesApi for IdeaChatBackend {
             roles: false,
             invites: true,
             pins: false,
+            private_channels: false,
         }
     }
 }
@@ -217,7 +220,8 @@ pub(crate) fn describe() -> String {
     let roles = on_off(caps.roles);
     let invites = on_off(caps.invites);
     let pins = on_off(caps.pins);
-    format!("search={search} link_previews={previews} e2ee={e2ee} voice={voice} custom_emoji={emoji} stickers={stickers} themes_sync={themes} gifs={gifs} roles={roles} invites={invites} pins={pins}")
+    let private = on_off(caps.private_channels);
+    format!("search={search} link_previews={previews} e2ee={e2ee} voice={voice} custom_emoji={emoji} stickers={stickers} themes_sync={themes} gifs={gifs} roles={roles} invites={invites} pins={pins} private_channels={private}")
 }
 
 /// A boolean as `true`/`false` for the report's text form.
@@ -261,6 +265,8 @@ pub(crate) fn apply_override(base: Capabilities, spec: String) -> Capabilities {
             ("invites", "false") => out.invites = false,
             ("pins", "true") => out.pins = true,
             ("pins", "false") => out.pins = false,
+            ("private_channels", "true") => out.private_channels = true,
+            ("private_channels", "false") => out.private_channels = false,
             ("link_previews", "server") => out.link_previews = LinkPreviewSource::Server,
             ("link_previews", "sender") => out.link_previews = LinkPreviewSource::Sender,
             ("link_previews", "none") => out.link_previews = LinkPreviewSource::None,
@@ -309,6 +315,7 @@ mod tests {
         assert_eq!(caps.roles, true);
         assert_eq!(caps.invites, true);
         assert_eq!(caps.pins, true);
+        assert_eq!(caps.private_channels, true);
     }
 
     #[cfg(feature = "idea-chat")]
@@ -321,14 +328,16 @@ mod tests {
         assert_eq!(caps.voice == VoiceProvider::None, true);
         assert_eq!(caps.gifs, true);
         assert_eq!(caps.invites, true);
+        assert_eq!(caps.private_channels, false);
     }
 
     #[test]
     fn an_override_flips_named_fields_only() {
-        let forced = apply_override(CassetteBackend::capabilities(), "gifs=false e2ee=true".to_string());
+        let forced = apply_override(CassetteBackend::capabilities(), "gifs=false e2ee=true private_channels=false".to_string());
         assert_eq!(forced.gifs, false);
         assert_eq!(forced.e2ee, true);
         assert_eq!(forced.roles, true);
+        assert_eq!(forced.private_channels, false);
     }
 
     #[test]
