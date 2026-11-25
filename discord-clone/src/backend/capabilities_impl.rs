@@ -122,14 +122,14 @@ impl CapabilitiesApi for IdeaChatBackend {
             // per-channel permission overwrites refuse (`not_supported`);
             // invites exist
             // (`create_invite` / `invite_preview` + `join_space`) and pins
-            // do not.
+            // are the `pin` / `unpin` / `pins` / `pin_count` verbs.
             custom_emoji: false,
             stickers: true,
             themes_sync: false,
             gifs: true,
             roles: false,
             invites: true,
-            pins: false,
+            pins: true,
             private_channels: false,
             profile_effects: false,
         }
@@ -335,6 +335,7 @@ mod tests {
         assert_eq!(caps.voice == VoiceProvider::None, true);
         assert_eq!(caps.gifs, true);
         assert_eq!(caps.invites, true);
+        assert_eq!(caps.pins, true);
         assert_eq!(caps.private_channels, false);
         assert_eq!(caps.profile_effects, false);
     }

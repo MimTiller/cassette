@@ -1,10 +1,11 @@
-//! Channel-message operations over the idea-chat RPCs. Pins have no
-//! counterpart on this server, so they answer the shared refusal; unread
-//! counts come from the reducer state (`ReadState`), since idea-chat has no
-//! unread RPC.
+//! Channel-message operations over the idea-chat RPCs. Pins are the four
+//! `pin` / `unpin` / `pins` / `pin_count` verbs; unread counts come from the
+//! reducer state (`ReadState`), since idea-chat has no unread RPC.
 
 use crate::backend::*;
-use crate::backend::idea_chat::{client, live, model};
+use crate::backend::idea_chat::{client, live};
+use chat_model::Message;
+use chat_model::live::State;
 
 impl MessagesApi for IdeaChatBackend {
     async fn unread_counts(server_id: i64) -> Result<Vec<UnreadCount>, ServerError> {
@@ -23,18 +24,26 @@ impl MessagesApi for IdeaChatBackend {
         }
     }
 
-    // Pins are a RWND feature: idea-chat keeps no pinned flag on a message.
-    async fn pin_message(_message_id: i64) -> Result<PinResult, ServerError> {
-        Err(model::not_supported())
+    async fn pin_message(message_id: i64) -> Result<PinResult, ServerError> {
+        pin_toggle(message_id, true).await
     }
-    async fn unpin_message(_message_id: i64) -> Result<PinResult, ServerError> {
-        Err(model::not_supported())
+    async fn unpin_message(message_id: i64) -> Result<PinResult, ServerError> {
+        pin_toggle(message_id, false).await
     }
-    async fn list_pinned(_channel_id: i64) -> Result<Vec<PinnedMessage>, ServerError> {
-        Err(model::not_supported())
+    async fn list_pinned(channel_id: i64) -> Result<Vec<PinnedMessage>, ServerError> {
+        match client::call_as::<Vec<Message>>("pins", vec![client::arg(live::wire_of(channel_id))]).await {
+            Err(e) => Err(e),
+            Ok(rows) => {
+                let world = live::snapshot();
+                Ok(rows.iter().map(move |m| pinned_of(m, &world)).collect::<Vec<PinnedMessage>>())
+            }
+        }
     }
-    async fn pinned_count(_channel_id: i64) -> Result<i64, ServerError> {
-        Err(model::not_supported())
+    async fn pinned_count(channel_id: i64) -> Result<i64, ServerError> {
+        match client::call_as::<i64>("pin_count", vec![client::arg(live::wire_of(channel_id))]).await {
+            Err(e) => Err(e),
+            Ok(n) => Ok(n),
+        }
     }
 
     // `react(id, emoji, add)` answers unit; the fresh total rides the live
@@ -107,8 +116,57 @@ pub(crate) fn unread_of(world: chat_model::live::State, space_id: chat_model::Id
     out
 }
 
-/// One react call, shared by add and remove so the arg order lives in one
-/// place: `react(id, emoji, add)`.
+// `pin(id)` / `unpin(id)` answer unit and no live event carries a pin, so the
+// result's fresh count and the channel the UI re-lists from are read back
+// after the toggle: `message(id)` names the channel, `pin_count` the total.
+async fn pin_toggle(message_id: i64, pinned: bool) -> Result<PinResult, ServerError> {
+    let wire = live::wire_of(message_id);
+    let verb = if pinned { "pin" } else { "unpin" };
+    match client::post(verb, vec![client::arg(wire)]).await {
+        Err(e) => return Err(e),
+        Ok(_) => {},
+    }
+    let message = match client::call_as::<Message>("message", vec![client::arg(wire)]).await {
+        Err(e) => return Err(e),
+        Ok(found) => found,
+    };
+    let count = match client::call_as::<i64>("pin_count", vec![client::arg(message.channel)]).await {
+        Err(e) => Err(e),
+        Ok(n) => Ok(n),
+    }?;
+    Ok(PinResult {
+        message_id,
+        channel_id: live::see(message.channel),
+        pinned,
+        pinned_count: count,
+    })
+}
+
+// One pinned wire message as the app's pinned row. The body reads the way a
+// message row reads (mentions named, emoji tokens mapped). `pinned_by` is 0:
+// `pins` answers plain messages, so the wire names nobody who pinned it.
+pub(crate) fn pinned_of(message: &Message, world: &State) -> PinnedMessage {
+    PinnedMessage {
+        message_id: live::see(message.id),
+        channel_id: live::see(message.channel),
+        author_id: live::see(message.author),
+        author_username: match world.users.get(&message.author) {
+            Some(user) => user.handle.clone(),
+            None => live::uuid_to_string(message.author),
+        },
+        content: live::readable_body(&message.body, world),
+        created_at: live::millis_at(message.at),
+        edited_at: match message.edited_at {
+            Some(at) => Some(live::millis_at(at)),
+            None => None,
+        },
+        mentioned_user_ids: live::mentioned_ids(message, world),
+        pinned_by: 0,
+    }
+}
+
+// One react call, shared by add and remove so the arg order lives in one
+// place: `react(id, emoji, add)`.
 async fn react(id: chat_model::Id, emoji: String, add: bool) -> Result<(), ServerError> {
     let mut args = Vec::new();
     args.push(client::arg(id));
@@ -132,8 +190,53 @@ mod tests {
     }
 
     #[test]
-    fn pins_answer_the_shared_refusal() {
-        assert_eq!(crate::errors::friendly(&model::not_supported()), "not supported on this server");
+    fn a_pinned_row_reads_like_a_message_row() {
+        // A pinned wire message: the name comes from the snapshot's users and
+        // the body's mention token resolves to it, exactly as `message_row`
+        // builds a row; the pin answer names nobody who pinned it.
+        let mut world = State::default();
+        let ada = chat_model::User {
+            id: uid(7),
+            handle: "ada".to_string(),
+            display_name: "Ada".to_string(),
+            avatar: None,
+            bio: String::new(),
+        };
+        world.users.insert(uid(7), ada.clone());
+        world.users.insert(uid(8), chat_model::User {
+            id: uid(8),
+            handle: "ben".to_string(),
+            display_name: "Ben".to_string(),
+            avatar: None,
+            bio: String::new(),
+        });
+        let message = Message {
+            id: uid(100),
+            channel: uid(10),
+            author: uid(7),
+            kind: chat_model::MessageKind::Text,
+            body: format!("hello <@{}>", uid(8)),
+            attachments: Vec::new(),
+            reply_to: None,
+            reactions: Vec::new(),
+            thread: None,
+            mentions: vec![uid(8)],
+            mentions_everyone: false,
+            sticker: None,
+            mention_roles: Vec::new(),
+            at: 1_700_000_000_000,
+            edited_at: Some(1_700_000_005_000),
+        };
+        let row = pinned_of(&message, &world);
+        assert_eq!(row.message_id, live::see(uid(100)));
+        assert_eq!(row.channel_id, live::see(uid(10)));
+        assert_eq!(row.author_id, live::see(uid(7)));
+        assert_eq!(row.author_username, "ada".to_string());
+        assert_eq!(row.content, "hello @ben".to_string());
+        assert_eq!(row.created_at, 1_700_000_000_000);
+        assert_eq!(row.edited_at, Some(1_700_000_005_000));
+        assert_eq!(row.mentioned_user_ids, vec![live::see(uid(8))]);
+        assert_eq!(row.pinned_by, 0);
     }
 
     #[test]

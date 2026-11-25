@@ -146,7 +146,7 @@ pub(crate) fn wire_of(id: i64) -> Id {
     }
 }
 
-fn uuid_to_string(id: Id) -> String {
+pub(crate) fn uuid_to_string(id: Id) -> String {
     id.to_string()
 }
 
@@ -448,7 +448,7 @@ pub(crate) fn readable_body(body: &str, world: &State) -> String {
 /// A `<%role>` token names its holders, so a viewer holding a mentioned role
 /// reads exactly as a directly named person does — the row highlights and the
 /// mention badge count it, like RWND's own `resolve_mentions` for its roles.
-fn mentioned_ids(message: &Message, world: &State) -> Vec<i64> {
+pub(crate) fn mentioned_ids(message: &Message, world: &State) -> Vec<i64> {
     let mut ids: Vec<i64> = message.mentions.iter().map(move |u| see(*u)).collect();
     if message.mentions_everyone {
         if let Some(me) = world.me.as_ref() {
