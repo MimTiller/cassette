@@ -571,17 +571,23 @@ impl ThemeName {
     }
 }
 
-/// The active theme: a palette, and the user's accent if they picked one.
+/// The active theme: a palette, the user's accent if they picked one, and a
+/// custom palette when one is installed. `name` is the built-in the surface
+/// falls back to for any role the custom colours do not cover.
 #[derive(Clone)]
 struct Theme {
     name: ThemeName,
     accent: Option<String>,
+    custom: Option<Vec<String>>,
 }
 
 impl Theme {
     fn value(&self, i: usize) -> &str {
-        match (&self.accent, i) {
-            (Some(a), ACCENT_INDEX) => a.as_str(),
+        if let (Some(a), ACCENT_INDEX) = (&self.accent, i) {
+            return a.as_str();
+        }
+        match self.custom.as_ref().and_then(|c| c.get(i)) {
+            Some(v) if !v.is_empty() => v.as_str(),
             _ => self.name.palette()[i],
         }
     }
@@ -612,23 +618,78 @@ thread_local! {
 pub fn install(name: Option<ThemeName>, accent: Option<String>) {
     let name = name.unwrap_or(ThemeName::Dark);
     CURRENT.with(|c| c.set(name));
-    install_theme(Theme { name, accent });
+    install_theme(Theme { name, accent, custom: None });
 }
 
-/// The active theme's name.
+/// Install a saved custom palette at startup. `base` is the built-in the
+/// surface falls back to (`"dark"` or `"light"`); `accent` overrides the
+/// palette's own accent when given.
+pub fn install_custom(base: &str, colors: &[String], accent: Option<String>) {
+    let name = base_theme(base);
+    CURRENT.with(|c| c.set(name));
+    install_theme(Theme {
+        name,
+        accent,
+        custom: Some(colors.to_vec()),
+    });
+}
+
+/// The active theme's name, or the built-in a custom palette falls back to.
 pub fn current() -> ThemeName {
     CURRENT.with(|c| c.get())
 }
 
-/// Switch themes. The accent goes back to the theme's own.
-pub fn set_theme_name(name: ThemeName) {
-    CURRENT.with(|c| c.set(name));
-    set_theme(Theme { name, accent: None });
+/// The custom palette in force, or None when a built-in theme is active.
+pub fn current_custom() -> Option<Vec<String>> {
+    active_theme().downcast_ref::<Theme>().and_then(|t| t.custom.clone())
 }
 
-/// Recolour the accent within the active theme.
+/// Switch themes. The accent goes back to the theme's own and the custom
+/// palette is cleared.
+pub fn set_theme_name(name: ThemeName) {
+    CURRENT.with(|c| c.set(name));
+    set_theme(Theme { name, accent: None, custom: None });
+}
+
+/// Recolour the accent within the active theme, custom palette included.
 pub fn set_accent(accent: &str) {
-    set_theme(Theme { name: current(), accent: Some(accent.to_string()) });
+    let custom = active_theme().downcast_ref::<Theme>().and_then(|t| t.custom.clone());
+    set_theme(Theme {
+        name: current(),
+        accent: Some(accent.to_string()),
+        custom,
+    });
+}
+
+/// Switch to a custom palette: 30 colours in role order, with `base`
+/// (`"dark"` or `"light"`) as the built-in fallback for roles the palette
+/// does not cover, and the accent back to the palette's own.
+///
+/// A palette that is not 30 colours, or a colour that is not a `#rrggbb`
+/// hex, is refused: the call returns false and the current theme is kept.
+pub fn set_custom(base: &str, colors: &[String]) -> bool {
+    if colors.len() != ROLES.len() || !colors.iter().all(|c| hex_ok(c)) {
+        return false;
+    }
+    let name = base_theme(base);
+    CURRENT.with(|c| c.set(name));
+    set_theme(Theme {
+        name,
+        accent: None,
+        custom: Some(colors.to_vec()),
+    });
+    true
+}
+
+/// The built-in a custom palette's `base` names; anything else falls back to
+/// Dark.
+fn base_theme(base: &str) -> ThemeName {
+    ThemeName::from_key(base).unwrap_or(ThemeName::Dark)
+}
+
+/// A `#rrggbb` hex colour.
+fn hex_ok(value: &str) -> bool {
+    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn role_index(value: &str) -> Option<usize> {
@@ -665,6 +726,7 @@ pub fn live(value: &str) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime_core::__with_fresh_world;
 
     #[test]
     fn role_values_are_distinct() {
@@ -696,5 +758,61 @@ mod tests {
             assert_eq!(ThemeName::from_key(t.key()), Some(t));
         }
         assert_eq!(ThemeName::Light.value(BG_PRIMARY), "#e9eaed");
+    }
+
+    #[test]
+    fn custom_palette_tokens_follow_roles_order() {
+        let palette: Vec<String> = (0..30).map(|i| format!("#{:02x}0000", i + 1)).collect();
+        __with_fresh_world(|| {
+            install_custom("dark", &palette, None);
+            let tokens = active_theme().downcast_ref::<Theme>().unwrap().tokens();
+            for (i, (role, token_name)) in ROLES.iter().enumerate() {
+                let entry = tokens.iter().find(|t| t.name == *token_name).unwrap();
+                assert_eq!(entry.value, TokenValue::Color(Color(palette[i].clone())), "role {role}");
+            }
+            assert_eq!(current_custom(), Some(palette.clone()));
+            assert_eq!(current(), ThemeName::Dark);
+        });
+    }
+
+    #[test]
+    fn set_theme_name_clears_the_custom_palette() {
+        let palette: Vec<String> = ROLES.iter().map(|(v, _)| v.to_string()).collect();
+        __with_fresh_world(|| {
+            install_custom("light", &palette, None);
+            assert_eq!(current_custom(), Some(palette.clone()));
+            set_theme_name(ThemeName::Purple);
+            assert_eq!(current_custom(), None);
+            assert_eq!(current(), ThemeName::Purple);
+        });
+    }
+
+    #[test]
+    fn a_wrong_size_or_bad_hex_custom_palette_is_refused() {
+        __with_fresh_world(|| {
+            install(Some(ThemeName::Vhs), None);
+            let short: Vec<String> = (0..29).map(|i| format!("#{i:02x}0000")).collect();
+            assert!(!set_custom("dark", &short));
+            let mut full: Vec<String> = (0..30).map(|i| format!("#{i:02x}0000")).collect();
+            full[3] = "red".into();
+            assert!(!set_custom("dark", &full));
+            assert_eq!(current_custom(), None);
+            assert_eq!(current(), ThemeName::Vhs);
+        });
+    }
+
+    #[test]
+    fn set_accent_keeps_the_custom_palette() {
+        let palette: Vec<String> = (0..30).map(|i| format!("#0{i:02x}00")).collect();
+        __with_fresh_world(|| {
+            install_custom("dark", &palette, None);
+            set_accent("#ff00ff");
+            assert_eq!(current_custom(), Some(palette.clone()));
+            let tokens = active_theme().downcast_ref::<Theme>().unwrap().tokens();
+            let accent = tokens.iter().find(|t| t.name == ROLES[ACCENT_INDEX].1).unwrap();
+            assert_eq!(accent.value, TokenValue::Color(Color("#ff00ff".into())));
+            let other = tokens.iter().find(|t| t.name == ROLES[0].1).unwrap();
+            assert_eq!(other.value, TokenValue::Color(Color(palette[0].clone())));
+        });
     }
 }
