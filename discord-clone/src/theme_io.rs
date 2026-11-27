@@ -33,6 +33,20 @@ const CONTRAST_PAIRS: [(&str, &str); 5] = [
 
 const CONTRAST_MIN: f64 = 4.5;
 
+/// A built-in theme's 30 colours in `ROLES` order (its export payload).
+pub fn builtin_colors(name: ThemeName) -> Vec<String> {
+    ROLES.iter().map(|(_, token)| name.value(token).to_string()).collect()
+}
+
+/// The `base` a built-in theme exports as: Light is "light", every other "dark".
+pub fn builtin_base(name: ThemeName) -> &'static str {
+    if name == ThemeName::Light {
+        "light"
+    } else {
+        "dark"
+    }
+}
+
 /// Write the JSON shape, roles in `ROLES` order, pretty enough to paste.
 pub fn export_json(name: &str, base: &str, colors: &[String]) -> String {
     let esc = |s: &str| Value::String(s.to_string()).to_string();
@@ -226,6 +240,24 @@ mod tests {
             imported.warnings[0].starts_with("low contrast: color-text-muted on color-bg-primary")
         );
         assert_eq!(imported.colors[0], "#000000");
+    }
+
+    #[test]
+    fn built_in_helpers_follow_the_role_order_and_base_rule() {
+        for name in ThemeName::ALL {
+            let colors = builtin_colors(name);
+            assert_eq!(colors.len(), ROLES.len());
+            for (i, (_, token)) in ROLES.iter().enumerate() {
+                assert_eq!(colors[i], name.value(token));
+            }
+            let base = if name == ThemeName::Light { "light" } else { "dark" };
+            assert_eq!(builtin_base(name), base);
+            // A hex-only built-in round-trips through import unchanged.
+            if colors.iter().all(|c| color_ok(c)) {
+                let imported = import_json(&export_json(name.key(), base, &colors)).unwrap();
+                assert_eq!(imported.colors, colors);
+            }
+        }
     }
 
     #[test]

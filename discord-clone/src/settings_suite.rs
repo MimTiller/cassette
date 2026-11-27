@@ -40,6 +40,36 @@ use runtime_core::{
     Signal, StyleRules, TouchPhase, TouchResponse,
 };
 
+
+// Small card controls: the chip look the custom theme cards use (the
+// settings-row button look at card scale).
+// idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
+fn card_control(label: &str, test_id: &'static str, action: &Rc<dyn Fn()>, danger: bool) -> Element {
+    let a = action.clone();
+    ui! {
+        view(style = StyleRules {
+            padding_top: Some(px(4.0)),
+            padding_bottom: Some(px(4.0)),
+            padding_left: Some(px(10.0)),
+            padding_right: Some(px(10.0)),
+            align_items: Some(AlignItems::Center),
+            justify_content: Some(JustifyContent::Center),
+            background: Some(col(if danger { theme::DANGER } else { theme::BUTTON_SECONDARY })),
+            ..rounded(4.0)
+        }, test_id = test_id) {
+            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) {
+                label.to_string()
+            }
+        }
+        .on_touch(move |ev| {
+            if ev.phase == TouchPhase::Ended {
+                a();
+            }
+            TouchResponse::CONSUMED
+        })
+    }
+}
+
 // Discord dark palette (kept local so the component is self-contained).
 
 // Accent presets (Discord blurple default + a spread for the picker).
@@ -545,6 +575,20 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_a
             }
         }
     };
+    // Copy: this theme's palette as export JSON on the system clipboard.
+    // Detached (the write's result is not read by the screen), the same
+    // idiom as the message menu's "Copy text".
+    let copy: Rc<dyn Fn()> = Rc::new(move || {
+        let json = crate::theme_io::export_json(
+            name.key(),
+            crate::theme_io::builtin_base(name),
+            &crate::theme_io::builtin_colors(name),
+        );
+        runtime_core::driver::spawn_detached(async move {
+            let _ = clipboard::set_text(&json).await;
+        });
+    });
+    let copy_chip = card_control("Copy", "theme-copy", &copy, false);
     ui! {
         view(style = StyleRules {
             flex_direction: Some(FlexDirection::Column),
@@ -575,6 +619,7 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_a
             text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) {
                 name.label().to_string()
             }
+            { copy_chip }
         }
         .on_touch(move |ev| {
             if ev.phase == TouchPhase::Ended {
@@ -710,6 +755,19 @@ fn custom_theme_card(
                     Err(msg) => err.set(msg),
                 }
                 busy.set(false);
+            });
+        })
+    };
+
+    // Copy: this theme's palette as export JSON on the system clipboard.
+    // Detached (the write's result is not read by the screen), the same
+    // idiom as the message menu's "Copy text".
+    let copy: Rc<dyn Fn()> = {
+        let card = t.clone();
+        Rc::new(move || {
+            let json = crate::theme_io::export_json(&card.name, &card.base, &card.colors);
+            runtime_core::driver::spawn_detached(async move {
+                let _ = clipboard::set_text(&json).await;
             });
         })
     };
@@ -869,6 +927,7 @@ fn custom_theme_card(
                         name.clone()
                     }
                     ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(6.0)), ..Default::default() }) {
+                        { control("Copy", "theme-copy", &copy, false) }
                         { control("Rename", "custom-theme-rename", &open_r, false) }
                         { control("Delete", "custom-theme-delete", &open_d, true) }
                     } }
@@ -978,6 +1037,7 @@ fn appearance_tab(accent: Signal<String>) -> Element {
     // their data; nothing shows while loading or on error.
     let customs: Signal<Vec<crate::backend::CustomTheme>> = signal(Vec::new());
     let alive = runtime_core::ScopeAlive::current();
+    let al_import = alive.clone();
     {
         runtime_core::spawn_then_in(&alive, crate::backend::list_custom_themes(), move |result| {
             if let Ok(list) = result {
@@ -1028,6 +1088,122 @@ fn appearance_tab(accent: Signal<String>) -> Element {
         alive: alive.clone(),
     };
     let theme_cards: Vec<Element> = theme::ThemeName::ALL.iter().map(|t| theme_card(*t, active, custom_active, on_theme.clone())).collect();
+
+    // Import theme: a paste box, live-validated by `theme_io::import_json`
+    // (the error sentence under the box, warnings listed but never blocking),
+    // and Save through the seam, which refreshes the cards and applies the
+    // new theme. The look is the small settings modal (the create-channel
+    // card). No file picker: paste only.
+    let import_open: Signal<bool> = signal(false);
+    let import_text: Signal<String> = signal(String::new());
+    let import_err: Signal<String> = signal(String::new());
+    let import_warns: Signal<Vec<String>> = signal(Vec::new());
+    let import_busy: Signal<bool> = signal(false);
+    let import_customs = customs;
+    let open_import: Rc<dyn Fn()> = Rc::new(move || {
+        import_err.set(String::new());
+        import_warns.set(Vec::new());
+        import_open.set(true);
+    });
+    let validate_import: Rc<dyn Fn(String)> = Rc::new(move |v: String| {
+        import_text.set(v.clone());
+        match crate::theme_io::import_json(&v) {
+            Ok(imported) => {
+                import_err.set(String::new());
+                import_warns.set(imported.warnings);
+            }
+            Err(e) => {
+                import_err.set(e);
+                import_warns.set(Vec::new());
+            }
+        }
+    });
+    // Save: validate again at click, then the RPC in the future and every
+    // signal write in the callback; a success refreshes the cards and applies
+    // the saved theme through the same handler the custom cards use.
+    let save_import: Rc<dyn Fn()> = {
+        let al = al_import.clone();
+        let apply = on_custom.clone();
+        Rc::new(move || {
+            if import_busy.get() {
+                return;
+            }
+            let parsed = match crate::theme_io::import_json(&import_text.get()) {
+                Ok(p) => p,
+                Err(e) => {
+                    import_err.set(e);
+                    return;
+                }
+            };
+            import_busy.set(true);
+            let al = al.clone();
+            let apply_ref = apply.clone();
+            runtime_core::spawn_then_in(&al, async move {
+                let done = crate::backend::save_custom_theme(parsed.name, parsed.base, parsed.colors).await;
+                let list = if done.is_ok() { crate::backend::list_custom_themes().await.ok() } else { None };
+                (done, list)
+            }, move |(done, list)| {
+                match done {
+                    Ok(saved) => {
+                        if let Some(list) = list {
+                            import_customs.set(list);
+                        }
+                        import_err.set(String::new());
+                        import_warns.set(Vec::new());
+                        import_open.set(false);
+                        apply_ref.clone()(saved);
+                    }
+                    Err(msg) => import_err.set(msg),
+                }
+                import_busy.set(false);
+            });
+        })
+    };
+    let open_import_c = open_import.clone();
+    let validate_c = validate_import.clone();
+    let save_c = save_import.clone();
+    let import_open_view = ui! { button(label = "Import theme".to_string(), on_click = move || open_import_c(), test_id = "theme-import-open", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Primary)) };
+    let import_view: Element = ui! {
+        switch(move || import_open.get(), move |open| {
+            if !open {
+                return ui! { view(style = StyleRules { ..Default::default() }) {} };
+            }
+            let validate = validate_c.clone();
+            let save = save_c.clone();
+            let area = runtime_vocabulary::builders::text_area()
+                .value(import_text.clone())
+                .on_change(move |v: String| validate(v))
+                .placeholder("Paste a theme JSON…".to_string())
+                .min_rows(6)
+                .max_rows(12)
+                .style(StyleRules { height: Some(px(160.0)), ..crate::style_helpers::text_field_style() })
+                .test_id("theme-import-input")
+                .build();
+            let lines = ui! {
+                switch(move || (import_err.get(), import_warns.get()), move |key| {
+                    let (e, w) = (&key.0, &key.1);
+                    let err_line: Element = if e.is_empty() {
+                        ui! { view(style = StyleRules { ..Default::default() }) {} }
+                    } else {
+                        ui! { text(style = StyleRules { font_size: Some(px(13.0)), color: Some(col(theme::DANGER)), margin_top: Some(px(8.0)), ..Default::default() }, test_id = "theme-import-error") { e.clone() } }
+                    };
+                    let warns: Vec<Element> = w.iter().map(|w| ui! { text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_MUTED)), margin_top: Some(px(4.0)), ..Default::default() }, test_id = "theme-import-warning") { w.clone() } }).collect();
+                    ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(4.0)), ..Default::default() }) { { err_line } { warns } } }
+                })
+            };
+            ui! {
+                view(style = StyleRules { padding_top: Some(px(16.0)), padding_bottom: Some(px(16.0)), padding_left: Some(px(16.0)), padding_right: Some(px(16.0)), ..crate::style_helpers::modal_card(340.0) }) {
+                    text(style = StyleRules { font_size: Some(px(16.0)), font_weight: Some(runtime_core::FontWeight::SemiBold), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) { "Import theme" }
+                    { area }
+                    { lines }
+                    ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), margin_top: Some(px(12.0)), ..Default::default() }) {
+                        ui! { button(label = "Save".to_string(), disabled = move || import_busy.get(), on_click = move || save(), test_id = "theme-import-save", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Primary)) }
+                        ui! { button(label = "Cancel".to_string(), on_click = move || import_open.set(false), test_id = "theme-import-cancel", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Secondary)) }
+                    } }
+                }
+            }
+        })
+    };
     // The custom cards build inside the reactive match (Elements aren't
     // Copy), so a freshly-loaded list shows on the load, and nothing shows
     // while loading or after an error (the list stays empty).
@@ -1136,6 +1312,8 @@ fn appearance_tab(accent: Signal<String>) -> Element {
                 }) { theme_cards } },
                 // The person's custom themes, after the built-in cards.
                 custom_cards,
+                import_open_view,
+                import_view,
                 // The offer for a cassette matching the newly active theme:
                 // under the theme cards, "Use the matching X cassette too?".
                 icon_offer_view,
