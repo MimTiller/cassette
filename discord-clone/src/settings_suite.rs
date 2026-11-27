@@ -498,7 +498,7 @@ fn accent_swatch(
 /// One theme choice: a small preview of the theme's own colours (always
 /// shown in that theme, whatever is active) and its name; the active one
 /// has an accent outline.
-fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, on_pick: Rc<dyn Fn(theme::ThemeName)>) -> Element {
+fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_active: Signal<Option<String>>, on_pick: Rc<dyn Fn(theme::ThemeName)>) -> Element {
     let test_id: &'static str = match name {
         theme::ThemeName::Dark => "theme-card-dark",
         theme::ThemeName::Light => "theme-card-light",
@@ -553,7 +553,7 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, on_pick:
             ..Default::default()
         }, test_id = test_id) {
             view(style = move || {
-                let on = active.get() == name;
+                let on = active.get() == name && custom_active.get().is_none();
                 let w = runtime_core::Tokenized::Literal(2.0);
                 let c = col(if on { theme::ACCENT } else { theme::DIVIDER });
                 StyleRules {
@@ -579,6 +579,77 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, on_pick:
         .on_touch(move |ev| {
             if ev.phase == TouchPhase::Ended {
                 on_pick(name);
+            }
+            TouchResponse::CONSUMED
+        })
+    }
+}
+
+/// One custom theme choice: its name and a few colour swatches from its
+/// palette; the active one has an accent outline. No cassette is ever
+/// offered for a custom theme.
+// idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
+fn custom_theme_card(
+    t: crate::backend::CustomTheme,
+    custom_active: Signal<Option<String>>,
+    on_pick: Rc<dyn Fn(crate::backend::CustomTheme)>,
+) -> Element {
+    let swatch = |c: String| ui! {
+        view(style = StyleRules {
+            width: Some(px(22.0)),
+            height: Some(px(22.0)),
+            background: Some(theme::fixed(&c)),
+            ..rounded(4.0)
+        }) {}
+    };
+    let idx = theme::role_index(theme::BG_PRIMARY).unwrap();
+    let swatches: Vec<Element> = [idx, idx + 1, theme::role_index(theme::TEXT_NORMAL).unwrap(), theme::role_index(theme::ACCENT).unwrap()]
+        .iter()
+        .map(|i| swatch(t.colors[*i].clone()))
+        .collect();
+    let name = t.name.clone();
+    let text_name = name.clone();
+    let picked = t.clone();
+    ui! {
+        view(style = StyleRules {
+            flex_direction: Some(FlexDirection::Column),
+            align_items: Some(AlignItems::Center),
+            gap: Some(px(8.0)),
+            ..Default::default()
+        }, test_id = "custom-theme-card") {
+            view(style = move || {
+                let on = custom_active.get().as_deref() == Some(name.as_str());
+                let w = runtime_core::Tokenized::Literal(2.0);
+                let c = col(if on { theme::ACCENT } else { theme::DIVIDER });
+                StyleRules {
+                    padding_top: Some(px(3.0)),
+                    padding_bottom: Some(px(3.0)),
+                    padding_left: Some(px(3.0)),
+                    padding_right: Some(px(3.0)),
+                    border_top_width: Some(w.clone()),
+                    border_right_width: Some(w.clone()),
+                    border_bottom_width: Some(w.clone()),
+                    border_left_width: Some(w),
+                    border_top_color: Some(c.clone()),
+                    border_right_color: Some(c.clone()),
+                    border_bottom_color: Some(c.clone()),
+                    border_left_color: Some(c),
+                    ..rounded(9.0)
+                }
+            }) {
+                ui! { view(style = StyleRules {
+                    flex_direction: Some(FlexDirection::Row),
+                    gap: Some(px(4.0)),
+                    ..Default::default()
+                }) { swatches } }
+            }
+            text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) {
+                text_name.clone()
+            }
+        }
+        .on_touch(move |ev| {
+            if ev.phase == TouchPhase::Ended {
+                on_pick(picked.clone());
             }
             TouchResponse::CONSUMED
         })
@@ -651,6 +722,21 @@ fn appearance_tab(accent: Signal<String>) -> Element {
     // The theme: picking one saves it, recolours the app and brings the
     // theme's own accent back.
     let active = signal(theme::current());
+    // The custom theme picked (its name), seeded from storage so a reload
+    // opens with it active. A built-in card shows active only when no custom
+    // theme is picked.
+    let custom_active: Signal<Option<String>> = signal(crate::notify::load_custom_choice().map(|c| c.name));
+    // The person's saved custom themes, loaded once like the other tabs load
+    // their data; nothing shows while loading or on error.
+    let customs: Signal<Vec<crate::backend::CustomTheme>> = signal(Vec::new());
+    let alive = runtime_core::ScopeAlive::current();
+    {
+        runtime_core::spawn_then_in(&alive, crate::backend::list_custom_themes(), move |result| {
+            if let Ok(list) = result {
+                customs.set(list);
+            }
+        });
+    }
     // Pairing: picking a theme whose matching cassette is not the active
     // icon offers the cassette ("Switch icon" / "No thanks"), and picking an
     // icon whose theme is not the active one offers the theme. A dismissed
@@ -661,6 +747,7 @@ fn appearance_tab(accent: Signal<String>) -> Element {
     let offer_theme: Signal<Option<crate::theme::ThemeName>> = signal(None);
     let on_theme: Rc<dyn Fn(theme::ThemeName)> = Rc::new(move |name: theme::ThemeName| {
         active.set(name);
+        custom_active.set(None);
         crate::notify::save_theme(name);
         theme::set_theme_name(name);
         accent.set(name.value(theme::ACCENT).to_string());
@@ -670,7 +757,41 @@ fn appearance_tab(accent: Signal<String>) -> Element {
             _ => None,
         });
     });
-    let theme_cards: Vec<Element> = theme::ThemeName::ALL.iter().map(|t| theme_card(*t, active, on_theme.clone())).collect();
+    // A custom card applies its palette, marks it active, and sets the accent
+    // to the palette's own accent; it never offers a cassette.
+    let accent_c = accent.clone();
+    let custom_c = custom_active.clone();
+    let on_custom: Rc<dyn Fn(crate::backend::CustomTheme)> = Rc::new(move |t: crate::backend::CustomTheme| {
+        if !theme::set_custom(&t.base, &t.colors) {
+            return;
+        }
+        custom_c.set(Some(t.name.clone()));
+        crate::notify::save_custom_choice(&t.name, &t.base, &t.colors);
+        accent_c.set(t.colors[theme::role_index(theme::ACCENT).unwrap()].clone());
+    });
+    let theme_cards: Vec<Element> = theme::ThemeName::ALL.iter().map(|t| theme_card(*t, active, custom_active, on_theme.clone())).collect();
+    // The custom cards build inside the reactive match (Elements aren't
+    // Copy), so a freshly-loaded list shows on the load, and nothing shows
+    // while loading or after an error (the list stays empty).
+    let render_custom_cards = move |list: &Vec<crate::backend::CustomTheme>| -> Element {
+        if list.is_empty() {
+            return ui! { view(style = StyleRules { ..Default::default() }) {} };
+        }
+        let cards: Vec<Element> = list.iter().map(|t| custom_theme_card(t.clone(), custom_c, on_custom.clone())).collect();
+        ui! {
+            view(style = StyleRules {
+                flex_direction: Some(FlexDirection::Row),
+                flex_wrap: Some(runtime_core::FlexWrap::Wrap),
+                gap: Some(px(16.0)),
+                ..Default::default()
+            }) { cards }
+        }
+    };
+    let custom_cards: Element = ui! {
+        match customs.get() {
+            list => {{ (render_custom_cards)(&list) }},
+        }
+    };
     let accent_chk = accent.clone();
     let on_pick = Rc::new(move |hex: String| {
         accent_chk.set(hex.clone());
@@ -755,6 +876,8 @@ fn appearance_tab(accent: Signal<String>) -> Element {
                     gap: Some(px(16.0)),
                     ..Default::default()
                 }) { theme_cards } },
+                // The person's custom themes, after the built-in cards.
+                custom_cards,
                 // The offer for a cassette matching the newly active theme:
                 // under the theme cards, "Use the matching X cassette too?".
                 icon_offer_view,

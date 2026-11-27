@@ -692,7 +692,8 @@ fn hex_ok(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn role_index(value: &str) -> Option<usize> {
+/// The index a palette's colour list has for role `value`.
+pub fn role_index(value: &str) -> Option<usize> {
     ROLES.iter().position(|(v, _)| v.eq_ignore_ascii_case(value))
 }
 

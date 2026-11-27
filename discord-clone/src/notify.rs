@@ -30,6 +30,9 @@ pub const NOTHING: u32 = 2;
 const KEY_MODE: &str = "idealyst.discord.notifMode";
 const KEY_ACCENT: &str = "idealyst.discord.accent";
 const KEY_THEME: &str = "idealyst.discord.theme";
+const KEY_CUSTOM: &str = "idealyst.discord.customTheme";
+
+use runtime_shared::__serde_json as serde_json;
 
 // ── browser notification (wasm/web only) ─────────────────────────────────────
 
@@ -169,8 +172,56 @@ pub fn load_theme() -> Option<crate::theme::ThemeName> {
 }
 
 /// Store the theme, and forget any accent override (a theme brings its own).
+/// A custom pick is forgotten too: the selection is either a built-in or a
+/// custom theme, never both.
 pub fn save_theme(name: crate::theme::ThemeName) {
     let _ = crate::auth::store().set_now(KEY_THEME, name.key());
+    let _ = crate::auth::store().set_now(KEY_ACCENT, "");
+    let _ = crate::auth::store().set_now(KEY_CUSTOM, "");
+}
+
+/// The stored custom-theme pick: name, base (`"dark"` or `"light"`) and the
+/// colours in role order. Kept so a custom theme survives a reload without
+/// a network call.
+pub struct CustomChoice {
+    pub name: String,
+    pub base: String,
+    pub colors: Vec<String>,
+}
+
+/// Encode a stored selection (the mirror of [`decode_choice`]).
+pub fn encode_choice(name: &str, base: &str, colors: &[String]) -> String {
+    serde_json::json!({ "name": name, "base": base, "colors": colors }).to_string()
+}
+
+/// Decode a stored selection. Anything the server's validators reject
+/// (bad name, bad base, a palette that is not the full hex set) decodes to
+/// None, so a corrupt value is ignored rather than trusted.
+pub fn decode_choice(text: &str) -> Option<CustomChoice> {
+    let v = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let name = v.get("name")?.as_str()?;
+    let base = v.get("base")?.as_str()?;
+    let colors = v.get("colors")?.as_array()?;
+    let colors: Vec<String> = colors.iter().filter_map(|c| c.as_str().map(String::from)).collect();
+    if !discord_server::custom_themes::name_ok(name)
+        || !discord_server::custom_themes::BASES.contains(&base)
+        || discord_server::custom_themes::palette_ok(&colors).is_err()
+    {
+        return None;
+    }
+    Some(CustomChoice { name: name.to_string(), base: base.to_string(), colors })
+}
+
+/// The stored custom-theme selection, or None when a built-in is active.
+pub fn load_custom_choice() -> Option<CustomChoice> {
+    let raw = crate::auth::store().get_now(KEY_CUSTOM).ok().flatten().filter(|v| !v.is_empty())?;
+    decode_choice(&raw)
+}
+
+/// Store the picked custom theme (the whole selection, so startup needs no
+/// network), and forget any accent override (the palette brings its own).
+pub fn save_custom_choice(name: &str, base: &str, colors: &[String]) {
+    let _ = crate::auth::store().set_now(KEY_CUSTOM, &encode_choice(name, base, colors));
     let _ = crate::auth::store().set_now(KEY_ACCENT, "");
 }
 
@@ -182,4 +233,34 @@ pub fn save_mode(mode: u32) {
 /// Store the accent-color hex. Best-effort, same as [`save_mode`].
 pub fn save_accent(hex: &str) {
     let _ = crate::auth::store().set_now(KEY_ACCENT, hex);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette() -> Vec<String> {
+        (0..30).map(|i| format!("#{:06x}", i)).collect()
+    }
+
+    #[test]
+    fn selection_round_trips() {
+        let encoded = encode_choice("My Blue", "dark", &palette());
+        let c = decode_choice(&encoded).unwrap();
+        assert_eq!(c.name, "My Blue");
+        assert_eq!(c.base, "dark");
+        assert_eq!(c.colors, palette());
+    }
+
+    #[test]
+    fn corrupt_selections_decode_to_none() {
+        assert!(decode_choice("").is_none());
+        assert!(decode_choice("not json").is_none());
+        // A name the server validator rejects.
+        assert!(decode_choice(r#"{"name":"a","base":"dark","colors":[]}"#).is_none());
+        // A base that is not dark or light.
+        assert!(decode_choice(r#"{"name":"ok name","base":"purple","colors":[]}"#).is_none());
+        // A palette that is not the full hex set.
+        assert!(decode_choice(&encode_choice("ok name", "light", &["#123456".to_string()])).is_none());
+    }
 }
