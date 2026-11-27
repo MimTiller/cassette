@@ -528,7 +528,7 @@ fn accent_swatch(
 /// One theme choice: a small preview of the theme's own colours (always
 /// shown in that theme, whatever is active) and its name; the active one
 /// has an accent outline.
-fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_active: Signal<Option<String>>, on_pick: Rc<dyn Fn(theme::ThemeName)>) -> Element {
+fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_active: Signal<Option<String>>, on_pick: Rc<dyn Fn(theme::ThemeName)>, open_editor: &Rc<dyn Fn(String, String, Vec<String>, bool)>) -> Element {
     let test_id: &'static str = match name {
         theme::ThemeName::Dark => "theme-card-dark",
         theme::ThemeName::Light => "theme-card-light",
@@ -589,6 +589,15 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_a
         });
     });
     let copy_chip = card_control("Copy", "theme-copy", &copy, false);
+    // Customise: open the editor from a copy of this theme's palette.
+    let customise: Rc<dyn Fn()> = {
+        let label = name.label().to_string();
+        let oe = open_editor.clone();
+        Rc::new(move || {
+            oe(label.clone(), crate::theme_io::builtin_base(name).to_string(), crate::theme_io::builtin_colors(name), false);
+        })
+    };
+    let customise_chip = card_control("Customise", "theme-customise", &customise, false);
     ui! {
         view(style = StyleRules {
             flex_direction: Some(FlexDirection::Column),
@@ -620,6 +629,7 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_a
                 name.label().to_string()
             }
             { copy_chip }
+            { customise_chip }
         }
         .on_touch(move |ev| {
             if ev.phase == TouchPhase::Ended {
@@ -639,6 +649,7 @@ struct CustomCardCx {
     on_pick: Rc<dyn Fn(crate::backend::CustomTheme)>,
     on_theme: Rc<dyn Fn(theme::ThemeName)>,
     alive: runtime_core::ScopeAlive,
+    open_editor: Rc<dyn Fn(String, String, Vec<String>, bool)>,
 }
 
 /// One custom theme choice: its name and a few colour swatches from its
@@ -653,7 +664,7 @@ struct CustomCardCx {
 /// name-field look), Delete an inline confirm (the delete-channel-modal look
 /// at card scale). No cassette is ever offered for a custom theme.
 // idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
-fn card_error_line(e: &str) -> Element {
+pub(crate) fn card_error_line(e: &str) -> Element {
     if e.is_empty() {
         return ui! { view(style = StyleRules { ..Default::default() }) {} };
     }
@@ -674,6 +685,7 @@ fn custom_theme_card(
     // (Elements are not Copy, and an Fn closure cannot move a capture out).
     let on_pick = cx.on_pick.clone();
     let on_theme = cx.on_theme.clone();
+    let open_editor = cx.open_editor.clone();
     let al0 = cx.alive.clone();
     let al1 = al0.clone();
     let ca = cx.custom_active;
@@ -848,10 +860,21 @@ fn custom_theme_card(
         })
     };
 
-    // The card as it reads normally: swatches, the name and the two controls.
+    // Customise: open the editor from a copy of this theme's palette,
+    // keeping its own name so Save replaces it.
+    let customise: Rc<dyn Fn()> = {
+        let card = t.clone();
+        let oe = open_editor.clone();
+        Rc::new(move || {
+            oe(card.name.clone(), card.base.clone(), card.colors.clone(), true);
+        })
+    };
+
+    // The card as it reads normally: swatches, the name and the controls.
     let render_plain: Rc<dyn Fn(&str) -> Element> = {
         let open_r = open_rename.clone();
         let open_d = open_delete.clone();
+        let cust = customise.clone();
         Rc::new(move |e: &str| {
             let name = t.name.clone();
             let name_style = name.clone();
@@ -928,6 +951,7 @@ fn custom_theme_card(
                     }
                     ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(6.0)), ..Default::default() }) {
                         { control("Copy", "theme-copy", &copy, false) }
+                        { control("Customise", "theme-customise", &cust, false) }
                         { control("Rename", "custom-theme-rename", &open_r, false) }
                         { control("Delete", "custom-theme-delete", &open_d, true) }
                     } }
@@ -1077,6 +1101,9 @@ fn appearance_tab(accent: Signal<String>) -> Element {
         crate::notify::save_custom_choice(&t.name, &t.base, &t.colors);
         accent_c.set(t.colors[theme::role_index(theme::ACCENT).unwrap()].clone());
     });
+    // The editor's Customise wiring, shared by every card: open from a copy,
+    // live-apply, Save through the seam, Cancel restores the open-time theme.
+    let ex = crate::theme_editor::build_editor_cx(active, custom_active, customs, alive.clone(), on_custom.clone(), on_theme.clone());
     // The custom cards share this wiring: the active name, the card list to
     // refresh, the pick handler, the theme handler (a deleted active card
     // switches the app to Dark) and the tab's scope for their RPC callbacks.
@@ -1086,8 +1113,9 @@ fn appearance_tab(accent: Signal<String>) -> Element {
         on_pick: on_custom.clone(),
         on_theme: on_theme.clone(),
         alive: alive.clone(),
+        open_editor: ex.open_editor.clone(),
     };
-    let theme_cards: Vec<Element> = theme::ThemeName::ALL.iter().map(|t| theme_card(*t, active, custom_active, on_theme.clone())).collect();
+    let theme_cards: Vec<Element> = theme::ThemeName::ALL.iter().map(|t| theme_card(*t, active, custom_active, on_theme.clone(), &ex.open_editor)).collect();
 
     // Import theme: a paste box, live-validated by `theme_io::import_json`
     // (the error sentence under the box, warnings listed but never blocking),
@@ -1221,6 +1249,9 @@ fn appearance_tab(accent: Signal<String>) -> Element {
             }) { cards }
         }
     };
+    // The Customise dialog: built once from the shared editor wiring, shown
+    // only while open, so a card's chip just opens it.
+    let editor_view: Element = crate::theme_editor::theme_editor_view(&ex);
     let custom_cards: Element = ui! {
         match customs.get() {
             list => {{ (render_custom_cards)(&list) }},
@@ -1314,6 +1345,7 @@ fn appearance_tab(accent: Signal<String>) -> Element {
                 custom_cards,
                 import_open_view,
                 import_view,
+                editor_view,
                 // The offer for a cassette matching the newly active theme:
                 // under the theme cards, "Use the matching X cassette too?".
                 icon_offer_view,

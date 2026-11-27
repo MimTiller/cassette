@@ -40,6 +40,7 @@ mod roles_settings;
 // Appearance) opened by the settings gear; replaces the lone
 // `notification_settings` screen as the gear's target.
 mod settings_suite;
+mod theme_editor;
 mod profile_settings;
 mod profile_effects;
 mod backend;
