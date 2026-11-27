@@ -322,7 +322,7 @@ pub(crate) fn profile_frame(user: User) -> WsServerMsg {
         user_id: see(user.id),
         username: user.handle,
         display_name: display,
-        avatar_decoration: None,
+        avatar_decoration: user.avatar_decoration,
         seq: next_frame_seq(),
     }
 }
@@ -1129,6 +1129,22 @@ mod tests {
                 panic!("wrong frame for a relation change");
             },
             None => panic!("no frame for a relation change"),
+        }
+    }
+
+    #[test]
+    fn profile_frame_carries_the_users_decoration() {
+        // The decoration the server holds on the user lands in the frame
+        // everyone else's client reads; a user without one answers None.
+        let decorated = User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None };
+        match profile_frame(decorated) {
+            WsServerMsg::ProfileChanged { avatar_decoration, .. } => assert_eq!(avatar_decoration, Some("halo".to_string())),
+            other => panic!("wrong frame from profile_frame: {:?}", other),
+        }
+        let plain = User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None };
+        match profile_frame(plain) {
+            WsServerMsg::ProfileChanged { avatar_decoration, .. } => assert_eq!(avatar_decoration, None),
+            other => panic!("wrong frame from profile_frame: {:?}", other),
         }
     }
 

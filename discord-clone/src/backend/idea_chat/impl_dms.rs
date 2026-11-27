@@ -146,7 +146,7 @@ pub(crate) fn dm_of(channel: Channel) -> Dm {
                 username: user.handle.clone(),
                 display_name: live::display_of(user.clone()),
                 avatar_url: user.avatar.clone(),
-                avatar_decoration: None,
+                avatar_decoration: user.avatar_decoration.clone(),
             }),
         }
     }

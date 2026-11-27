@@ -29,7 +29,7 @@ impl MembersApi for IdeaChatBackend {
                         },
                         role: live::role_word(row.clone(), *user_id, member.clone()),
                         avatar_url: user.avatar.clone(),
-                        avatar_decoration: None,
+                        avatar_decoration: user.avatar_decoration.clone(),
                         presence: match world.presence.get(user_id) {
                             None => None,
                             Some(status) => Some(live::presence_word(status.presence)),

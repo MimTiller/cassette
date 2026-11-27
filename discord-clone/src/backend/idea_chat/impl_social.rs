@@ -120,7 +120,7 @@ pub(crate) fn friend_user_row(user_id: Id, row: Option<User>) -> FriendUser {
         username: username,
         display_name: display,
         avatar_url: avatar,
-        avatar_decoration: None,
+        avatar_decoration: row.as_ref().and_then(|found| found.avatar_decoration.clone()),
     }
 }
 
@@ -207,6 +207,16 @@ mod tests {
             Some(row) => assert_eq!(row.user_id, live::see(uid(10))),
             None => panic!("no blocked row"),
         }
+    }
+
+    #[test]
+    fn friend_user_row_reads_the_users_decoration() {
+        // The row shows what the user holds; no row or no decoration gives None.
+        let decorated = User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None };
+        assert_eq!(friend_user_row(uid(7), Some(decorated.clone())).avatar_decoration, Some("halo".to_string()));
+        let plain = User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None };
+        assert_eq!(friend_user_row(uid(8), Some(plain)).avatar_decoration, None);
+        assert_eq!(friend_user_row(uid(9), None).avatar_decoration, None);
     }
 
     #[test]
