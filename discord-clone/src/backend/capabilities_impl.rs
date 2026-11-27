@@ -121,8 +121,9 @@ impl CapabilitiesApi for IdeaChatBackend {
             // over the `gif_search` verb; ThemesApi, RolesApi and the
             // per-channel permission overwrites refuse (`not_supported`);
             // invites exist
-            // (`create_invite` / `invite_preview` + `join_space`) and pins
-            // are the `pin` / `unpin` / `pins` / `pin_count` verbs.
+            // (`create_invite` / `invite_preview` + `join_space`), pins are
+            // the `pin` / `unpin` / `pins` / `pin_count` verbs, and profile
+            // effects work via `set_cosmetics`.
             custom_emoji: false,
             stickers: true,
             themes_sync: false,
@@ -131,7 +132,7 @@ impl CapabilitiesApi for IdeaChatBackend {
             invites: true,
             pins: true,
             private_channels: false,
-            profile_effects: false,
+            profile_effects: true,
         }
     }
 }
@@ -337,7 +338,7 @@ mod tests {
         assert_eq!(caps.invites, true);
         assert_eq!(caps.pins, true);
         assert_eq!(caps.private_channels, false);
-        assert_eq!(caps.profile_effects, false);
+        assert_eq!(caps.profile_effects, true);
     }
 
     #[test]
