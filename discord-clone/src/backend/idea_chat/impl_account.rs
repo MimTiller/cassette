@@ -445,6 +445,7 @@ mod tests {
             display_name: "nick".to_string(),
             avatar: None,
             bio: "".to_string(),
+            avatar_decoration: None, profile_effect: None,
         }), None);
         assert_eq!(shown_or_none(User {
             id: Id::from_u128(1),
@@ -452,6 +453,7 @@ mod tests {
             display_name: "Nick Jr".to_string(),
             avatar: None,
             bio: "".to_string(),
+            avatar_decoration: None, profile_effect: None,
         }), Some("Nick Jr".to_string()));
     }
 

@@ -201,6 +201,7 @@ mod tests {
             display_name: "Ada".to_string(),
             avatar: None,
             bio: String::new(),
+            avatar_decoration: None, profile_effect: None,
         };
         world.users.insert(uid(7), ada.clone());
         world.users.insert(uid(8), chat_model::User {
@@ -209,6 +210,7 @@ mod tests {
             display_name: "Ben".to_string(),
             avatar: None,
             bio: String::new(),
+            avatar_decoration: None, profile_effect: None,
         });
         let message = Message {
             id: uid(100),

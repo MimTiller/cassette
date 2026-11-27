@@ -123,6 +123,7 @@ mod tests {
             display_name: "Al".to_string(),
             avatar: None,
             bio: "".to_string(),
+            avatar_decoration: None, profile_effect: None,
         });
         s.users.insert(uid(8), User {
             id: uid(8),
@@ -130,6 +131,7 @@ mod tests {
             display_name: "bo".to_string(),
             avatar: None,
             bio: "".to_string(),
+            avatar_decoration: None, profile_effect: None,
         });
         let mut members: std::collections::BTreeMap<Id, Member> = std::collections::BTreeMap::new();
         members.insert(uid(7), Member { roles: Vec::new(), joined_at: 1_000 });

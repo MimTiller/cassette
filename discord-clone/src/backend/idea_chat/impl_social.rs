@@ -187,8 +187,8 @@ mod tests {
         // Outgoing, one Friend, one Blocked, and check each list sees exactly
         // its state.
         let mut world = State::default();
-        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() });
-        world.users.insert(uid(10), User { id: uid(10), handle: "di".to_string(), display_name: "di".to_string(), avatar: None, bio: "".to_string() });
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None});
+        world.users.insert(uid(10), User { id: uid(10), handle: "di".to_string(), display_name: "di".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None});
         world.relations.insert(uid(7), Relation::Incoming);
         world.relations.insert(uid(10), Relation::Blocked);
         let lists = friend_list_of(world);

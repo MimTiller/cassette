@@ -1117,7 +1117,7 @@ mod tests {
     #[test]
     fn relation_events_word_themselves_in_the_rwnd_vocab() {
         let changed = Event::RelationChanged {
-            user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() },
+            user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None},
             relation: Some(Relation::Friend),
         };
         let frames = frames_for(changed);
@@ -1175,7 +1175,7 @@ mod tests {
     fn a_status_choice_lands_as_the_viewers_frame() {
         let updated = Event::MeUpdated {
             me: Me {
-                user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() },
+                user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None},
                 email: "al@example.com".to_string(),
                 status: Status { presence: Presence::Idle, text: None },
             }
