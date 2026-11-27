@@ -2355,11 +2355,9 @@ fn cosmetics_profile_effect_choice_is_remembered(_app: &mut App) {
     // choice: the preview paints its art (mounted only when an effect is set)
     // and the Starfield label keeps the picked colour while the others stay
     // muted — the tile state the section itself paints.
-    let (a, _b) = crew();
-    let mut browser = open_chat_browser("chat-cosmetics-effect");
-    a.sign_chat_in(&mut browser.app);
-    let server = fresh_name("Cosmetics Effect ");
-    create_server(&mut browser.app, &server);
+    // The pair's first browser already sits in a fresh server: a second `create_server`
+    // here left the user panel covered (the tap on `user-settings` was refused), so reuse it.
+    let (mut browser, _browser_b) = setup_pair();
     browser.app.test_id("user-settings").click();
     browser.app.text("USER SETTINGS").assert_visible();
     browser.app.test_id("settings-nav-profile-effects").click();
