@@ -1,6 +1,7 @@
 //! The RWND-only areas with no counterpart on this server's model:
-//! voice calls, instance settings and custom themes all answer the shared
-//! refusal. Notification levels (`impl_notifications.rs`), custom emoji and
+//! voice calls and instance settings answer the shared refusal. Custom colour
+//! themes are browser storage, not a server model (`themes.rs`). Notification
+//! levels (`impl_notifications.rs`), custom emoji and
 //! stickers (`emoji.rs`) and GIF search (`gifs.rs`) are not stubbed: idea-chat
 //! has verbs for them. Text search is not stubbed either: idea-chat's `search`
 //! RPC covers it, so it maps here.
@@ -74,33 +75,6 @@ impl InstanceApi for IdeaChatBackend {
         Err(model::not_supported())
     }
     async fn test_chat_backend(_idea_chat_url: String) -> Result<ChatTestResult, ServerError> {
-        Err(model::not_supported())
-    }
-}
-
-impl ThemesApi for IdeaChatBackend {
-    // Custom colour themes are RWND's own per-account store; nothing on this
-    // server's model carries them.
-    async fn list_custom_themes() -> Result<Vec<CustomTheme>, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn save_custom_theme(
-        _name: String,
-        _base: String,
-        _colors: Vec<String>,
-    ) -> Result<CustomTheme, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn rename_custom_theme(
-        _from: String,
-        _to: String,
-    ) -> Result<CustomTheme, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn delete_custom_theme(_name: String) -> Result<(), ServerError> {
         Err(model::not_supported())
     }
 }

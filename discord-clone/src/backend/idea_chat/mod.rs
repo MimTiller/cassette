@@ -65,6 +65,10 @@ pub(crate) mod emoji;
 /// RWND's page, so it maps field for field.
 pub(crate) mod gifs;
 
+/// Custom colour themes: no idea-chat server model carries them, so they
+/// persist in browser storage, one JSON list per signed-in account.
+pub(crate) mod themes;
+
 // The area traits' second implementations.
 pub(crate) mod realtime;
 pub(crate) mod impl_account;
