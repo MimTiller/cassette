@@ -2318,3 +2318,76 @@ fn pins_member_without_permission_has_no_pin_entry(_app: &mut App) {
         "a plain member without ManagePins should not see the Pin message row");
     shot(&mut browser_b.app, "pins-member-no-pin-entry");
 }
+
+#[robot_test(suites = idea_chat)]
+fn cosmetics_decoration_set_by_one_is_drawn_for_the_other(_app: &mut App) {
+    // A picks Halo in User Settings > Profile Effects; the server announces the
+    // change to B, whose member-list view draws the art over A's 32 px avatar
+    // chip (over the size where the frame wears a decoration) without a reload.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-cosmetics-dec-a");
+    let mut browser_b = open_chat_browser("chat-cosmetics-dec-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Cosmetics Dec ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    browser_a.app.test_id("user-settings").click();
+    browser_a.app.text("USER SETTINGS").assert_visible();
+    browser_a.app.test_id("settings-nav-profile-effects").click();
+    browser_a.app.test_id("profile-decoration-halo").click();
+
+    assert!(eventually(30, || browser_b.app.test_id("avatar-decoration").count() > 0),
+        "B never drew A's avatar decoration");
+    shot(&mut browser_b.app, "chat-cosmetics-dec-b-halo");
+
+    // Clearing it takes the art off B's view as well.
+    browser_a.app.test_id("profile-decoration-none").click();
+    assert!(eventually(30, || browser_b.app.test_id("avatar-decoration").count() == 0),
+        "B still draws A's decoration after A cleared it");
+    shot(&mut browser_a.app, "chat-cosmetics-dec-a-none");
+}
+
+#[robot_test(suites = idea_chat)]
+fn cosmetics_profile_effect_choice_is_remembered(_app: &mut App) {
+    // A picks Starfield, reloads, and the reopened section shows the stored
+    // choice: the preview paints its art (mounted only when an effect is set)
+    // and the Starfield label keeps the picked colour while the others stay
+    // muted — the tile state the section itself paints.
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-cosmetics-effect");
+    a.sign_chat_in(&mut browser.app);
+    let server = fresh_name("Cosmetics Effect ");
+    create_server(&mut browser.app, &server);
+    browser.app.test_id("user-settings").click();
+    browser.app.text("USER SETTINGS").assert_visible();
+    browser.app.test_id("settings-nav-profile-effects").click();
+    browser.app.test_id("profile-effect-starfield").click();
+    assert!(eventually(20, || browser.app.test_id("profile-effect-preview").count() > 0),
+        "the Starfield pick did not paint its preview");
+
+    browser.app.load_url(&chat_base());
+    assert!(eventually(20, || browser.app.text("Online").count() > 0),
+        "the reload did not sign A back in");
+    // A reload lands on the landing state: enter the server first so the reducer
+    // holds A's stored profile, then open the section — it reads it once at mount.
+    assert!(eventually(20, || browser.app.test_id("rail-server").count() > 0),
+        "the reload did not bring A back to her server");
+    browser.app.test_id("rail-server").click();
+    let opened = eventually(30, || {
+        if browser.app.test_id("settings-nav-profile-effects").is_visible() {
+            return true;
+        }
+        browser.app.test_id("user-settings").click();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        false
+    });
+    assert!(opened, "the settings screen never opened after the reload");
+    browser.app.test_id("settings-nav-profile-effects").click();
+    assert!(eventually(20, || browser.app.test_id("profile-effect-preview").count() > 0),
+        "the reload's section lost the stored effect");
+    assert_eq!(browser.app.text("Starfield").style().color.map(rgb8), Some((0xf2, 0xf3, 0xf5)),
+        "the reload's section does not show Starfield as the picked effect");
+    shot(&mut browser.app, "chat-cosmetics-effect-remembered");
+}
