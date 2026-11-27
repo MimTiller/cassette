@@ -63,6 +63,8 @@ mod friends_view;
 mod errors;
 // The colour theme: named roles, installed as idealyst tokens.
 pub mod theme;
+// Import/export of custom theme JSON (pure logic, no UI).
+pub mod theme_io;
 // Blocked list + block/unblock + the blocked-message placeholder.
 mod blocks;
 

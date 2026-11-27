@@ -88,7 +88,7 @@ pub const MENTION_ROW: &str = "rgba(240, 178, 50, 0.1)";
 
 /// Every role: (role constant, token name). Palettes list values in this
 /// order.
-const ROLES: [(&str, &str); 30] = [
+pub const ROLES: [(&str, &str); 30] = [
     (BG_PRIMARY, "color-bg-primary"),
     (BG_SECONDARY, "color-bg-secondary"),
     (BG_TERTIARY, "color-bg-tertiary"),
