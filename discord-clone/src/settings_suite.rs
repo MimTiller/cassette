@@ -585,74 +585,322 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_a
     }
 }
 
+/// The pick/refresh wiring shared by the custom theme cards: the cards' own
+/// signals (Copy), the shared handlers (`Rc<dyn Fn(T)>`) and the tab's scope
+/// for the RPC callbacks.
+struct CustomCardCx {
+    custom_active: Signal<Option<String>>,
+    customs: Signal<Vec<crate::backend::CustomTheme>>,
+    on_pick: Rc<dyn Fn(crate::backend::CustomTheme)>,
+    on_theme: Rc<dyn Fn(theme::ThemeName)>,
+    alive: runtime_core::ScopeAlive,
+}
+
 /// One custom theme choice: its name and a few colour swatches from its
-/// palette; the active one has an accent outline. No cassette is ever
-/// offered for a custom theme.
+/// palette; the active one has an accent outline. Each card carries small
+/// Rename and Delete controls: Rename is an inline text edit (the settings
+/// name-field look), Delete an inline confirm (the delete-channel-modal look
+/// at card scale). No cassette is ever offered for a custom theme.
+// idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
+/// One custom theme choice: its name and a few colour swatches from its
+/// palette; the active one has an accent outline. Each card carries small
+/// Rename and Delete controls: Rename is an inline text edit (the settings
+/// name-field look), Delete an inline confirm (the delete-channel-modal look
+/// at card scale). No cassette is ever offered for a custom theme.
+// idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
+fn card_error_line(e: &str) -> Element {
+    if e.is_empty() {
+        return ui! { view(style = StyleRules { ..Default::default() }) {} };
+    }
+    ui! {
+        text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::DANGER)), ..Default::default() }) {
+            e.to_string()
+        }
+    }
+}
+
 // idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
 fn custom_theme_card(
     t: crate::backend::CustomTheme,
-    custom_active: Signal<Option<String>>,
-    on_pick: Rc<dyn Fn(crate::backend::CustomTheme)>,
+    cx: &CustomCardCx,
 ) -> Element {
-    let swatch = |c: String| ui! {
-        view(style = StyleRules {
-            width: Some(px(22.0)),
-            height: Some(px(22.0)),
-            background: Some(theme::fixed(&c)),
-            ..rounded(4.0)
-        }) {}
+    // Copy the shared handlers and the card data into locals so the render
+    // closures below stay 'static and each consumer site gets its own copy
+    // (Elements are not Copy, and an Fn closure cannot move a capture out).
+    let on_pick = cx.on_pick.clone();
+    let on_theme = cx.on_theme.clone();
+    let al0 = cx.alive.clone();
+    let al1 = al0.clone();
+    let ca = cx.custom_active;
+    let customs = cx.customs;
+    // This card's state: the edit and confirm flags, the draft name, the
+    // inline refusal line and the in-flight flag. A successful call refreshes
+    // the cards by re-reading the list, as the delete modal re-fetches.
+    let editing: Signal<bool> = signal(false);
+    let confirming: Signal<bool> = signal(false);
+    let draft: Signal<String> = signal(String::new());
+    let err: Signal<String> = signal(String::new());
+    let busy: Signal<bool> = signal(false);
+    let input_style = StyleRules {
+        font_size: Some(px(13.0)),
+        ..crate::style_helpers::text_field_style()
     };
-    let idx = theme::role_index(theme::BG_PRIMARY).unwrap();
-    let swatches: Vec<Element> = [idx, idx + 1, theme::role_index(theme::TEXT_NORMAL).unwrap(), theme::role_index(theme::ACCENT).unwrap()]
-        .iter()
-        .map(|i| swatch(t.colors[*i].clone()))
-        .collect();
-    let name = t.name.clone();
-    let text_name = name.clone();
-    let picked = t.clone();
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Column),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(8.0)),
-            ..Default::default()
-        }, test_id = "custom-theme-card") {
-            view(style = move || {
-                let on = custom_active.get().as_deref() == Some(name.as_str());
-                let w = runtime_core::Tokenized::Literal(2.0);
-                let c = col(if on { theme::ACCENT } else { theme::DIVIDER });
-                StyleRules {
-                    padding_top: Some(px(3.0)),
-                    padding_bottom: Some(px(3.0)),
-                    padding_left: Some(px(3.0)),
-                    padding_right: Some(px(3.0)),
-                    border_top_width: Some(w.clone()),
-                    border_right_width: Some(w.clone()),
-                    border_bottom_width: Some(w.clone()),
-                    border_left_width: Some(w),
-                    border_top_color: Some(c.clone()),
-                    border_right_color: Some(c.clone()),
-                    border_bottom_color: Some(c.clone()),
-                    border_left_color: Some(c),
-                    ..rounded(9.0)
-                }
-            }) {
-                ui! { view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Row),
-                    gap: Some(px(4.0)),
-                    ..Default::default()
-                }) { swatches } }
+
+    // Rename: the name is gated by the server validator (`name_ok`) before the
+    // call, and the server's refusal sentence is shown inline on a clash. When
+    // the renamed theme is the active one, its stored selection follows the
+    // new name.
+    let rename: Rc<dyn Fn()> = {
+        let n = t.name.clone();
+        Rc::new(move || {
+            let to = draft.get();
+            if !discord_server::custom_themes::name_ok(&to) {
+                err.set("a theme name is 2-32 letters, digits, underscores, dashes or spaces".to_string());
+                return;
             }
-            text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) {
-                text_name.clone()
+            busy.set(true);
+            let al = al0.clone();
+            let nn = n.clone();
+            runtime_core::spawn_then_in(&al, async move {
+                let done = crate::backend::rename_custom_theme(nn, to).await;
+                let list = if done.is_ok() { crate::backend::list_custom_themes().await.ok() } else { None };
+                (done, list)
+            }, move |(done, list)| {
+                match done {
+                    Ok(renamed) => {
+                        if let Some(list) = list { customs.set(list); }
+                        if ca.get().as_deref() == Some(renamed.name.as_str()) {
+                            crate::notify::save_custom_choice(&renamed.name, &renamed.base, &renamed.colors);
+                            ca.set(Some(renamed.name.clone()));
+                        }
+                        err.set(String::new());
+                    }
+                    Err(msg) => err.set(msg),
+                }
+                busy.set(false);
+            });
+        })
+    };
+
+    // Delete: confirm first. If the deleted theme was the active one, the app
+    // switches to Dark, which persists that pick and drops the custom choice.
+    let confirm_delete: Rc<dyn Fn()> = {
+        let n = t.name.clone();
+        let theme_handler = on_theme.clone();
+        Rc::new(move || {
+            let was_active = ca.get().as_deref() == Some(n.as_str());
+            busy.set(true);
+            let al = al1.clone();
+            let nn = n.clone();
+            let th = theme_handler.clone();
+            runtime_core::spawn_then_in(&al, async move {
+                let done = crate::backend::delete_custom_theme(nn).await;
+                let list = if done.is_ok() { crate::backend::list_custom_themes().await.ok() } else { None };
+                (done, list)
+            }, move |(done, list)| {
+                match done {
+                    Ok(()) => {
+                        if let Some(list) = list { customs.set(list); }
+                        err.set(String::new());
+                        confirming.set(false);
+                        if was_active {
+                            th(theme::ThemeName::Dark);
+                        }
+                    }
+                    Err(msg) => err.set(msg),
+                }
+                busy.set(false);
+            });
+        })
+    };
+
+    // Opening a form seeds its state; closing clears it.
+    let open_rename: Rc<dyn Fn()> = {
+        let n = t.name.clone();
+        Rc::new(move || {
+            err.set(String::new());
+            confirming.set(false);
+            draft.set(n.clone());
+            editing.set(true);
+        })
+    };
+    let open_delete: Rc<dyn Fn()> = Rc::new(move || {
+        err.set(String::new());
+        editing.set(false);
+        confirming.set(true);
+    });
+    let close_forms: Rc<dyn Fn()> = Rc::new(move || {
+        err.set(String::new());
+        editing.set(false);
+        confirming.set(false);
+    });
+
+    // The Rename form: the name field and Save/Cancel, the small settings-row
+    // button look.
+    let render_rename: Rc<dyn Fn(&str) -> Element> = {
+        let close = close_forms.clone();
+        Rc::new(move |e: &str| {
+            let field = ui! {
+                text_input(
+                    value = draft.clone(),
+                    on_change = move |v: String| draft.set(v),
+                    placeholder = "New name",
+                    style = input_style.clone(),
+                    test_id = "custom-theme-rename-input",
+                )
+            };
+            let r = rename.clone();
+            let c = close.clone();
+            let save = ui! { button(label = "Save".to_string(), disabled = move || busy.get(), on_click = move || r(), test_id = "custom-theme-rename-save", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Primary)) };
+            let cancel = ui! { button(label = "Cancel".to_string(), on_click = move || c(), test_id = "custom-theme-rename-cancel", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Secondary)) };
+            ui! {
+                view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(6.0)), ..Default::default() }) {
+                    { field }
+                    ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(6.0)), ..Default::default() }) {
+                        { save }
+                        { cancel }
+                    } }
+                    { card_error_line(e) }
+                }
+            }
+        })
+    };
+
+    // The Delete confirm: the question and Confirm/Cancel.
+    let render_confirm: Rc<dyn Fn(&str) -> Element> = {
+        let card = t.clone();
+        let close = close_forms.clone();
+        Rc::new(move |e: &str| {
+            let d = confirm_delete.clone();
+            let c = close.clone();
+            let confirm = ui! { button(label = "Confirm".to_string(), disabled = move || busy.get(), on_click = move || d(), test_id = "custom-theme-delete-confirm", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Destructive)) };
+            let cancel = ui! { button(label = "Cancel".to_string(), on_click = move || c(), test_id = "custom-theme-delete-cancel", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Secondary)) };
+            ui! {
+                view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(6.0)), ..Default::default() }) {
+                    text(style = StyleRules { font_size: Some(px(13.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) {
+                        format!("Delete theme \"{}\"?", card.name.clone())
+                    }
+                    ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(6.0)), ..Default::default() }) {
+                        { confirm }
+                        { cancel }
+                    } }
+                    { card_error_line(e) }
+                }
+            }
+        })
+    };
+
+    // The card as it reads normally: swatches, the name and the two controls.
+    let render_plain: Rc<dyn Fn(&str) -> Element> = {
+        let open_r = open_rename.clone();
+        let open_d = open_delete.clone();
+        Rc::new(move |e: &str| {
+            let name = t.name.clone();
+            let name_style = name.clone();
+            let picked = t.clone();
+            let pick = on_pick.clone();
+            let swatch = |c: String| ui! {
+                view(style = StyleRules {
+                    width: Some(px(22.0)),
+                    height: Some(px(22.0)),
+                    background: Some(theme::fixed(&c)),
+                    ..rounded(4.0)
+                }) {}
+            };
+            let idx = theme::role_index(theme::BG_PRIMARY).unwrap();
+            let swatches: Vec<Element> = [idx, idx + 1, theme::role_index(theme::TEXT_NORMAL).unwrap(), theme::role_index(theme::ACCENT).unwrap()]
+                .iter()
+                .map(|i| swatch(picked.colors[*i].clone()))
+                .collect();
+            let control = |label: &str, tid: &'static str, action: &Rc<dyn Fn()>, danger: bool| {
+                let a = action.clone();
+                ui! {
+                    view(style = StyleRules {
+                        padding_top: Some(px(4.0)),
+                        padding_bottom: Some(px(4.0)),
+                        padding_left: Some(px(10.0)),
+                        padding_right: Some(px(10.0)),
+                        align_items: Some(AlignItems::Center),
+                        justify_content: Some(JustifyContent::Center),
+                        background: Some(col(if danger { theme::DANGER } else { theme::BUTTON_SECONDARY })),
+                        ..rounded(4.0)
+                    }, test_id = tid) {
+                        text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) {
+                            label.to_string()
+                        }
+                    }
+                    .on_touch(move |ev| {
+                        if ev.phase == TouchPhase::Ended {
+                            a();
+                        }
+                        TouchResponse::CONSUMED
+                    })
+                }
+            };
+            ui! {
+                view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(6.0)), ..Default::default() }) {
+                    view(style = move || {
+                        let on = ca.get().as_deref() == Some(name_style.as_str());
+                        let w = runtime_core::Tokenized::Literal(2.0);
+                        let c = col(if on { theme::ACCENT } else { theme::DIVIDER });
+                        StyleRules {
+                            padding_top: Some(px(3.0)),
+                            padding_bottom: Some(px(3.0)),
+                            padding_left: Some(px(3.0)),
+                            padding_right: Some(px(3.0)),
+                            border_top_width: Some(w.clone()),
+                            border_right_width: Some(w.clone()),
+                            border_bottom_width: Some(w.clone()),
+                            border_left_width: Some(w),
+                            border_top_color: Some(c.clone()),
+                            border_right_color: Some(c.clone()),
+                            border_bottom_color: Some(c.clone()),
+                            border_left_color: Some(c),
+                            ..rounded(9.0)
+                        }
+                    }) {
+                        ui! { view(style = StyleRules {
+                            flex_direction: Some(FlexDirection::Row),
+                            gap: Some(px(4.0)),
+                            ..Default::default()
+                        }) { swatches } }
+                    }
+                    text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) {
+                        name.clone()
+                    }
+                    ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(6.0)), ..Default::default() }) {
+                        { control("Rename", "custom-theme-rename", &open_r, false) }
+                        { control("Delete", "custom-theme-delete", &open_d, true) }
+                    } }
+                    { card_error_line(e) }
+                }
+                .on_touch(move |ev| {
+                    if ev.phase == TouchPhase::Ended {
+                        pick(picked.clone());
+                    }
+                    TouchResponse::CONSUMED
+                })
+            }
+        })
+    };
+
+    // The card body is a reactive switch: the rename form, the delete confirm,
+    // or the plain card with its two controls.
+    ui! {
+        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(8.0)), ..Default::default() }, test_id = "custom-theme-card") {
+            match (editing.get(), confirming.get(), err.get().clone()) {
+                key => {{
+                    let (edit, confirm, e) = (key.0, key.1, &key.2);
+                    if edit {
+                        render_rename(e)
+                    } else if confirm {
+                        render_confirm(e)
+                    } else {
+                        render_plain(e)
+                    }
+                }},
             }
         }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_pick(picked.clone());
-            }
-            TouchResponse::CONSUMED
-        })
     }
 }
 
@@ -769,6 +1017,16 @@ fn appearance_tab(accent: Signal<String>) -> Element {
         crate::notify::save_custom_choice(&t.name, &t.base, &t.colors);
         accent_c.set(t.colors[theme::role_index(theme::ACCENT).unwrap()].clone());
     });
+    // The custom cards share this wiring: the active name, the card list to
+    // refresh, the pick handler, the theme handler (a deleted active card
+    // switches the app to Dark) and the tab's scope for their RPC callbacks.
+    let cx = CustomCardCx {
+        custom_active,
+        customs,
+        on_pick: on_custom.clone(),
+        on_theme: on_theme.clone(),
+        alive: alive.clone(),
+    };
     let theme_cards: Vec<Element> = theme::ThemeName::ALL.iter().map(|t| theme_card(*t, active, custom_active, on_theme.clone())).collect();
     // The custom cards build inside the reactive match (Elements aren't
     // Copy), so a freshly-loaded list shows on the load, and nothing shows
@@ -777,7 +1035,7 @@ fn appearance_tab(accent: Signal<String>) -> Element {
         if list.is_empty() {
             return ui! { view(style = StyleRules { ..Default::default() }) {} };
         }
-        let cards: Vec<Element> = list.iter().map(|t| custom_theme_card(t.clone(), custom_c, on_custom.clone())).collect();
+        let cards: Vec<Element> = list.iter().map(|t| custom_theme_card(t.clone(), &cx)).collect();
         ui! {
             view(style = StyleRules {
                 flex_direction: Some(FlexDirection::Row),
