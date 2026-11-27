@@ -2081,11 +2081,139 @@ fn switching_the_theme_recolours_the_chat_app(_app: &mut App) {
 
 /// A robot function's string reply: the bare string or an `Ok`-wrapped one.
 fn robot_string(app: &mut App, name: &str) -> String {
-    let v = app.call_function(name, json!({}));
+    robot_string_with(app, name, json!({}))
+}
+
+/// The same for a function that takes arguments.
+fn robot_string_with(app: &mut App, name: &str, args: Value) -> String {
+    let v = app.call_function(name, args);
     if let Some(s) = v.as_str() {
         return s.to_string();
     }
     v.get("Ok").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_default()
+}
+
+// ---- custom themes: import, error, and the export round-trip ---------------
+//
+// The robot has no clipboard read, so the export row reads the JSON the Copy
+// chip would write through the `cassette.theme_export` hook, and the palette
+// the app has installed is read through `cassette.custom_colors` (no element
+// paints the theme's live tokens).
+
+#[robot_test(suites = idea_chat)]
+fn themes_import_valid_applies_and_shows_a_card(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-themes-import");
+    a.sign_chat_in(&mut browser.app);
+
+    // A fresh browser's storage holds this account's own theme list, so it
+    // starts on the built-in dark with no custom palette installed.
+    browser.app.test_id("user-settings").click();
+    browser.app.test_id("settings-nav-appearance").click();
+    browser.app.test_id("theme-import-open").click();
+    assert_eq!(robot_string(&mut browser.app, "cassette.custom_colors"), "",
+        "a fresh browser starts on a built-in theme, not a custom palette");
+
+    // A full object in ROLES order with a distinct background, all plain hex
+    // so the import validates.
+    let palette: Vec<&str> = vec![
+        "#0a0a14", "#101020", "#161628", "#1c1c30", "#222238",
+        "#282840", "#2e2e48", "#343450", "#3a3a58", "#f0f0f5",
+        "#c8c8d0", "#909098", "#606068", "#888890", "#40a0e0",
+        "#ffffff", "#7050d0", "#5a40b0", "#555565", "#454555",
+        "#e05055", "#c04045", "#30b060", "#289050", "#e0b040",
+        "#000000", "#1a1a26", "#2a2a38", "#d0d0e0", "#383848",
+    ];
+    let joined = palette.join(",");
+    let mut colors = serde_json::Map::new();
+    for (i, (_, token)) in discord_clone::theme::ROLES.iter().enumerate() {
+        colors.insert(token.to_string(), json!(palette[i]));
+    }
+    let name = fresh_name("Theme ");
+    let pasted = json!({ "name": name.clone(), "base": "dark", "colors": colors }).to_string();
+
+    browser.app.test_id("theme-import-input").fill(&pasted);
+    browser.app.test_id("theme-import-save").click();
+    let card = eventually(30, || browser.app.test_id("custom-theme-card").count() > 0);
+    assert!(card, "importing a valid theme should show a custom-theme-card");
+    browser.app.text(&name).assert_visible();
+
+    // The saved pick applies through the card's own handler, so the live
+    // palette is the imported one, in role order.
+    let applied = eventually(20, || robot_string(&mut browser.app, "cassette.custom_colors") == joined);
+    assert!(applied, "importing should recolour the app to the pasted palette (expected {joined})");
+    shot(&mut browser.app, "themes_import_valid");
+}
+
+#[robot_test(suites = idea_chat)]
+fn themes_import_invalid_shows_the_error(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-themes-invalid");
+    a.sign_chat_in(&mut browser.app);
+
+    browser.app.test_id("user-settings").click();
+    browser.app.test_id("settings-nav-appearance").click();
+    browser.app.test_id("theme-import-open").click();
+
+    browser.app.test_id("theme-import-input").fill("{\"nope\":1}");
+    browser.app.test_id("theme-import-error").assert_visible();
+    browser.app.text("the JSON needs a name string.").assert_visible();
+
+    // Save re-validates and refuses; nothing is stored and the theme stays.
+    browser.app.test_id("theme-import-save").click();
+    assert_eq!(browser.app.test_id("custom-theme-card").count(), 0,
+        "an invalid import should create no card");
+    assert_eq!(robot_string(&mut browser.app, "cassette.custom_colors"), "",
+        "an invalid import should not change the theme");
+    shot(&mut browser.app, "themes_import_invalid");
+}
+
+#[robot_test(suites = idea_chat)]
+fn themes_export_then_import_round_trips_the_colours(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-themes-roundtrip");
+    a.sign_chat_in(&mut browser.app);
+
+    browser.app.test_id("user-settings").click();
+    browser.app.test_id("settings-nav-appearance").click();
+
+    // Press the dark card's Copy chip, then read back the same payload the
+    // chip writes to the clipboard through the export hook.
+    browser.app.locate(Selector::test_id("theme-copy").within(Selector::test_id("theme-card-dark"))).click();
+    let exported = robot_string_with(&mut browser.app, "cassette.theme_export", json!({ "name": "dark" }));
+    let parsed: Value = serde_json::from_str(&exported).expect("the export hook answers JSON");
+    let colors = parsed.get("colors").and_then(|c| c.as_object()).expect("the export has a colors object");
+
+    // The store accepts hex only, so the dark palette's three rgba roles
+    // (overlay, mention-bg, mention-row) cannot ride a paste round-trip:
+    // the row keeps every hex colour exactly as exported and gives those
+    // three roles a hex stand-in, then asserts the saved palette role by role.
+    let mut kept = serde_json::Map::new();
+    let mut expected: Vec<String> = Vec::new();
+    for (i, (_, token)) in discord_clone::theme::ROLES.iter().enumerate() {
+        let hex = colors.get(*token).and_then(|v| v.as_str()).unwrap_or_default();
+        let paste = if hex.len() == 7 && hex.starts_with('#') {
+            hex.to_string()
+        } else {
+            format!("#{:06x}", i + 1)
+        };
+        kept.insert(token.to_string(), json!(paste.clone()));
+        expected.push(paste);
+    }
+    let name = fresh_name("Round ");
+    let pasted = json!({ "name": name.clone(), "base": "dark", "colors": kept }).to_string();
+
+    browser.app.test_id("theme-import-open").click();
+    browser.app.test_id("theme-import-input").fill(&pasted);
+    browser.app.test_id("theme-import-save").click();
+    let card = eventually(30, || browser.app.test_id("custom-theme-card").count() > 0);
+    assert!(card, "re-importing the exported palette should show a card");
+    browser.app.text(&name).assert_visible();
+
+    let joined = expected.join(",");
+    let applied = eventually(20, || robot_string(&mut browser.app, "cassette.custom_colors") == joined);
+    assert!(applied, "the round trip should save exactly the pasted colours, role by role (expected {joined})");
+    shot(&mut browser.app, "themes_export_import_roundtrip");
 }
 
 

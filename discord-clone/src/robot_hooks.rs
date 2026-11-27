@@ -13,6 +13,23 @@ fn theme_key() -> Result<String, String> {
     Ok(crate::theme::current().key().to_string())
 }
 
+/// The active custom palette, its 30 colours joined in role order ("" when a
+/// built-in theme is active): no element paints the theme's live tokens, so
+/// the suite reads the background colour through this.
+#[runtime_core::robot_fn(name = "cassette.custom_colors")]
+fn custom_colors() -> Result<String, String> {
+    Ok(crate::theme::current_custom().map(|c| c.join(",")).unwrap_or_default())
+}
+
+/// The JSON the Appearance tab's Copy control puts on the clipboard for the
+/// built-in theme `name`: the robot has no clipboard read, so the suite reads
+/// the copy's source through this hook instead.
+#[runtime_core::robot_fn(name = "cassette.theme_export")]
+fn theme_export(name: String) -> Result<String, String> {
+    let theme = crate::theme::ThemeName::from_key(&name).ok_or_else(|| "no such theme".to_string())?;
+    Ok(crate::theme_io::export_json(&name, crate::theme_io::builtin_base(theme), &crate::theme_io::builtin_colors(theme)))
+}
+
 /// The id of the message a jump (search result, reply, pin) is highlighting.
 #[runtime_core::robot_fn(name = "cassette.jump_target")]
 fn jump_target() -> Result<Option<i64>, String> {
@@ -235,6 +252,8 @@ fn force_capabilities(spec: String) -> Result<String, String> {
 
 pub(crate) fn register() {
     runtime_vocabulary::robot_fn::register(theme_key::robot());
+    runtime_vocabulary::robot_fn::register(custom_colors::robot());
+    runtime_vocabulary::robot_fn::register(theme_export::robot());
     runtime_vocabulary::robot_fn::register(jump_target::robot());
     runtime_vocabulary::robot_fn::register(app_icon::robot());
     runtime_vocabulary::robot_fn::register(role_named_color::robot());
