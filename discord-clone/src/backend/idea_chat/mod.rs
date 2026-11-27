@@ -20,9 +20,9 @@
 //! examples and `chat_model`'s own serde) through the decoder, the live-frame
 //! handling, and the mapping code. The features RWND has that idea-chat does
 //! not (pins, link previews, custom emoji, GIFs, stickers, custom roles,
-//! notification settings, bans/timeouts, channel permissions, avatar
-//! decorations, username change) answer `Err("not supported on this server")`
-//! rather than fake data.
+//! notification settings, bans/timeouts, channel permissions, username
+//! change) answer `Err("not supported on this server")` rather than fake
+//! data. Avatar decorations and profile effects work here via `set_cosmetics`.
 
 /// The `chat_model` vocabulary, plus the few chat-api wire types that live in
 /// the `chat-api` crate (which RWND never links) mirrored here — kept in

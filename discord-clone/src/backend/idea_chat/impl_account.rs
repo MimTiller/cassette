@@ -192,13 +192,27 @@ impl AccountApi for IdeaChatBackend {
         }
     }
 
-    // No decoration or profile-card effect anywhere in idea-chat's model.
-    async fn set_avatar_decoration(_decoration: Option<String>) -> Result<Option<String>, ServerError> {
-        Err(model::not_supported())
+    // `set_cosmetics(decoration?, effect?)`: the server keeps a field the
+    // caller sends as unset, so each call sends its own field and keeps the
+    // other one. An empty string clears; an id sets.
+    async fn set_avatar_decoration(decoration: Option<String>) -> Result<Option<String>, ServerError> {
+        let mut args = Vec::new();
+        args.push(client::arg(cosmetic_arg(decoration)));
+        args.push(client::arg(None::<String>));
+        match client::call_as::<User>("set_cosmetics", args).await {
+            Err(e) => Err(e),
+            Ok(user) => Ok(user.avatar_decoration),
+        }
     }
 
-    async fn set_profile_effect(_effect: Option<String>) -> Result<Option<String>, ServerError> {
-        Err(model::not_supported())
+    async fn set_profile_effect(effect: Option<String>) -> Result<Option<String>, ServerError> {
+        let mut args = Vec::new();
+        args.push(client::arg(None::<String>));
+        args.push(client::arg(cosmetic_arg(effect)));
+        match client::call_as::<User>("set_cosmetics", args).await {
+            Err(e) => Err(e),
+            Ok(user) => Ok(user.profile_effect),
+        }
     }
 }
 
@@ -402,6 +416,15 @@ fn optional_text(text: String) -> Option<String> {
     }
 }
 
+/// A cosmetics choice maps to the wire's `set_cosmetics` semantics: `None`
+/// clears (an empty string), `Some(id)` sets the id.
+fn cosmetic_arg(choice: Option<String>) -> Option<String> {
+    match choice {
+        None => Some(String::new()),
+        Some(x) => Some(x),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +484,12 @@ mod tests {
     fn an_empty_field_is_unset_on_the_wire() {
         assert_eq!(optional_text("".to_string()), None);
         assert_eq!(optional_text("hi".to_string()), Some("hi".to_string()));
+    }
+
+    #[test]
+    fn a_cosmetics_choice_clears_or_sets_on_the_wire() {
+        assert_eq!(cosmetic_arg(None), Some(String::new()));
+        assert_eq!(cosmetic_arg(Some("halo".to_string())), Some("halo".to_string()));
     }
 
     #[test]
