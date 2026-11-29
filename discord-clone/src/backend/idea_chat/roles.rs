@@ -1,9 +1,9 @@
 //! Named roles over the idea-chat RPCs: the snapshot and the edits translate
 //! through `perms_map`, the colour pair below, and the `mentionable` flag, which
-//! rides the wire both ways on this branch. There is no reordering verb — a
-//! role's position counts UP its ladder (lower is more senior), so RWND's
-//! position (higher first) is the negated idea-chat one, and a reorder refuses
-//! with a sentence naming what this server orders by. Colours go the other way:
+//! rides the wire both ways on this branch. A role's position counts UP its
+//! ladder (lower is more senior), so RWND's position (higher first) is the
+//! negated idea-chat one, and reordering sends that negation through
+//! `move_role`. Colours go the other way:
 //! idea-chat's `Option<u32>` (0xRRGGBB) and RWND's `""`/`#rrggbb` string map
 //! through one conversion pair both ways.
 
@@ -98,10 +98,32 @@ impl RolesApi for IdeaChatBackend {
         }
     }
 
-    // Roles carry a position but the wire has no reordering verb: the
-    // position comes from a role's rank in the ladder, not a free slot.
-    async fn move_role(_role_id: i64, _position: i64) -> Result<CustomRole, ServerError> {
-        Err(ServerError::failed("this server orders roles by rank, not by position"))
+    // `move_role(space, role, position)` answers unit; the position is the
+    // negated RWND one (see the module doc), and the fresh role is read off
+    // the snapshot the `RolesChanged` event updates, like `update_role`.
+    async fn move_role(role_id: i64, position: i64) -> Result<CustomRole, ServerError> {
+        let role_wire = live::wire_of(role_id);
+        let world = live::snapshot();
+        match space_of_role(world.clone(), role_wire) {
+            None => Err(ServerError::failed("that role is not on this server")),
+            Some(space_id) => {
+                let server_position = match server_position_of(position) {
+                    Err(why) => return Err(ServerError::failed(why)),
+                    Ok(position) => position,
+                };
+                let mut args = Vec::new();
+                args.push(client::arg(space_id));
+                args.push(client::arg(role_wire));
+                args.push(client::arg(server_position));
+                match client::post("move_role", args).await {
+                    Err(e) => Err(e),
+                    Ok(_) => match live::snapshot().spaces.get(&space_id).and_then(move |space| space.roles.get(&role_wire)) {
+                        None => Err(ServerError::failed("the role is not on this server")),
+                        Some(role) => Ok(custom_role_of(live::see(space_id), role.clone())),
+                    },
+                }
+            },
+        }
     }
 
     // `delete_role(space, role)` answers unit; the `RolesChanged` event drops
@@ -174,6 +196,17 @@ pub(crate) fn custom_role_of(server_id: i64, role: Role) -> CustomRole {
         mentionable: role.mentionable,
         position: -(role.position as i64),
         permissions: perms_map::to_rwnd(role.permissions),
+    }
+}
+
+/// The server position from RWND's: the negation (see the module doc). A value
+/// that does not fit an i32 refuses with a sentence rather than wrapping or
+/// panicking.
+pub(crate) fn server_position_of(rwnd_position: i64) -> Result<i32, String> {
+    match rwnd_position.checked_neg() {
+        None => Err("that position is out of range for this server".to_string()),
+        Some(n) if n > i32::MAX as i64 || n < i32::MIN as i64 => Err("that position is out of range for this server".to_string()),
+        Some(n) => Ok(n as i32),
     }
 }
 
@@ -341,5 +374,33 @@ mod tests {
         assert_eq!(idea_color_of("red".to_string()), Err("colour must look like #a1b2c3".to_string()));
         assert_eq!(idea_color_of("#12345".to_string()), Err("colour must look like #a1b2c3".to_string()));
         assert_eq!(idea_color_of("1abc9c".to_string()), Err("colour must look like #a1b2c3".to_string()));
+    }
+
+    #[test]
+    fn the_server_position_is_the_negated_rwnd_one() {
+        assert_eq!(server_position_of(0), Ok(0));
+        assert_eq!(server_position_of(3), Ok(-3));
+        assert_eq!(server_position_of(-5), Ok(5));
+        assert!(server_position_of(i64::MIN).is_err());
+        assert!(server_position_of(i64::MAX).is_err());
+    }
+
+    #[test]
+    fn a_server_position_round_trips_through_the_app_numbering() {
+        // A role at server position p reads as RWND's -p through
+        // `custom_role_of`, and sending that back gives p again.
+        for p in [0, 1, -4, i32::MIN + 1, i32::MAX] {
+            let role = Role {
+                id: uid(9),
+                name: "Helpers".to_string(),
+                permissions: 0,
+                position: p,
+                colour: None,
+                mentionable: false,
+            };
+            let rwnd = custom_role_of(1, role).position;
+            assert_eq!(rwnd, -(p as i64));
+            assert_eq!(server_position_of(rwnd), Ok(p));
+        }
     }
 }
