@@ -378,10 +378,11 @@ static CHAT_IDEA_CHAT: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std:
 /// server round-trip. A save's choice lands here; the saved-but-not-yet-
 /// applied switch shows through the instance-info seed at login.
 pub fn install_chat_backend_choice() {
-    let store = storage::platform_storage(CHAT_BACKEND_NS);
-    if let Some(name) = store.get_now(CHAT_BACKEND_KEY).ok().flatten() {
-        choose_chat_backend(name == "idea-chat".to_string())
-    }
+    // The RWND server is gone, so a pick persisted while it was alive (a
+    // browser that last spoke to it stored "rwnd") must not win: it would
+    // send every call, `instance_info` included, down the dead wire and
+    // never correct itself. idea-chat is the only backend a build speaks.
+    choose_chat_backend(true);
 }
 
 /// Persist the startup choice beside the flag so the next page load sees it.
