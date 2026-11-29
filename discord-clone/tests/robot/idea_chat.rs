@@ -2389,3 +2389,65 @@ fn cosmetics_profile_effect_choice_is_remembered(_app: &mut App) {
         "the reload's section does not show Starfield as the picked effect");
     shot(&mut browser.app, "chat-cosmetics-effect-remembered");
 }
+
+#[robot_test(suites = idea_chat)]
+fn roles_can_be_reordered_with_the_arrows(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-reorder");
+    a.sign_chat_in(&mut browser.app);
+    let server = fresh_name("Reorder Hq ");
+    create_server(&mut browser.app, &server);
+    let space = space_of(&server);
+
+    let slug = |name: &str| -> String {
+        let mut out = String::new();
+        let mut in_run = false;
+        for c in name.chars() {
+            if c.is_ascii_alphanumeric() {
+                in_run = false;
+                out.push(c.to_ascii_lowercase());
+            } else if !in_run {
+                out.push('-');
+                in_run = true;
+            }
+        }
+        out
+    };
+    let names = [fresh_name("First "), fresh_name("Second "), fresh_name("Third ")];
+    for name in names.iter() {
+        chat_srv("create_role".to_string(), vec![json!(space), json!(name.to_string()), json!(0), json!(0), json!(false)], &a.session);
+    }
+    open_roles_screen(&mut browser.app);
+
+    let position = |name: &str| -> i32 {
+        db_row(&format!(
+            "select r.position from space_roles r join spaces s on s.id = r.space_id where s.name = {} and r.name = {}",
+            q(&server), q(name)))
+            .parse::<i32>()
+            .expect("position is stored as an integer")
+    };
+
+    // Creation order: each stored position is more junior (larger) than the last.
+    let (p1, p2, p3) = (position(&names[0]), position(&names[1]), position(&names[2]));
+    assert!(p1 < p2 && p2 < p3, "the three roles are stored in creation order");
+
+    // Up-arrow on the third role swaps it with the second: the third becomes
+    // more senior (its position is smaller), the first is untouched.
+    browser.app.test_id(&format!("role-up-{}", slug(&names[2]))).assert_visible();
+    browser.app.test_id(&format!("role-up-{}", slug(&names[2]))).click();
+    assert!(eventually(20, || {
+        let np2 = position(&names[1]);
+        let np3 = position(&names[2]);
+        np3 < np2 && position(&names[0]) == p1
+    }), "the third role's stored position became smaller than the second's");
+    assert_eq!(position(&names[0]), p1, "the first role is unchanged by the swap");
+
+    // Down-arrow on the third puts the original order back.
+    browser.app.test_id(&format!("role-down-{}", slug(&names[2]))).assert_visible();
+    browser.app.test_id(&format!("role-down-{}", slug(&names[2]))).click();
+    assert!(eventually(20, || {
+        position(&names[0]) == p1 && position(&names[1]) == p2 && position(&names[2]) == p3
+    }), "the roles' stored positions are back in creation order");
+
+    shot(&mut browser.app, "chat-roles-reordered");
+}
