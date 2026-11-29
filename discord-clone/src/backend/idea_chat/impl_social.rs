@@ -1,8 +1,8 @@
 //! Friends and blocks: the social graph rides the reducer state (`State.relations`),
-//! and the mutations are the three idea-chat verbs. Unblock has no counterpart.
+//! and the mutations are the idea-chat verbs; unblock is `remove_relation`.
 
 use crate::backend::*;
-use crate::backend::idea_chat::{client, live, model};
+use crate::backend::idea_chat::{client, live};
 use chat_model::{Id, User, Relation};
 
 impl SocialApi for IdeaChatBackend {
@@ -76,11 +76,13 @@ impl SocialApi for IdeaChatBackend {
         }
     }
 
-    // No unblock verb: the relationship is `Blocked` in the state and the
-    // only way to clear it on this server would be a relation change the
-    // model has no path to, so the feature is honestly refused.
-    async fn unblock_user(_user_id: i64) -> Result<BlockedUser, ServerError> {
-        Err(model::not_supported())
+    // `remove_relation(other)` clears the caller's own side of the relation,
+    // so it unblocks a block the caller holds.
+    async fn unblock_user(user_id: i64) -> Result<BlockedUser, ServerError> {
+        match remove_relation(user_id).await {
+            Err(e) => Err(e),
+            Ok(_) => Ok(friend_user_of_blocked(user_id)),
+        }
     }
 }
 
