@@ -73,10 +73,28 @@ fn editable(position: i64) -> bool {
     mine == Rank::Owner || mine.outranks(Rank::Role(position))
 }
 
-/// A small square text button (the reorder arrows, delete).
-fn icon_button(glyph: &'static str, enabled: bool, on_tap: impl Fn() + 'static) -> Element {
+/// A test-id slug: the role name lowercased with every run of
+/// non-alphanumeric characters turned into one `-`.
+fn role_slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut in_run = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            in_run = false;
+            out.push(c.to_ascii_lowercase());
+        } else if !in_run {
+            out.push('-');
+            in_run = true;
+        }
+    }
+    out
+}
+
+/// A small square text button (the reorder arrows, delete). `test_id` is
+/// leaked once per mount so the robot can address each role's own button.
+fn icon_button(glyph: &'static str, enabled: bool, test_id: String, on_tap: impl Fn() + 'static) -> Element {
     ui! {
-        view(style = StyleRules {
+        view(test_id = test_id.leak(), style = StyleRules {
             width: Some(px(22.0)),
             height: Some(px(22.0)),
             align_items: Some(AlignItems::Center),
@@ -151,6 +169,7 @@ fn role_row(cx: &RolesCx, list: &[CustomRole], i: usize, sel: Option<Selected>) 
     let (sid, manage, roles, everyone, selected, draft, error) =
         (cx.sid, cx.manage, cx.roles, cx.everyone, cx.selected, cx.draft, cx.error);
     let r = &list[i];
+    let slug = role_slug(&r.name);
     let role = r.clone();
     let toggle = role.clone();
     let can_edit = manage && editable(r.position);
@@ -256,10 +275,10 @@ fn role_row(cx: &RolesCx, list: &[CustomRole], i: usize, sel: Option<Selected>) 
                 TouchResponse::CONSUMED
             })
             if manage {
-                { icon_button("▲", up_ok, up) }
-                { icon_button("▼", down_ok, down) }
+                { icon_button("▲", up_ok, format!("role-up-{slug}"), up) }
+                { icon_button("▼", down_ok, format!("role-down-{slug}"), down) }
                 {
-                    icon_button("×", can_edit, move || {
+                    icon_button("×", can_edit, format!("role-delete-{slug}"), move || {
                         let al = al_del.clone();
                         runtime_core::spawn_then_in(
                             &al.clone(),
@@ -609,5 +628,17 @@ pub fn roles_section(server_id: Option<i64>) -> Element {
             }
             { editor }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::role_slug;
+
+    #[test]
+    fn role_slug_lowercases_and_collapses_runs_of_non_alphanumerics() {
+        assert_eq!(role_slug("Shade 4821"), "shade-4821");
+        assert_eq!(role_slug("Mod -- Team!!"), "mod-team-");
+        assert_eq!(role_slug("  a b"), "-a-b");
     }
 }
