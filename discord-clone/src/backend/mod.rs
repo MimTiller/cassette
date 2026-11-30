@@ -53,13 +53,6 @@ pub use discord_server::auth::{
     AvatarResult,
 };
 pub use discord_server::password_resets::ResetPasswordResult;
-pub use discord_server::instance::{
-    CallTestResult,
-    ChatTestResult,
-    ClaimAdminResult,
-    InstanceInfo,
-    InstanceSettingsResult,
-};
 pub use discord_server::profiles::{ProfileFields, UserProfile};
 pub use discord_server::notification_settings::NotificationSetting;
 /// Notification rows the settings screens draw: RWND's own vocabulary, so
@@ -320,25 +313,6 @@ pub trait ThemesApi {
     async fn delete_custom_theme(name: String) -> Result<(), ServerError>;
 }
 
-/// The instance store: what the host's admin area configures without touching
-/// env files. `instance_info` is public (nothing secret, so a client can ask
-/// before signing in — including whether the CALLING user is an instance
-/// admin, which gates the settings gear); reads/writes/tests of the store
-/// itself are admin-only server-side and answer the plain refusal otherwise.
-pub trait InstanceApi {
-    async fn instance_info() -> Result<InstanceInfo, ServerError>;
-    async fn get_instance_settings() -> Result<InstanceSettingsResult, ServerError>;
-    async fn set_instance_settings(
-        call_provider: String,
-        chat_backend: String,
-        idea_chat_url: String,
-    ) -> Result<InstanceSettingsResult, ServerError>;
-    async fn test_call_provider(
-        call_provider: String,
-    ) -> Result<CallTestResult, ServerError>;
-    async fn claim_instance_admin() -> Result<ClaimAdminResult, ServerError>;
-    async fn test_chat_backend(idea_chat_url: String) -> Result<ChatTestResult, ServerError>;
-}
 
 /// The backend: the implementation files below implement the areas
 /// above for this type.
@@ -365,7 +339,7 @@ pub(crate) use capabilities_impl::capabilities;
 /// the connection. The UI only calls these — it never builds a frame or
 /// connects itself.
 /// The event-stream handle the UI holds: either flavor, picked at app
-/// start from `instance_info.chat_backend` (see `connect`). Its verbs
+/// start from the chat backend setting. Its verbs
 /// dispatch on the flavor; the UI never sees which.
 #[derive(Clone, Copy)]
 pub enum Gateway {
@@ -1156,42 +1130,4 @@ pub fn get_user_muted(channel_id: i64, user_id: i64) -> bool {
 /// This tab's whole local volume table, for the robot hook.
 pub fn call_volume_state() -> String {
     call_media::volume_state()
-}
-
-// --- the instance-store accessors -------------------------------------------
-
-pub async fn instance_info() -> Result<InstanceInfo, String> {
-    IdeaChatBackend::instance_info().await
-        .map_err(|e| crate::errors::friendly(&e))
-}
-
-pub async fn get_instance_settings() -> Result<InstanceSettingsResult, String> {
-    IdeaChatBackend::get_instance_settings().await
-        .map_err(|e| crate::errors::friendly(&e))
-}
-
-pub async fn set_instance_settings(
-    call_provider: String,
-    chat_backend: String,
-    idea_chat_url: String,
-) -> Result<InstanceSettingsResult, String> {
-    IdeaChatBackend::set_instance_settings(call_provider, chat_backend, idea_chat_url).await
-        .map_err(|e| crate::errors::friendly(&e))
-}
-
-pub async fn test_call_provider(
-    call_provider: String,
-) -> Result<CallTestResult, String> {
-    IdeaChatBackend::test_call_provider(call_provider).await
-        .map_err(|e| crate::errors::friendly(&e))
-}
-
-pub async fn claim_instance_admin() -> Result<ClaimAdminResult, String> {
-    IdeaChatBackend::claim_instance_admin().await
-        .map_err(|e| crate::errors::friendly(&e))
-}
-
-pub async fn test_chat_backend(idea_chat_url: String) -> Result<ChatTestResult, String> {
-    IdeaChatBackend::test_chat_backend(idea_chat_url).await
-        .map_err(|e| crate::errors::friendly(&e))
 }
