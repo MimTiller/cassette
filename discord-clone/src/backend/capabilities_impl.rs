@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(caps.search == SearchSource::OnDevice, true);
         assert_eq!(caps.link_previews == LinkPreviewSource::None, true);
         assert_eq!(caps.e2ee, true);
-        assert_eq!(caps.voice == VoiceProvider::None, true);
+        assert_eq!(caps.voice == VoiceProvider::IdeaChat, true);
         assert_eq!(caps.custom_emoji, true);
         assert_eq!(caps.stickers, true);
         assert_eq!(caps.themes_sync, false);
