@@ -258,8 +258,8 @@ fn signup_from_email(email: String) -> SignupResult {
 //
 // The idea-chat server signs people in and up with an EMAIL, and a new
 // account must confirm an emailed code before it can be used. These entry
-// points (not part of `AccountApi`: the Cassette backend has no email half
-// of the model) sit beside the trait impl so the `crate::backend` accessors
+// points (not part of `AccountApi`) sit beside the trait impl so the
+// `crate::backend` accessors
 // below can dispatch on `chat_idea_chat()`. The argument builders and the
 // answer classifier are pure and unit-tested against the recorded wire
 // shapes; the refusals' `message` text reaches the form through

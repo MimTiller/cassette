@@ -340,14 +340,8 @@ pub trait InstanceApi {
     async fn test_chat_backend(idea_chat_url: String) -> Result<ChatTestResult, ServerError>;
 }
 
-/// Today's backend: the implementation files below implement the areas
+/// The backend: the implementation files below implement the areas
 /// above for this type.
-pub struct CassetteBackend;
-
-/// The SECOND implementation of every area trait above, talked to over the
-/// idea-chat wire (see `docs/idea-chat-wire.md`). Selected at build time
-/// below by the `idea-chat` feature; RWND-only areas answer
-/// `Err("not supported on this server")`.
 pub struct IdeaChatBackend;
 
 /// THE ONE SWITCH POINT is now runtime: both backends compile into every
