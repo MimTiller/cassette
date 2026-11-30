@@ -69,9 +69,18 @@ impl CallApi for IdeaChatBackend {
         args.push(client::arg(device_id));
         match client::call_as::<model::CallTicket>("join_call", args).await {
             Err(e) => Err(e),
-            Ok(ticket) => {
-                set_pinned_cert_hash(ticket.cert_hash.clone());
-                Ok(ticket_of(ticket))
+            Ok(chat) => {
+                // The server's own grant for this caller's call is what the
+                // media layer dials with: keep the ticket's certificate hash
+                // for `relay_cert_hash`, then point this tab's room at the
+                // relay. A refused grant or an unreachable relay answers with
+                // `call-session`'s own sentence, shown under the voice row.
+                set_pinned_cert_hash(chat.cert_hash.clone());
+                let ticket = ticket_of(chat);
+                if let Err(msg) = crate::backend::call_media::connect(channel_id, &ticket).await {
+                    return Err(ServerError::Failed(msg.into()));
+                }
+                Ok(ticket)
             }
         }
     }
