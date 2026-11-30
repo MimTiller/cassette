@@ -14,6 +14,7 @@ use runtime_core::{Signal, signal, driver, ScopeAlive};
 use serde_json::{Value, to_string};
 
 use discord_server::server_settings::{WsServerMsg, AttachmentInput, MessageAttachment, next_frame_seq};
+use discord_server::voice::VoiceUser;
 
 use chat_model::{Id, User, Channel, Me, Message, Presence, Relation, Millis, Status};
 use chat_model::live::{State, Event, Action};
@@ -258,14 +259,17 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         // (state.apply already folded them into the snapshot).
         Event::EmojiChanged { space, emoji: _ } => out.push(emoji_changed(space)),
         Event::StickersChanged { space, stickers: _ } => out.push(stickers_changed(space)),
-        // Read, voice, rings, call keys, mutes and devices have no RWND screen
+        // Read, rings, call keys, mutes and devices have no RWND screen
         // behind this backend yet; the state still folds them, the frames stay
         // out. A server-internal restate: this client waits for a fresh
         // snapshot.
         Event::Read { .. } => {},
-        Event::VoiceJoined { .. } => {},
-        Event::VoiceUpdated { .. } => {},
-        Event::VoiceLeft { .. } => {},
+        // Voice: the sidebar draws each channel's connected names from the
+        // whole-list roster frame, so each voice event answers with one
+        // roster for its channel, built from the folded snapshot.
+        Event::VoiceJoined { state } => out.push(voice_roster_of(&snapshot(), state.channel)),
+        Event::VoiceUpdated { state } => out.push(voice_roster_of(&snapshot(), state.channel)),
+        Event::VoiceLeft { channel, user: _ } => out.push(voice_roster_of(&snapshot(), channel)),
         Event::RingUpdated { .. } => {},
         Event::RingEnded { .. } => {},
         Event::KeyRequested { .. } => {},
@@ -306,7 +310,46 @@ pub(crate) fn frames_for_world(world: &State) -> Vec<WsServerMsg> {
             out.push(channel_arrived(channel.clone()));
         }
     }
+    // A page that connects (or reconnects) while people are in a call sees
+    // them at once: each channel the snapshot holds callers in gets its
+    // roster frame.
+    for channel in world.voice.keys() {
+        out.push(voice_roster_of(world, *channel));
+    }
     out
+}
+
+/// The whole-list roster frame for one channel's current call: names and
+/// avatars resolved from the state's users, flags copied, join order kept. A
+/// user the state has no record for (they left the space, so the reducer has
+/// no row to draw a handle from) is named by their id, the way
+/// `friend_user_row` names a missing user.
+pub(crate) fn voice_roster_of(world: &State, channel: Id) -> WsServerMsg {
+    let mut entries: Vec<VoiceUser> = Vec::new();
+    for person in world.in_call(channel).into_iter() {
+        let user = match world.users.get(&person.user) {
+            None => VoiceUser {
+                user_id: see(person.user),
+                username: see(person.user).to_string(),
+                avatar_url: None,
+                muted: person.muted,
+                deafened: person.deafened,
+                camera: person.camera,
+                screen_share: person.screen,
+            },
+            Some(found) => VoiceUser {
+                user_id: see(person.user),
+                username: found.handle.clone(),
+                avatar_url: found.avatar.clone(),
+                muted: person.muted,
+                deafened: person.deafened,
+                camera: person.camera,
+                screen_share: person.screen,
+            },
+        };
+        entries.push(user);
+    }
+    WsServerMsg::VoiceRoster { channel_id: see(channel), entries, seq: 0 }
 }
 
 fn space_order_first(spaces: Vec<Id>) -> Id {
@@ -1261,6 +1304,61 @@ mod tests {
         // `mark_read`'s fact lands in the reducer (unread counts read it)
         // without a frame: RWND's own unread badge comes from the state.
         assert_eq!(frames_for(Event::Read { channel: uid(10), last_read: uid(100) }).len(), 0);
+    }
+
+    #[test]
+    fn a_voice_roster_frame_names_the_callers_in_join_order() {
+        // Two people in one channel: the frame carries both, ordered by when
+        // they joined, with each one's flags copied and name/avatar read from
+        // the state's users. A channel nobody is in answers an empty list,
+        // and a caller the state has no user record for is named by their id.
+        let mut world = State::default();
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        world.users.insert(uid(8), User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: Some("/media/bo.png".to_string()), bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        world.voice.insert(uid(10), std::collections::BTreeMap::from([
+            (uid(8), chat_model::VoiceState { user: uid(8), channel: uid(10), muted: false, deafened: true, camera: false, screen: true, joined_at: 2000 }),
+            (uid(7), chat_model::VoiceState { user: uid(7), channel: uid(10), muted: true, deafened: false, camera: true, screen: false, joined_at: 1000 }),
+        ]));
+        let frame = voice_roster_of(&world, uid(10));
+        match frame {
+            WsServerMsg::VoiceRoster { channel_id, entries, seq } => {
+                assert_eq!(channel_id, see(uid(10)));
+                assert_eq!(seq, 0);
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].user_id, see(uid(7)));
+                assert_eq!(entries[0].username, "al".to_string());
+                assert_eq!(entries[0].muted, true);
+                assert_eq!(entries[0].camera, true);
+                assert_eq!(entries[1].user_id, see(uid(8)));
+                assert_eq!(entries[1].username, "bo".to_string());
+                assert_eq!(entries[1].avatar_url, Some("/media/bo.png".to_string()));
+                assert_eq!(entries[1].deafened, true);
+                assert_eq!(entries[1].screen_share, true);
+            },
+            other => panic!("wrong frame from voice_roster_of: {:?}", other),
+        }
+
+        let empty = State::default();
+        match voice_roster_of(&empty, uid(10)) {
+            WsServerMsg::VoiceRoster { entries, .. } => assert_eq!(entries.len(), 0),
+            other => panic!("an empty call answered a wrong frame: {:?}", other),
+        }
+
+        // A caller with no user record keeps their row, named by their id:
+        // the roster shows who is in the call even when the reducer holds no
+        // profile for them.
+        let mut orphan = State::default();
+        orphan.voice.insert(uid(10), std::collections::BTreeMap::from([
+            (uid(9), chat_model::VoiceState { user: uid(9), channel: uid(10), muted: false, deafened: false, camera: false, screen: false, joined_at: 1000 }),
+        ]));
+        match voice_roster_of(&orphan, uid(10)) {
+            WsServerMsg::VoiceRoster { entries, .. } => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].username, see(uid(9)).to_string());
+                assert_eq!(entries[0].avatar_url, None);
+            },
+            other => panic!("an orphan caller answered a wrong frame: {:?}", other),
+        }
     }
 
     #[test]
