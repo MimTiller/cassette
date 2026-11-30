@@ -1,0 +1,183 @@
+//! Voice joins over the call verbs: `join_call` / `leave_call` /
+//! `update_call` run against the caller's registered device and its live
+//! socket. This is the signalling half only — the ticket carries the relay
+//! and the grant for the media layer, which reads the room, the certificate
+//! hash and the key in a later build.
+
+use crate::backend::*;
+use crate::backend::idea_chat::{client, device, live, model};
+use chat_model::live::State;
+
+/// The provider name the voice-state answer reports.
+pub(crate) const PROVIDER: &str = "idea-chat";
+
+impl CallApi for IdeaChatBackend {
+    async fn join_voice(channel_id: i64) -> Result<CallTicket, ServerError> {
+        // The device is registered when the browser's live socket connects;
+        // until then there is nothing to dial, so answer a plain sentence.
+        let device_id = match device::device_id() {
+            Some(id) => id,
+            None => return Err(ServerError::failed("Still connecting. Try again in a moment.".to_string())),
+        };
+        let mut args = Vec::new();
+        args.push(client::arg(live::wire_of(channel_id)));
+        args.push(client::arg(device_id));
+        match client::call_as::<model::CallTicket>("join_call", args).await {
+            Err(e) => Err(e),
+            Ok(ticket) => Ok(ticket_of(ticket)),
+        }
+    }
+
+    async fn leave_voice(channel_id: i64) -> Result<LeaveVoiceResult, ServerError> {
+        // `was_in` is read from the state BEFORE the post, so the answer
+        // says whether this caller was actually in that channel; a caller
+        // already out posts nothing.
+        let world = live::snapshot();
+        let was_in = was_in_of(call_channel_of(&world), channel_id);
+        if !was_in {
+            return Ok(LeaveVoiceResult { was_in });
+        }
+        match client::post("leave_call", Vec::new()).await {
+            Err(e) => Err(e),
+            Ok(_) => Ok(LeaveVoiceResult { was_in }),
+        }
+    }
+
+    async fn voice_state(channel_id: i64) -> Result<VoiceStateResult, ServerError> {
+        let world = live::snapshot();
+        let my_call = call_flags_of(&world);
+        Ok(voice_state_of(my_call, channel_id))
+    }
+
+    async fn set_voice_flags(
+        channel_id: i64,
+        muted: bool,
+        deafened: bool,
+        camera: bool,
+        screen_share: bool,
+    ) -> Result<(), ServerError> {
+        // `update_call` acts on the caller's current call and refuses a
+        // caller who is not in one; the channel is passed so the state's
+        // answer matches the row the toggle came from.
+        let _ = channel_id;
+        let mut args = Vec::new();
+        args.push(client::arg(muted));
+        args.push(client::arg(deafened));
+        args.push(client::arg(camera));
+        args.push(client::arg(screen_share));
+        match client::post("update_call", args).await {
+            Err(e) => Err(e),
+            Ok(_) => Ok(()),
+        }
+    }
+}
+
+// --- pure mapping, tested below ------------------------------------------
+
+/// The caller's current call as its channel and its four flags, in the
+/// same shape `voice_state_of` reads.
+pub(crate) fn call_flags_of(world: &State) -> Option<(i64, bool, bool, bool, bool)> {
+    match world.my_call() {
+        Some(v) => Some((live::see(v.channel), v.muted, v.deafened, v.camera, v.screen)),
+        None => None,
+    }
+}
+
+/// The channel the caller's current call is in, or `None` when not in one.
+pub(crate) fn call_channel_of(world: &State) -> Option<i64> {
+    match world.my_call() {
+        Some(v) => Some(live::see(v.channel)),
+        None => None,
+    }
+}
+
+/// The voice-state answer from the caller's own flags: the caller's flags
+/// when the call is in `channel_id`, all false otherwise (a viewer outside
+/// the channel has no flags to restore).
+pub(crate) fn voice_state_of(my_call: Option<(i64, bool, bool, bool, bool)>, channel_id: i64) -> VoiceStateResult {
+    let (muted, deafened, camera, screen_share) = match my_call {
+        Some((call_channel, m, d, c, s)) if call_channel == channel_id => (m, d, c, s),
+        _ => (false, false, false, false),
+    };
+    VoiceStateResult {
+        provider: PROVIDER.to_string(),
+        // The media layer needs the room, the certificate hash and the key,
+        // not just this ticket, so the state answer carries no ticket yet.
+        ticket: None,
+        muted,
+        deafened,
+        camera,
+        screen_share,
+    }
+}
+
+/// Whether the caller was in `channel_id` before the leave.
+pub(crate) fn was_in_of(call_channel: Option<i64>, channel_id: i64) -> bool {
+    match call_channel {
+        Some(c) => c == channel_id,
+        None => false,
+    }
+}
+
+/// The server's ticket as RWND's: the relay URL and the grant the media
+/// layer dials.
+pub(crate) fn ticket_of(chat: model::CallTicket) -> CallTicket {
+    CallTicket::IdeaChat {
+        relay: chat.relay_url,
+        grant: chat.grant,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uid(n: u128) -> chat_model::Id {
+        chat_model::Id::from_u128(n)
+    }
+
+    #[test]
+    fn the_flags_of_the_current_call_are_the_answer_for_its_channel() {
+        let state = voice_state_of(Some((7, true, false, true, false)), 7);
+        assert_eq!(state.provider, PROVIDER.to_string());
+        assert_eq!(state.ticket.is_none(), true);
+        assert_eq!(state.muted, true);
+        assert_eq!(state.deafened, false);
+        assert_eq!(state.camera, true);
+        assert_eq!(state.screen_share, false);
+    }
+
+    #[test]
+    fn a_call_in_another_channel_answers_all_false() {
+        let state = voice_state_of(Some((7, true, true, true, true)), 8);
+        assert_eq!(state.muted || state.deafened || state.camera || state.screen_share, false);
+        let state = voice_state_of(None, 8);
+        assert_eq!(state.muted || state.deafened || state.camera || state.screen_share, false);
+    }
+
+    #[test]
+    fn was_is_only_for_the_channel_the_call_is_in() {
+        assert_eq!(was_in_of(Some(7), 7), true);
+        assert_eq!(was_in_of(Some(7), 8), false);
+        assert_eq!(was_in_of(None, 7), false);
+    }
+
+    #[test]
+    fn the_servers_ticket_maps_to_the_relay_and_the_grant() {
+        let chat = model::CallTicket {
+            channel: uid(1),
+            room: uid(2),
+            relay_url: "https://relay.example:9000/".to_string(),
+            cert_hash: String::new(),
+            grant: "grant-text".to_string(),
+            make_key: true,
+        };
+        let ticket = ticket_of(chat);
+        match ticket {
+            CallTicket::IdeaChat { relay, grant } => {
+                assert_eq!(relay, "https://relay.example:9000/".to_string());
+                assert_eq!(grant, "grant-text".to_string());
+            }
+        }
+    }
+}

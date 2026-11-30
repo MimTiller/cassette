@@ -1,5 +1,6 @@
 //! The RWND-only areas with no counterpart on this server's model:
-//! voice calls and instance settings answer the shared refusal. Custom colour
+//! instance settings answer the shared refusal. Voice calls are not stubbed
+//! either: they ride the call verbs (`impl_voice.rs`). Custom colour
 //! themes are browser storage, not a server model (`themes.rs`). Notification
 //! levels (`impl_notifications.rs`), custom emoji and
 //! stickers (`emoji.rs`) and GIF search (`gifs.rs`) are not stubbed: idea-chat
@@ -23,30 +24,6 @@ impl GifApi for IdeaChatBackend {
             Err(e) => Err(gifs::gif_error(e)),
             Ok(page) => Ok(gifs::map_page(page)),
         }
-    }
-}
-
-impl CallApi for IdeaChatBackend {
-    async fn join_voice(_channel_id: i64) -> Result<CallTicket, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn leave_voice(_channel_id: i64) -> Result<LeaveVoiceResult, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn voice_state(_channel_id: i64) -> Result<VoiceStateResult, ServerError> {
-        Err(model::not_supported())
-    }
-
-    async fn set_voice_flags(
-        _channel_id: i64,
-        _muted: bool,
-        _deafened: bool,
-        _camera: bool,
-        _screen_share: bool,
-    ) -> Result<(), ServerError> {
-        Err(model::not_supported())
     }
 }
 

@@ -114,9 +114,10 @@ impl CapabilitiesApi for IdeaChatBackend {
             link_previews: LinkPreviewSource::None,
             // The ledger's commits are Sigil-encrypted: true.
             e2ee: true,
-            // chat-model speaks VoiceJoined/KeyDelivered, but this build has
-            // no bridge to it yet (call_media refuses), so: none.
-            voice: VoiceProvider::None,
+            // chat-model speaks VoiceJoined/KeyDelivered, and joins now ride
+            // the call verbs (`impl_voice.rs`), so the row offers a join:
+            // IdeaChat.
+            voice: VoiceProvider::IdeaChat,
             // Custom emoji (list/upload/rename/delete) and named roles
             // (create/update/delete/assign/move) are implemented; only
             // ThemesApi and the per-channel permission overwrites refuse
@@ -334,7 +335,7 @@ mod tests {
         assert_eq!(caps.e2ee, true);
         assert_eq!(caps.search == SearchSource::OnDevice, true);
         assert_eq!(caps.link_previews == LinkPreviewSource::None, true);
-        assert_eq!(caps.voice == VoiceProvider::None, true);
+        assert_eq!(caps.voice == VoiceProvider::IdeaChat, true);
         assert_eq!(caps.gifs, true);
         assert_eq!(caps.invites, true);
         assert_eq!(caps.pins, true);
