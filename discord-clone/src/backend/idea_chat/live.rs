@@ -843,82 +843,129 @@ pub(crate) fn connect(_token: String) -> GatewayHandle {
     let sender: Signal<Option<SocketSender<Up>>> = signal(None);
     let alive = ScopeAlive::current();
     driver::spawn_detached(async move {
-        let ticket = ticket().await;
-        match ticket {
-            Err(_) => {
-                if alive.get() {
-                    status.set(SocketStatus::Error);
-                }
-            }
-            Ok(ticket) => {
-                let mut ticket_args = Vec::new();
-                ticket_args.push(client::arg(ticket));
-                let url = client::origin() + "/_srv/_ws/live?args=" + &client::args_hex(to_string(&ticket_args).unwrap_or_default());
-                match Socket::<Down, Up>::connect(&url).await {
-                    Err(_) => {
-                        if alive.get() {
-                            status.set(SocketStatus::Error);
-                        }
-                    }
-                    Ok(mut sock) => {
-                        let tx = sock.sender();
-                        if !alive.get() {
-                            tx.close();
-                            return;
-                        }
-                        sender.set_always(Some(tx.clone()));
-                        status.set_always(SocketStatus::Open);
-                        // Scheduled, not called inline: the status write is staged by this
-                        // poll and commits after it returns, so a tick run in the same poll
-                        // would still read `Connecting` and stop. A detached timer runs after
-                        // the flush, and each tick re-arms itself.
-                        runtime_core::after_ms_detached(0, {
-                            let keepalive_alive = alive.clone();
-                            move || keepalive_tick(tx, status, keepalive_alive, runtime_shared::time::epoch_millis() as u64)
-                        });
-                        while let Some(res) = sock.recv().await {
-                            if !alive.get() {
-                                return;
-                            }
-                            match res {
-                                Err(_) => {
-                                    if alive.get() {
-                                        status.set_always(SocketStatus::Error);
-                                    }
-                                    return;
-                                }
-                                Ok(frame) => {
-                                    match frame {
-                                        Down::Snapshot { seq, state } => {
-                                            take_snapshot(state.clone(), seq);
-                                            // The screens watch ONE signal, and setting it twice in the same instant leaves only the
-                                            // last value for them to read: a new server's settings frame (which puts its tile in the
-                                            // rail and its name in the header) was overwritten by its roles frame. Spread the frames
-                                            // out so each one is seen.
-                                            deliver_spaced(incoming, frames_for_world(&state));
-                                        }
-                                        Down::Event { seq, event } => {
-                                            if fold(event.clone(), seq) {
-                                                for frame in frames_for(event.clone()).iter() {
-                                                    incoming.set_always(Some(frame.clone()));
-                                                }
-                                            }
-                                        }
-                                        Down::Refused { reason } => incoming.set_always(Some(error_frame(reason))),
-                                        Down::Pong => {}
-                                    }
-                                }
-                            }
-                        }
-                        if alive.get() {
-                            status.set_always(SocketStatus::Closed);
-                        }
-                    }
-                }
-            }
+        match run_once(0, incoming, status, sender, alive.clone()).await {
+            Why::Stopped => {}
+            Why::Retry(failures) => retry(incoming, status, sender, alive, failures),
         }
     });
     GatewayHandle { incoming, status, sender }
+}
+
+/// Delay before the next attempt, given `failures` failed attempts so far:
+/// 1, 2, 4, 8, 16 s, capped at 30 s. A connection that stayed open at least
+/// `RECONNECT_RESET_SECS` counts as healthy, so the count resets to 0 and the
+/// next delay is 1 s.
+fn backoff_secs(failures: u32) -> u64 {
+    (1u64 << failures.min(20)).min(30)
+}
+
+const RECONNECT_RESET_SECS: u64 = 10;
+
+/// Why one attempt ended: `Stopped` when the scope is gone for good,
+/// `Retry(failures)` when the socket dropped while the scope still lives.
+enum Why {
+    Stopped,
+    Retry(u32),
+}
+
+/// Arm the next attempt `backoff_secs(failures)` later: a detached one-shot,
+/// because a dropped `after_ms` handle cancels. `status` shows `Connecting`
+/// while retrying, and the chain ends when the scope goes.
+fn retry(incoming: Signal<Option<WsServerMsg>>, status: Signal<SocketStatus>, sender: Signal<Option<SocketSender<Up>>>, alive: ScopeAlive, failures: u32) {
+    runtime_core::after_ms_detached((backoff_secs(failures) * 1000) as i32, move || {
+        if !alive.get() {
+            return;
+        }
+        status.set_always(SocketStatus::Connecting);
+        driver::spawn_detached(async move {
+            match run_once(failures + 1, incoming, status, sender, alive.clone()).await {
+                Why::Stopped => {}
+                Why::Retry(next) => retry(incoming, status, sender, alive, next),
+            }
+        });
+    });
+}
+
+/// One connection: ticket, open, then the receive loop as before, until the
+/// socket closes, errors, or the scope goes; returns why it ended. A reconnect
+/// re-reads the world for free: the server answers every new connection with a
+/// fresh `Down::Snapshot`, which the loop already delivers.
+async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: Signal<SocketStatus>, sender: Signal<Option<SocketSender<Up>>>, alive: ScopeAlive) -> Why {
+    if !alive.get() {
+        return Why::Stopped;
+    }
+    status.set_always(SocketStatus::Connecting);
+    let ticket = match ticket().await {
+        Err(_) => {
+            status.set_always(SocketStatus::Error);
+            return Why::Retry(failures);
+        }
+        Ok(ticket) => ticket,
+    };
+    let mut ticket_args = Vec::new();
+    ticket_args.push(client::arg(ticket));
+    let url = client::origin() + "/_srv/_ws/live?args=" + &client::args_hex(to_string(&ticket_args).unwrap_or_default());
+    let mut sock = match Socket::<Down, Up>::connect(&url).await {
+        Err(_) => {
+            status.set_always(SocketStatus::Error);
+            return Why::Retry(failures);
+        }
+        Ok(sock) => sock,
+    };
+    let tx = sock.sender();
+    if !alive.get() {
+        tx.close();
+        return Why::Stopped;
+    }
+    sender.set_always(Some(tx.clone()));
+    status.set_always(SocketStatus::Open);
+    let opened = runtime_shared::time::epoch_millis() as u64;
+    // Scheduled, not called inline: the status write is staged by this
+    // poll and commits after it returns, so a tick run in the same poll
+    // would still read `Connecting` and stop. A detached timer runs after
+    // the flush, and each tick re-arms itself until the status leaves Open.
+    runtime_core::after_ms_detached(0, {
+        let keepalive_alive = alive.clone();
+        move || keepalive_tick(tx, status, keepalive_alive, opened)
+    });
+    while let Some(res) = sock.recv().await {
+        if !alive.get() {
+            return Why::Stopped;
+        }
+        match res {
+            Err(_) => {
+                status.set_always(SocketStatus::Error);
+                return Why::Retry(failures);
+            }
+            Ok(frame) => {
+                match frame {
+                    Down::Snapshot { seq, state } => {
+                        take_snapshot(state.clone(), seq);
+                        // The screens watch ONE signal, and setting it twice in the same instant leaves only the
+                        // last value for them to read: a new server's settings frame (which puts its tile in the
+                        // rail and its name in the header) was overwritten by its roles frame. Spread the frames
+                        // out so each one is seen.
+                        deliver_spaced(incoming, frames_for_world(&state));
+                    }
+                    Down::Event { seq, event } => {
+                        if fold(event.clone(), seq) {
+                            for frame in frames_for(event.clone()).iter() {
+                                incoming.set_always(Some(frame.clone()));
+                            }
+                        }
+                    }
+                    Down::Refused { reason } => incoming.set_always(Some(error_frame(reason))),
+                    Down::Pong => {}
+                }
+            }
+        }
+    }
+    // The receive loop ended: the socket closed while the scope lives, so the
+    // proxy (or a network drop) cut it and a fresh connection must be made.
+    if opened + RECONNECT_RESET_SECS * 1000 <= runtime_shared::time::epoch_millis() as u64 {
+        return Why::Retry(0);
+    }
+    Why::Retry(failures)
 }
 
 /// `POST /_srv/live_ticket` with `[null]` (the optional device id): a signed
@@ -938,6 +985,17 @@ mod tests {
         assert_eq!(keepalive_due(24_999), false);
         assert_eq!(keepalive_due(25_000), true);
         assert_eq!(keepalive_due(100_000), true);
+    }
+
+    #[test]
+    fn the_reconnect_backoff_doubles_and_caps_at_thirty() {
+        assert_eq!(backoff_secs(0), 1);
+        assert_eq!(backoff_secs(1), 2);
+        assert_eq!(backoff_secs(2), 4);
+        assert_eq!(backoff_secs(3), 8);
+        assert_eq!(backoff_secs(4), 16);
+        assert_eq!(backoff_secs(5), 30);
+        assert_eq!(backoff_secs(20), 30);
     }
     use chat_model::{Id, User, Message, Presence, MessageKind, Relation, Me, Status};
     use chat_model::live::{Event, State};
