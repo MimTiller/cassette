@@ -505,13 +505,10 @@ impl Gateway {
 
 // The areas' implementations, with today's server behind them.
 mod realtime;
-mod servers_impl;
 mod emoji_impl;
 mod stickers_impl;
 mod gif_impl;
 mod search_impl;
-mod roles_impl;
-mod permissions_impl;
 mod voice_impl;
 mod calls;
 mod call_media;
@@ -582,11 +579,8 @@ pub async fn delete_custom_theme(name: String) -> Result<(), String> {
 }
 
 pub async fn list_servers() -> Result<Vec<ServerSummary>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_servers().await
-        } else {
-            CassetteBackend::list_servers().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_servers().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- the invite accessors ---------------------------------------------------
@@ -606,19 +600,13 @@ pub async fn redeem_invite(code: String) -> Result<RedeemResult, String> {
 }
 
 pub async fn create_server(name: String) -> Result<ServerSummary, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::create_server(name).await
-        } else {
-            CassetteBackend::create_server(name).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::create_server(name).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn list_channels(server_id: i64) -> Result<Vec<ChannelSummary>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_channels(server_id).await
-        } else {
-            CassetteBackend::list_channels(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_channels(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn create_channel(
@@ -628,11 +616,7 @@ pub async fn create_channel(
     parent_channel_id: Option<i64>,
     private: bool,
 ) -> Result<ChannelResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::create_channel(server_id, name, kind, parent_channel_id, private).await
-        } else {
-            CassetteBackend::create_channel(server_id, name, kind, parent_channel_id, private).await
-        }
+    IdeaChatBackend::create_channel(server_id, name, kind, parent_channel_id, private).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -641,11 +625,7 @@ pub async fn rename_channel(
     channel_id: i64,
     new_name: String,
 ) -> Result<ChannelResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::rename_channel(server_id, channel_id, new_name).await
-        } else {
-            CassetteBackend::rename_channel(server_id, channel_id, new_name).await
-        }
+    IdeaChatBackend::rename_channel(server_id, channel_id, new_name).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -653,11 +633,7 @@ pub async fn delete_channel(
     server_id: i64,
     channel_id: i64,
 ) -> Result<ChannelResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::delete_channel(server_id, channel_id).await
-        } else {
-            CassetteBackend::delete_channel(server_id, channel_id).await
-        }
+    IdeaChatBackend::delete_channel(server_id, channel_id).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -665,11 +641,7 @@ pub async fn rename_server(
     server_id: i64,
     new_name: String,
 ) -> Result<ServerSettingsResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::rename_server(server_id, new_name).await
-        } else {
-            CassetteBackend::rename_server(server_id, new_name).await
-        }
+    IdeaChatBackend::rename_server(server_id, new_name).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -677,11 +649,7 @@ pub async fn set_server_icon(
     server_id: i64,
     icon: Option<String>,
 ) -> Result<ServerSettingsResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_server_icon(server_id, icon).await
-        } else {
-            CassetteBackend::set_server_icon(server_id, icon).await
-        }
+    IdeaChatBackend::set_server_icon(server_id, icon).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -689,20 +657,13 @@ pub async fn transfer_server_ownership(
     server_id: i64,
     new_owner_id: i64,
 ) -> Result<ServerSettingsResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::transfer_server_ownership(server_id, new_owner_id).await
-        } else {
-            CassetteBackend::transfer_server_ownership(server_id, new_owner_id).await
-        }
+    IdeaChatBackend::transfer_server_ownership(server_id, new_owner_id).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn leave_server(server_id: i64) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::leave_server(server_id).await
-        } else {
-            CassetteBackend::leave_server(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::leave_server(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- the message accessors --------------------------------------------------
@@ -1141,43 +1102,28 @@ pub async fn timeout_member(server_id: i64, user_id: i64, duration_secs: i64) ->
 }
 
 pub async fn server_roles(server_id: i64) -> Result<RolesSnapshot, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::server_roles(server_id).await
-        } else {
-            CassetteBackend::server_roles(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::server_roles(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn create_role(server_id: i64, name: String, color: String, mentionable: bool) -> Result<CustomRole, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::create_role(server_id, name, color, mentionable).await
-        } else {
-            CassetteBackend::create_role(server_id, name, color, mentionable).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::create_role(server_id, name, color, mentionable).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn update_role(role_id: i64, name: String, color: String, mentionable: bool, permissions: Option<Permissions>) -> Result<CustomRole, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::update_role(role_id, name, color, mentionable, permissions).await
-        } else {
-            CassetteBackend::update_role(role_id, name, color, mentionable, permissions).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::update_role(role_id, name, color, mentionable, permissions).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn move_role(role_id: i64, position: i64) -> Result<CustomRole, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::move_role(role_id, position).await
-        } else {
-            CassetteBackend::move_role(role_id, position).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::move_role(role_id, position).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn delete_role(role_id: i64) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::delete_role(role_id).await
-        } else {
-            CassetteBackend::delete_role(role_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::delete_role(role_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 thread_local! {
@@ -1248,43 +1194,28 @@ pub async fn screen_share_active(channel_id: i64) -> bool {
 }
 
 pub async fn assign_role(role_id: i64, user_id: i64, assigned: bool) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::assign_role(role_id, user_id, assigned).await
-        } else {
-            CassetteBackend::assign_role(role_id, user_id, assigned).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::assign_role(role_id, user_id, assigned).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn my_permissions(server_id: i64) -> Result<MyPermissions, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::my_permissions(server_id).await
-        } else {
-            CassetteBackend::my_permissions(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::my_permissions(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn channel_overwrites(channel_id: i64) -> Result<Vec<Overwrite>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::channel_overwrites(channel_id).await
-        } else {
-            CassetteBackend::channel_overwrites(channel_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::channel_overwrites(channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_channel_overwrite(channel_id: i64, target: Target, allow: Permissions, deny: Permissions) -> Result<Vec<Overwrite>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_channel_overwrite(channel_id, target, allow, deny).await
-        } else {
-            CassetteBackend::set_channel_overwrite(channel_id, target, allow, deny).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_channel_overwrite(channel_id, target, allow, deny).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_everyone_permissions(server_id: i64, permissions: Permissions) -> Result<Permissions, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_everyone_permissions(server_id, permissions).await
-        } else {
-            CassetteBackend::set_everyone_permissions(server_id, permissions).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_everyone_permissions(server_id, permissions).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- the call accessors ------------------------------------------------------
