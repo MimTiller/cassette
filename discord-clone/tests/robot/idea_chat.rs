@@ -2487,3 +2487,57 @@ fn a_browser_registers_one_call_device_and_keeps_it_across_a_reload(_app: &mut A
         "the reload made a different device instead of reusing the stored key"
     );
 }
+
+// ---- voice roster ----------------------------------------------------------
+//
+// The watching half of voice: every voice event answers with one whole-list
+// roster frame for its channel, so each member who can see the channel sees
+// the connected names drawn under its sidebar row, live, and sees them go
+// when the person leaves. The join here rides the server's API route with A's
+// registered device, so no browser microphone permission is involved.
+
+#[robot_test(suites = idea_chat)]
+fn people_in_a_voice_channel_appear_live_for_everyone(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-roster-a");
+    let mut browser_b = open_chat_browser("chat-roster-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Roster Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // The voice channel every fresh server seeds.
+    let lounge = db_row(&format!(
+        "select c.id from channels c join spaces s on s.id = c.space_id where s.name = {} and c.name = 'lounge'",
+        q(&server)));
+    assert!(!lounge.is_empty(), "the fresh server seeded no lounge voice channel");
+
+    // join_call takes A's device: A's browser registered it when its live
+    // socket connected, so poll the row the connect writes.
+    let device_of_a = || db_row(&format!(
+        "select id from devices where user_id = (select id from users where email = {})",
+        q(&a.email)));
+    assert!(eventually(20, || !device_of_a().is_empty()), "A's browser registered no call device");
+
+    // The roster row is a view with the handle painted as a child text node,
+    // so match the row by its test_id and the handle by text inside it. A
+    // caller with no microphone draws the quiet `voice-user` row.
+    let roster_shows = |app: &mut App, needle: &str| {
+        app.text(needle).within(Selector::test_id("voice-user")).count() > 0
+    };
+
+    chat_srv("join_call".to_string(), vec![json!(lounge), json!(device_of_a())], &a.session);
+    let handle = a.handle.clone();
+    assert!(eventually(20, || roster_shows(&mut browser_b.app, &handle)),
+        "B never saw A under the lounge row");
+    assert!(roster_shows(&mut browser_a.app, &handle), "A's own roster row never drew A");
+    shot(&mut browser_b.app, "chat-voice-roster-join");
+
+    chat_srv("leave_call".to_string(), Vec::new(), &a.session);
+    // The leave restates the roster as the remaining people (none here), so
+    // B must see A's row go; the earlier presence proves the row really was
+    // mounted, so this absence is a transition, not a never-arrived race.
+    assert!(eventually(20, || !roster_shows(&mut browser_b.app, &handle)),
+        "A still drew for B after leaving the call");
+}
