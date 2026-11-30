@@ -8,9 +8,9 @@
 //! [`Gateway`] handle whose verbs ([`Gateway.request_history`] etc.) carry
 //! the outbound frames and whose [`Gateway.incoming`] feed yields everything
 //! the backend pushes. The implementation files beside this one
-//! ([`messages_impl`], [`dms_impl`], [`realtime`]) fill the traits in with
-//! today's `discord-server` RPC stubs and its gateway socket; a different
-//! backend later replaces only those files, not the UI. Only the CALLS moved
+//! ([`realtime`] etc.) fill the traits in with today's `discord-server` RPC
+//! stubs and its gateway socket; a different backend later replaces only
+//! those files, not the UI. Only the CALLS moved
 //! here — the wire types still ride in from `discord_server` (a shared types
 //! crate is a later decision). Audio, video and screenshare stay out of this
 //! seam and get their own interface later.
@@ -504,12 +504,8 @@ impl Gateway {
 }
 
 // The areas' implementations, with today's server behind them.
-mod messages_impl;
-mod dms_impl;
 mod realtime;
 mod servers_impl;
-mod social_impl;
-mod notif_impl;
 mod emoji_impl;
 mod stickers_impl;
 mod gif_impl;
@@ -714,67 +710,43 @@ pub async fn leave_server(server_id: i64) -> Result<(), String> {
 // becomes friendly text (`Result<_, String>`), so the UI shows the server's
 // own message verbatim.
 pub async fn mark_read(channel_id: i64, message_id: i64) -> Result<MarkReadResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::mark_read(channel_id, message_id).await
-        } else {
-            CassetteBackend::mark_read(channel_id, message_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::mark_read(channel_id, message_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn unread_counts(server_id: i64) -> Result<Vec<UnreadCount>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::unread_counts(server_id).await
-        } else {
-            CassetteBackend::unread_counts(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::unread_counts(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn pin_message(message_id: i64) -> Result<PinResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::pin_message(message_id).await
-        } else {
-            CassetteBackend::pin_message(message_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::pin_message(message_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn unpin_message(message_id: i64) -> Result<PinResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::unpin_message(message_id).await
-        } else {
-            CassetteBackend::unpin_message(message_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::unpin_message(message_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn list_pinned(channel_id: i64) -> Result<Vec<PinnedMessage>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_pinned(channel_id).await
-        } else {
-            CassetteBackend::list_pinned(channel_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_pinned(channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn pinned_count(channel_id: i64) -> Result<i64, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::pinned_count(channel_id).await
-        } else {
-            CassetteBackend::pinned_count(channel_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::pinned_count(channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn add_reaction(message_id: i64, emoji: String) -> Result<ReactionResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::add_reaction(message_id, emoji).await
-        } else {
-            CassetteBackend::add_reaction(message_id, emoji).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::add_reaction(message_id, emoji).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn remove_reaction(message_id: i64, emoji: String) -> Result<ReactionResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::remove_reaction(message_id, emoji).await
-        } else {
-            CassetteBackend::remove_reaction(message_id, emoji).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::remove_reaction(message_id, emoji).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- the direct-message accessors -------------------------------------------
@@ -796,21 +768,15 @@ fn remember_dm_avatars(dms: Vec<Dm>) {
 }
 
 pub async fn list_dms() -> Result<Vec<Dm>, String> {
-    let list = if chat_idea_chat() {
-            IdeaChatBackend::list_dms().await
-        } else {
-            CassetteBackend::list_dms().await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    let list = IdeaChatBackend::list_dms().await
+        .map_err(|e| crate::errors::friendly(&e))?;
     remember_dm_avatars(list.clone());
     Ok(list)
 }
 
 pub async fn start_dm(user_id: i64) -> Result<Dm, String> {
-    let dm = if chat_idea_chat() {
-            IdeaChatBackend::start_dm(user_id).await
-        } else {
-            CassetteBackend::start_dm(user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    let dm = IdeaChatBackend::start_dm(user_id).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     for p in dm.participants.iter() {
         crate::auth::remember_avatar(p.username.as_str(), p.avatar_url.clone());
         crate::auth::remember_avatar_decoration(p.username.as_str(), p.avatar_decoration.clone());
@@ -824,20 +790,14 @@ pub async fn start_dm(user_id: i64) -> Result<Dm, String> {
 /// included), so the caller does NOT append the reply itself — the
 /// [`incoming`] feed renders it.
 pub async fn send_dm_message(channel_id: i64, content: String, sticker_id: Option<i64>) -> Result<DmMessage, String> {
-    let result = if chat_idea_chat() {
-            IdeaChatBackend::send_dm_message(channel_id, content, sticker_id).await
-        } else {
-            CassetteBackend::send_dm_message(channel_id, content, sticker_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    let result = IdeaChatBackend::send_dm_message(channel_id, content, sticker_id).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     Ok(result.message)
 }
 
 pub async fn list_dm_messages(channel_id: i64, limit: Option<i64>) -> Result<Vec<DmMessage>, String> {
-    let history = if chat_idea_chat() {
-            IdeaChatBackend::list_dm_messages(channel_id, limit).await
-        } else {
-            CassetteBackend::list_dm_messages(channel_id, limit).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    let history = IdeaChatBackend::list_dm_messages(channel_id, limit).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     for m in history.iter() {
         crate::auth::remember_avatar(m.author_username.as_str(), m.author_avatar.clone());
         crate::auth::remember_avatar_decoration(m.author_username.as_str(), m.author_decoration.clone());
@@ -846,45 +806,30 @@ pub async fn list_dm_messages(channel_id: i64, limit: Option<i64>) -> Result<Vec
 }
 
 pub async fn create_group_dm(user_ids: Vec<i64>, name: String) -> Result<Dm, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::create_group_dm(user_ids, name).await
-        } else {
-            CassetteBackend::create_group_dm(user_ids, name).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::create_group_dm(user_ids, name).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn add_group_dm_member(dm_id: i64, user_id: i64) -> Result<Dm, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::add_group_dm_member(dm_id, user_id).await
-        } else {
-            CassetteBackend::add_group_dm_member(dm_id, user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::add_group_dm_member(dm_id, user_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn remove_group_dm_member(dm_id: i64, user_id: i64) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::remove_group_dm_member(dm_id, user_id).await
-        } else {
-            CassetteBackend::remove_group_dm_member(dm_id, user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::remove_group_dm_member(dm_id, user_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn rename_group_dm(dm_id: i64, name: String) -> Result<Dm, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::rename_group_dm(dm_id, name).await
-        } else {
-            CassetteBackend::rename_group_dm(dm_id, name).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::rename_group_dm(dm_id, name).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- the friends and blocks accessors ---------------------------------------
 
 pub async fn list_friends() -> Result<FriendList, String> {
-    let list = if chat_idea_chat() {
-            IdeaChatBackend::list_friends().await
-        } else {
-            CassetteBackend::list_friends().await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    let list = IdeaChatBackend::list_friends().await
+        .map_err(|e| crate::errors::friendly(&e))?;
     remember_friend_avatars(list.clone());
     Ok(list)
 }
@@ -909,70 +854,46 @@ fn remember_friend_avatars(list: FriendList) {
 /// Send a friend request, then answer with the actor's refreshed list — the
 /// backend's `FriendChanged` frame only reaches the other user.
 pub async fn send_friend_request(username: String) -> Result<FriendList, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::send_friend_request(username).await
-        } else {
-            CassetteBackend::send_friend_request(username).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    IdeaChatBackend::send_friend_request(username).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     list_friends().await
 }
 
 pub async fn accept_friend_request(user_id: i64) -> Result<FriendList, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::accept_friend_request(user_id).await
-        } else {
-            CassetteBackend::accept_friend_request(user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    IdeaChatBackend::accept_friend_request(user_id).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     list_friends().await
 }
 
 pub async fn decline_or_cancel(user_id: i64) -> Result<FriendList, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::decline_or_cancel(user_id).await
-        } else {
-            CassetteBackend::decline_or_cancel(user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    IdeaChatBackend::decline_or_cancel(user_id).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     list_friends().await
 }
 
 pub async fn remove_friend(user_id: i64) -> Result<FriendList, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::remove_friend(user_id).await
-        } else {
-            CassetteBackend::remove_friend(user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    IdeaChatBackend::remove_friend(user_id).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     list_friends().await
 }
 
 pub async fn list_blocked() -> Result<Vec<BlockedUser>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_blocked().await
-        } else {
-            CassetteBackend::list_blocked().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_blocked().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 /// Block (or, with `block` false, unblock) `user_id`, then answer with the
 /// refreshed blocked list so the message list can re-filter.
 pub async fn set_blocked(user_id: i64, block: bool) -> Result<Vec<BlockedUser>, String> {
     if block {
-        if chat_idea_chat() {
-            IdeaChatBackend::block_user(user_id).await
-        } else {
-            CassetteBackend::block_user(user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+        IdeaChatBackend::block_user(user_id).await
+            .map_err(|e| crate::errors::friendly(&e))?;
     } else {
-        if chat_idea_chat() {
-            IdeaChatBackend::unblock_user(user_id).await
-        } else {
-            CassetteBackend::unblock_user(user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+        IdeaChatBackend::unblock_user(user_id).await
+            .map_err(|e| crate::errors::friendly(&e))?;
     }
-    if chat_idea_chat() {
-            IdeaChatBackend::list_blocked().await
-        } else {
-            CassetteBackend::list_blocked().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_blocked().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- the account accessors --------------------------------------------------
@@ -1085,19 +1006,13 @@ pub async fn set_profile_effect(effect: Option<String>) -> Result<Option<String>
 }
 
 pub async fn notification_settings(server_id: Option<i64>) -> Result<Vec<NotificationSetting>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::notification_settings(server_id).await
-        } else {
-            CassetteBackend::notification_settings(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::notification_settings(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_notification_setting(setting: NotificationSetting) -> Result<NotificationSetting, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_notification_setting(setting).await
-        } else {
-            CassetteBackend::set_notification_setting(setting).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_notification_setting(setting).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn list_server_emoji(server_id: i64) -> Result<Vec<ServerEmoji>, String> {
