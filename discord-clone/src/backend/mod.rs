@@ -506,17 +506,14 @@ impl Gateway {
 // The areas' implementations, with today's server behind them.
 mod messages_impl;
 mod dms_impl;
-mod invites_impl;
 mod realtime;
 mod servers_impl;
 mod social_impl;
-mod account_impl;
 mod notif_impl;
 mod emoji_impl;
 mod stickers_impl;
 mod gif_impl;
 mod search_impl;
-mod members_impl;
 mod roles_impl;
 mod permissions_impl;
 mod voice_impl;
@@ -524,7 +521,6 @@ mod calls;
 mod call_media;
 mod video_feeds;
 mod themes_impl;
-mod instance_impl;
 
 // The SECOND backend's areas, talked to over the idea-chat wire.
 mod idea_chat;
@@ -604,20 +600,13 @@ pub async fn create_invite(
     expires_at: Option<i64>,
     max_uses: Option<i64>,
 ) -> Result<Invite, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::create_invite(server_id, expires_at, max_uses).await
-        } else {
-            CassetteBackend::create_invite(server_id, expires_at, max_uses).await
-        }
+    IdeaChatBackend::create_invite(server_id, expires_at, max_uses).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn redeem_invite(code: String) -> Result<RedeemResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::redeem_invite(code).await
-        } else {
-            CassetteBackend::redeem_invite(code).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::redeem_invite(code).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn create_server(name: String) -> Result<ServerSummary, String> {
@@ -989,11 +978,8 @@ pub async fn set_blocked(user_id: i64, block: bool) -> Result<Vec<BlockedUser>, 
 // --- the account accessors --------------------------------------------------
 
 pub async fn login(username: String, password: String) -> Result<LoginResult, String> {
-    let result = if chat_idea_chat() {
-            IdeaChatBackend::login(username, password).await
-        } else {
-            CassetteBackend::login(username, password).await
-        }.map_err(|e| crate::errors::friendly(&e));
+    let result = IdeaChatBackend::login(username, password).await
+        .map_err(|e| crate::errors::friendly(&e));
     if result.is_ok() {
         capabilities_impl::refresh();
     }
@@ -1001,11 +987,8 @@ pub async fn login(username: String, password: String) -> Result<LoginResult, St
 }
 
 pub async fn signup(username: String, password: String) -> Result<SignupResult, String> {
-    let result = if chat_idea_chat() {
-            IdeaChatBackend::signup(username, password).await
-        } else {
-            CassetteBackend::signup(username, password).await
-        }.map_err(|e| crate::errors::friendly(&e));
+    let result = IdeaChatBackend::signup(username, password).await
+        .map_err(|e| crate::errors::friendly(&e));
     if result.is_ok() {
         capabilities_impl::refresh();
     }
@@ -1051,85 +1034,54 @@ pub async fn resend_code(email: String) -> Result<(), String> {
 }
 
 pub async fn logout() -> Result<LogoutResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::logout().await
-        } else {
-            CassetteBackend::logout().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::logout().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn logout_everywhere() -> Result<LogoutResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::logout_everywhere().await
-        } else {
-            CassetteBackend::logout_everywhere().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::logout_everywhere().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn change_password(current_password: String, new_password: String) -> Result<ChangePasswordResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::change_password(current_password, new_password).await
-        } else {
-            CassetteBackend::change_password(current_password, new_password).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::change_password(current_password, new_password).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn change_username(new_username: String) -> Result<ChangeUsernameResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::change_username(new_username).await
-        } else {
-            CassetteBackend::change_username(new_username).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::change_username(new_username).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn reset_password(token: String, new_password: String) -> Result<String, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::reset_password(token, new_password).await
-        } else {
-            CassetteBackend::reset_password(token, new_password).await
-        }
+    IdeaChatBackend::reset_password(token, new_password).await
         .map(|r| r.username)
         .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_avatar(avatar_url: Option<String>) -> Result<AvatarResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_avatar(avatar_url).await
-        } else {
-            CassetteBackend::set_avatar(avatar_url).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_avatar(avatar_url).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn get_user_profile(user_id: i64, server_id: Option<i64>) -> Result<UserProfile, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::get_user_profile(user_id, server_id).await
-        } else {
-            CassetteBackend::get_user_profile(user_id, server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::get_user_profile(user_id, server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_profile(display_name: String, about: String) -> Result<ProfileFields, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_profile(display_name, about).await
-        } else {
-            CassetteBackend::set_profile(display_name, about).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_profile(display_name, about).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_avatar_decoration(decoration: Option<String>) -> Result<Option<String>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_avatar_decoration(decoration).await
-        } else {
-            CassetteBackend::set_avatar_decoration(decoration).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_avatar_decoration(decoration).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_profile_effect(effect: Option<String>) -> Result<Option<String>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_profile_effect(effect).await
-        } else {
-            CassetteBackend::set_profile_effect(effect).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_profile_effect(effect).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn notification_settings(server_id: Option<i64>) -> Result<Vec<NotificationSetting>, String> {
@@ -1242,11 +1194,8 @@ pub async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i
 // --- members, roles and permissions -----------------------------------------
 
 pub async fn list_members(server_id: i64) -> Result<Vec<MemberInfo>, String> {
-    let members = if chat_idea_chat() {
-            IdeaChatBackend::list_members(server_id).await
-        } else {
-            CassetteBackend::list_members(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))?;
+    let members = IdeaChatBackend::list_members(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))?;
     // The roster is authoritative for avatars: register (or wipe) every row
     // so the member panels, message rows and DMs draw the real image.
     for m in members.iter() {
@@ -1257,35 +1206,23 @@ pub async fn list_members(server_id: i64) -> Result<Vec<MemberInfo>, String> {
 }
 
 pub async fn add_member(server_id: i64, user_id: i64) -> Result<MemberResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::add_member(server_id, user_id).await
-        } else {
-            CassetteBackend::add_member(server_id, user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::add_member(server_id, user_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn remove_member(server_id: i64, user_id: i64) -> Result<MemberResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::remove_member(server_id, user_id).await
-        } else {
-            CassetteBackend::remove_member(server_id, user_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::remove_member(server_id, user_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn ban_member(server_id: i64, user_id: i64, reason: Option<String>) -> Result<MemberResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::ban_member(server_id, user_id, reason).await
-        } else {
-            CassetteBackend::ban_member(server_id, user_id, reason).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::ban_member(server_id, user_id, reason).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn timeout_member(server_id: i64, user_id: i64, duration_secs: i64) -> Result<MemberResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::timeout_member(server_id, user_id, duration_secs).await
-        } else {
-            CassetteBackend::timeout_member(server_id, user_id, duration_secs).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::timeout_member(server_id, user_id, duration_secs).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn server_roles(server_id: i64) -> Result<RolesSnapshot, String> {
@@ -1505,19 +1442,13 @@ pub fn call_volume_state() -> String {
 // --- the instance-store accessors -------------------------------------------
 
 pub async fn instance_info() -> Result<InstanceInfo, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::instance_info().await
-        } else {
-            CassetteBackend::instance_info().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::instance_info().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn get_instance_settings() -> Result<InstanceSettingsResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::get_instance_settings().await
-        } else {
-            CassetteBackend::get_instance_settings().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::get_instance_settings().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_instance_settings(
@@ -1525,35 +1456,23 @@ pub async fn set_instance_settings(
     chat_backend: String,
     idea_chat_url: String,
 ) -> Result<InstanceSettingsResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_instance_settings(call_provider, chat_backend, idea_chat_url).await
-        } else {
-            CassetteBackend::set_instance_settings(call_provider, chat_backend, idea_chat_url).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_instance_settings(call_provider, chat_backend, idea_chat_url).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn test_call_provider(
     call_provider: String,
 ) -> Result<CallTestResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::test_call_provider(call_provider).await
-        } else {
-            CassetteBackend::test_call_provider(call_provider).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::test_call_provider(call_provider).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn claim_instance_admin() -> Result<ClaimAdminResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::claim_instance_admin().await
-        } else {
-            CassetteBackend::claim_instance_admin().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::claim_instance_admin().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn test_chat_backend(idea_chat_url: String) -> Result<ChatTestResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::test_chat_backend(idea_chat_url).await
-        } else {
-            CassetteBackend::test_chat_backend(idea_chat_url).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::test_chat_backend(idea_chat_url).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
