@@ -1,13 +1,15 @@
 //! idea-chat calls: the quic-call relay session this tab drives for a voice
 //! channel — the provider half `call_media` reaches through a
-//! `CallTicket::IdeaChat` (the seam the ticket picks, chosen by the
-//! ticket). Join dials the relay through Nicho's `call-session` with the
-//! signed grant the server minted (pinning the relay's certificate hash from
-//! the run's environment), mute is our mic, deafen is LOCAL ONLY (playback
+//! `CallTicket::IdeaChat`. Join dials the relay through Nicho's
+//! `call-session` with the signed grant the server minted, pinning the
+//! relay's certificate hash from the join ticket (`impl_voice`'s cell),
+//! falling back to the run's environment when the ticket carries none,
+//! mute is our mic, deafen is LOCAL ONLY (playback
 //! gain 0 here, nothing sent), speaking comes from the session's own
 //! detection and the relay's announcements, and the video tiles read the
-//! session's per-participant streams. Grants renew through the backend's
-//! `renew_grant` so a caller the server voided stops getting them.
+//! session's per-participant streams. Grants renew through the idea-chat
+//! server's `renew_grant` verb so a caller the server voided stops getting
+//! them.
 //!
 //! Web-only like the media under it: a native build keeps no session, so
 //! every entry point answers there with a plain no-op.
@@ -27,8 +29,9 @@ use runtime_core::after_ms_detached;
 use runtime_shared::app_env::app_env;
 #[cfg(target_arch = "wasm32")]
 use runtime_shared::time::epoch_millis;
+
 #[cfg(target_arch = "wasm32")]
-use discord_server::voice::RenewGrantInput;
+use crate::backend::idea_chat::{client, impl_voice};
 
 #[cfg(target_arch = "wasm32")]
 use std::cell::Cell;
@@ -130,12 +133,16 @@ pub(crate) fn can_publish(grant: &str) -> bool {
     grant.split('.').nth(3).unwrap_or("").contains('a')
 }
 
-/// The relay's pinned certificate hash for this run (empty: a CA-issued
-/// certificate, which the browser checks the ordinary way). The run's
-/// environment is the browser's own: the server never sees it.
+/// The relay's pinned certificate hash for this dial: the join ticket's when
+/// it carries one (`impl_voice`'s cell), otherwise the run's environment
+/// (empty: a CA-issued certificate, which the browser checks the ordinary
+/// way). The run's environment is the browser's own: the server never sees it.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn relay_cert_hash() -> String {
-    app_env("IDEA_CHAT_RELAY_CERT_HASH").unwrap_or_default().trim().to_string()
+    impl_voice::cert_hash_of(
+        &impl_voice::pinned_cert_hash().unwrap_or_default(),
+        &app_env("IDEA_CHAT_RELAY_CERT_HASH").unwrap_or_default(),
+    )
 }
 
 /// The session's voice settings: the browser's own suppressor on the track,
@@ -175,18 +182,18 @@ pub(crate) fn session_settings() -> Settings {
     }
 }
 
-/// Ask the backend for a fresh grant for `channel_id`: the `call-session`
-/// renews halfway through the current one's life through this callback
-/// rather than a URL, so the server re-checks permissions on every renewal
-/// and a caller it voided simply stops getting them (the session then says
-/// through the control channel, and `on_control` hangs up).
+/// Ask the idea-chat server for a fresh grant for the caller's current call:
+/// the `call-session` renews halfway through the current one's life through
+/// this callback rather than a URL, so the server re-checks permissions on
+/// every renewal and a caller it voided simply stops getting them (the
+/// session then says through the control channel, and `on_control` hangs up).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn renewal_fetch(channel_id: i64) -> Fetch {
+pub(crate) fn renewal_fetch(_channel_id: i64) -> Fetch {
     Rc::new(move || -> Pin<Box<dyn Future<Output = Result<String, String>>>> {
         Box::pin(async move {
-            match discord_server::voice::renew_grant(RenewGrantInput { channel_id }).await {
-                Ok(grant) => Ok(grant),
+            match client::post("renew_grant", vec![]).await {
                 Err(e) => Err(friendly(&e)),
+                Ok(answer) => impl_voice::grant_of(answer),
             }
         })
     })
