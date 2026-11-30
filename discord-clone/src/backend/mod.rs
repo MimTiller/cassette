@@ -71,21 +71,14 @@ pub use discord_server::notification_settings::{
     is_muted,
 };
 pub use discord_server::server_emoji::ServerEmoji;
-pub use discord_server::server_emoji::MAX_PER_SERVER;
 pub use discord_server::stickers::{Sticker, MAX_PER_SERVER as STICKERS_MAX_PER_SERVER};
 pub use discord_server::gifs::GifPage;
-pub use discord_server::gifs::{gif_body, gif_message};
 pub use discord_server::search::SearchResults;
 pub use discord_server::server_settings::{MemberInfo, MemberResult};
 pub use discord_server::server_roles::{RolesSnapshot, CustomRole};
 pub use discord_server::permissions::{Permissions, Target, MyPermissions, Overwrite};
 pub use discord_server::voice::{CallTicket, LeaveVoiceResult, VoiceStateResult};
-pub use discord_server::custom_themes::{
-    CustomTheme,
-    SaveCustomThemeInput,
-    RenameCustomThemeInput,
-    DeleteCustomThemeInput,
-};
+pub use discord_server::custom_themes::CustomTheme;
 
 // --- the interface, by area -------------------------------------------------
 
@@ -505,15 +498,10 @@ impl Gateway {
 
 // The areas' implementations, with today's server behind them.
 mod realtime;
-mod emoji_impl;
-mod stickers_impl;
-mod gif_impl;
-mod search_impl;
 mod voice_impl;
 mod calls;
 mod call_media;
 mod video_feeds;
-mod themes_impl;
 
 // The SECOND backend's areas, talked to over the idea-chat wire.
 mod idea_chat;
@@ -547,35 +535,23 @@ pub fn connect(token: String) -> Gateway {
 // --- the server and channel accessors ---------------------------------------
 
 pub async fn list_custom_themes() -> Result<Vec<CustomTheme>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_custom_themes().await
-        } else {
-            CassetteBackend::list_custom_themes().await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_custom_themes().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn save_custom_theme(name: String, base: String, colors: Vec<String>) -> Result<CustomTheme, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::save_custom_theme(name, base, colors).await
-        } else {
-            CassetteBackend::save_custom_theme(name, base, colors).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::save_custom_theme(name, base, colors).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn rename_custom_theme(from: String, to: String) -> Result<CustomTheme, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::rename_custom_theme(from, to).await
-        } else {
-            CassetteBackend::rename_custom_theme(from, to).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::rename_custom_theme(from, to).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn delete_custom_theme(name: String) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::delete_custom_theme(name).await
-        } else {
-            CassetteBackend::delete_custom_theme(name).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::delete_custom_theme(name).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn list_servers() -> Result<Vec<ServerSummary>, String> {
@@ -977,43 +953,28 @@ pub async fn set_notification_setting(setting: NotificationSetting) -> Result<No
 }
 
 pub async fn list_server_emoji(server_id: i64) -> Result<Vec<ServerEmoji>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_server_emoji(server_id).await
-        } else {
-            CassetteBackend::list_server_emoji(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_server_emoji(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn upload_emoji(server_id: i64, name: String, data_url: String) -> Result<ServerEmoji, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::upload_emoji(server_id, name, data_url).await
-        } else {
-            CassetteBackend::upload_emoji(server_id, name, data_url).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::upload_emoji(server_id, name, data_url).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn rename_emoji(emoji_id: i64, name: String) -> Result<ServerEmoji, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::rename_emoji(emoji_id, name).await
-        } else {
-            CassetteBackend::rename_emoji(emoji_id, name).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::rename_emoji(emoji_id, name).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn delete_emoji(emoji_id: i64) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::delete_emoji(emoji_id).await
-        } else {
-            CassetteBackend::delete_emoji(emoji_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::delete_emoji(emoji_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn list_stickers(server_id: i64) -> Result<Vec<Sticker>, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::list_stickers(server_id).await
-        } else {
-            CassetteBackend::list_stickers(server_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::list_stickers(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn upload_sticker(
@@ -1023,11 +984,8 @@ pub async fn upload_sticker(
     related_emoji: String,
     data_url: String,
 ) -> Result<Sticker, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::upload_sticker(server_id, name, description, related_emoji, data_url).await
-        } else {
-            CassetteBackend::upload_sticker(server_id, name, description, related_emoji, data_url).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::upload_sticker(server_id, name, description, related_emoji, data_url).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn edit_sticker(
@@ -1036,35 +994,23 @@ pub async fn edit_sticker(
     description: String,
     related_emoji: String,
 ) -> Result<Sticker, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::edit_sticker(sticker_id, name, description, related_emoji).await
-        } else {
-            CassetteBackend::edit_sticker(sticker_id, name, description, related_emoji).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::edit_sticker(sticker_id, name, description, related_emoji).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn delete_sticker(sticker_id: i64) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::delete_sticker(sticker_id).await
-        } else {
-            CassetteBackend::delete_sticker(sticker_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::delete_sticker(sticker_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn gif_search(query: String, offset: u32) -> Result<GifPage, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::gif_search(query, offset).await
-        } else {
-            CassetteBackend::gif_search(query, offset).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::gif_search(query, offset).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i64, offset: i64) -> Result<SearchResults, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::search_messages(server_id, query, tz_offset_minutes, offset).await
-        } else {
-            CassetteBackend::search_messages(server_id, query, tz_offset_minutes, offset).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::search_messages(server_id, query, tz_offset_minutes, offset).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- members, roles and permissions -----------------------------------------
