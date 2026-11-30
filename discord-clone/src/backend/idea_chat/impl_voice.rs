@@ -38,6 +38,29 @@ pub(crate) fn clear_pinned_cert_hash() {
     *PINNED_CERT.lock().unwrap() = None;
 }
 
+/// The media failure of the current join, if the dial failed after the server
+/// already put the caller in the call. The join stays good — the server's
+/// answer is the truth — so the message only sits here until the next join or
+/// the leave clears it.
+static MEDIA_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn media_error() -> Option<String> {
+    MEDIA_ERROR.lock().unwrap().clone()
+}
+
+fn set_media_error(value: Option<String>) {
+    *MEDIA_ERROR.lock().unwrap() = value;
+}
+
+/// What a media dial answers: nothing when it connected, its message when it
+/// failed. A failed dial never turns the join itself into an error.
+fn media_outcome(result: Result<(), String>) -> Option<String> {
+    match result {
+        Ok(()) => None,
+        Err(msg) => Some(msg),
+    }
+}
+
 /// The hash to dial with: the ticket's when it carries one, else the
 /// environment's. Both empty means the ordinary certificate check.
 pub(crate) fn cert_hash_of(ticket: &str, env: &str) -> String {
@@ -73,13 +96,13 @@ impl CallApi for IdeaChatBackend {
                 // The server's own grant for this caller's call is what the
                 // media layer dials with: keep the ticket's certificate hash
                 // for `relay_cert_hash`, then point this tab's room at the
-                // relay. A refused grant or an unreachable relay answers with
-                // `call-session`'s own sentence, shown under the voice row.
+                // relay. The server put the caller in the call already, so the
+                // join answers Ok whatever the dial does; a failed dial only
+                // leaves its message in the media-error cell for the UI.
+                set_media_error(None);
                 set_pinned_cert_hash(chat.cert_hash.clone());
                 let ticket = ticket_of(chat);
-                if let Err(msg) = crate::backend::call_media::connect(channel_id, &ticket).await {
-                    return Err(ServerError::Failed(msg.into()));
-                }
+                set_media_error(media_outcome(crate::backend::call_media::connect(channel_id, &ticket).await));
                 Ok(ticket)
             }
         }
@@ -92,6 +115,7 @@ impl CallApi for IdeaChatBackend {
         let world = live::snapshot();
         let was_in = was_in_of(call_channel_of(&world), channel_id);
         clear_pinned_cert_hash();
+        set_media_error(None);
         if !was_in {
             return Ok(LeaveVoiceResult { was_in });
         }
@@ -269,5 +293,24 @@ mod tests {
         assert_eq!(grant_of(answer), Ok("fresh-grant".to_string()));
         let bad = serde_json::Value::Bool(true);
         assert!(grant_of(bad).is_err());
+    }
+
+    #[test]
+    fn a_connected_dial_has_no_media_error_and_a_failed_one_keeps_its_message() {
+        assert_eq!(media_outcome(Ok(())), None);
+        assert_eq!(media_outcome(Err("no microphone".to_string())), Some("no microphone".to_string()));
+    }
+
+    #[test]
+    fn the_media_error_cell_is_set_by_a_failure_and_cleared_by_the_next_join_or_leave() {
+        set_media_error(media_outcome(Err("the relay could not be reached".to_string())));
+        assert_eq!(media_error(), Some("the relay could not be reached".to_string()));
+        // A new join starts fresh, so the stale message is gone before it dials.
+        set_media_error(media_outcome(Ok(())));
+        assert_eq!(media_error(), None);
+        set_media_error(Some("no microphone".to_string()));
+        // The leave clears it too.
+        set_media_error(None);
+        assert_eq!(media_error(), None);
     }
 }
