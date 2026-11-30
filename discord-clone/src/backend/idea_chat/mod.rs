@@ -48,6 +48,11 @@ pub(crate) mod live;
 /// account.
 pub(crate) mod idmap;
 
+/// The browser's call device: its X25519 key kept in browser storage, its
+/// public half registered with the server, and the live ticket opened under
+/// the device id the registration answers.
+pub(crate) mod device;
+
 /// RWND's permission bits ↔ this server's, one table read both ways.
 pub(crate) mod perms_map;
 

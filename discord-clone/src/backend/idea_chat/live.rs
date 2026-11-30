@@ -968,11 +968,19 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
     Why::Retry(failures)
 }
 
-/// `POST /_srv/live_ticket` with `[null]` (the optional device id): a signed
-/// one-connection ticket good for a minute, validated server-side before any
-/// frame is exchanged.
+/// `POST /_srv/live_ticket` with this browser's device id when it has one,
+/// else `[null]` (the optional device id): a signed one-connection ticket
+/// good for a minute, validated server-side before any frame is exchanged.
+/// The device is (re-)registered on every connect, so a reload that lands on
+/// the same account names the same device; a failed registration leaves the
+/// ticket device-less, exactly as before.
 async fn ticket() -> Result<String, ServerError> {
-    client::call_as::<String>("live_ticket", vec![serde_json::Value::Null]).await
+    let device = crate::backend::idea_chat::device::register().await;
+    let arg = match device {
+        Some(id) => client::arg(id),
+        None => serde_json::Value::Null,
+    };
+    client::call_as::<String>("live_ticket", vec![arg]).await
 }
 
 #[cfg(test)]

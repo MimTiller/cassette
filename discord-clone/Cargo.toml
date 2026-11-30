@@ -46,7 +46,7 @@ default = ["calls", "idea-chat"]
 # `idea-chat`: build the second backend — IdeaChatBackend — instead of
 # CassetteBackend. Off by default; with it off the app is byte-for-byte
 # today's build.
-idea-chat = ["dep:chat-model", "dep:idea-state", "dep:serde_json", "dep:serde", "dep:uuid", "dep:net", "calls"]
+idea-chat = ["dep:chat-model", "dep:chat-keys", "dep:idea-state", "dep:serde_json", "dep:serde", "dep:uuid", "dep:net", "calls", "dep:getrandom"]
 
 [dependencies]
 # The platform surface, used by `src/main.rs` only. It carries whatever
@@ -149,6 +149,14 @@ credentials = { version = "=1.5.3", registry = "idealyst" }
 # is a workspace whose members live in `crates/<name>` — cargo resolves
 # each member by name from the git URL, so no subdirectory key is needed.
 chat-model = { git = "https://github.com/MimTiller/idea-chat", rev = "de6e2e6e3694d29c806b39548f75d0fae990f198", optional = true }
+# Device keys (the same pinned workspace member): the browser's X25519 half,
+# so `register_device` and the live ticket can name a device. Its base64,
+# zeroize and rand-core-family deps are the same instances the app already
+# locks, so no duplicate crate is pulled.
+chat-keys = { git = "https://github.com/MimTiller/idea-chat", rev = "de6e2e6e3694d29c806b39548f75d0fae990f198", optional = true }
+# 32 bytes for a fresh device key: already in the lock (0.2.17, the only
+# version pulled) with its `js` feature for the wasm target.
+getrandom = { version = "0.2", features = ["js"], optional = true }
 # The reducer's frame enums (`Down`/`Up`/`Cursor`) that chat-model re-exports as
 # its `idea_state` dep — pulled at the SAME pinned rev, so it is the identical
 # crate instance chat-model already links (shared git cache; no new download).
