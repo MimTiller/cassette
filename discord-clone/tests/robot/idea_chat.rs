@@ -2541,3 +2541,75 @@ fn people_in_a_voice_channel_appear_live_for_everyone(_app: &mut App) {
     assert!(eventually(20, || !roster_shows(&mut browser_b.app, &handle)),
         "A still drew for B after leaving the call");
 }
+
+// ---- voice join and leave from the sidebar --------------------------------
+
+// The joining half of voice: the sidebar row's click rides the call verbs
+// through the app's own backend (`impl_voice.rs`), so a join and a leave
+// happen as the user sees them, and the roster the previous row proved
+// must follow both. The headless browsers run with the fake media devices
+// (the robot Chrome wrapper passes --use-fake-device/--use-fake-ui), so no
+// microphone prompt blocks the click path; the media layer's own dial may
+// error after the join, and the join must stay joined through that.
+
+#[robot_test(suites = idea_chat)]
+fn a_voice_channel_can_be_joined_and_left_from_the_sidebar(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-join-a");
+    let mut browser_b = open_chat_browser("chat-join-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Join Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // The voice channel every fresh server seeds.
+    let lounge = db_row(&format!(
+        "select c.id from channels c join spaces s on s.id = c.space_id where s.name = {} and c.name = 'lounge'",
+        q(&server)));
+    assert!(!lounge.is_empty(), "the fresh server seeded no lounge voice channel");
+
+    // The capability flip: with the call verbs live, a voice row no longer
+    // says voice is off.
+    assert_eq!(browser_a.app.text("voice is not enabled").count(), 0, "A's voice row still says voice is not enabled");
+    assert_eq!(browser_b.app.text("voice is not enabled").count(), 0, "B's voice row still says voice is not enabled");
+
+    // A's browser must have registered its call device (the click path needs
+    // it), so poll the row the connect writes before clicking.
+    let device_of_a = || db_row(&format!(
+        "select id from devices where user_id = (select id from users where email = {})",
+        q(&a.email)));
+    assert!(eventually(20, || !device_of_a().is_empty()), "A's browser registered no call device");
+
+    let roster_shows = |app: &mut App, needle: &str| {
+        app.text(needle).within(Selector::test_id("voice-user")).count() > 0
+    };
+    let live_call_count = || db_row(&format!(
+        "select count(*) from call_rooms where channel_id = {} and ended_at is null",
+        q(&lounge)));
+    let call_has_a = || db_row(&format!(
+        "select count(*) from call_rooms where channel_id = {} and participants @> array[({})::uuid]",
+        q(&lounge),
+        q(&db_row(&format!("select id from users where email = {}", q(&a.email))))));
+
+    // A clicks the lounge voice row: the app posts join_call and the row
+    // shows the join; the database carries the call with A in its
+    // participants, and both browsers draw A under the row.
+    browser_a.app.test_id("live-voice-row").click();
+    assert!(eventually(20, || live_call_count() == "1"), "A's click made no live call in the database");
+    assert_eq!(call_has_a(), "1", "the live call does not name A as a participant");
+    let handle = a.handle.clone();
+    assert!(eventually(20, || roster_shows(&mut browser_b.app, &handle)),
+        "B never saw A under the lounge row after A's click");
+    assert!(roster_shows(&mut browser_a.app, &handle), "A's own roster row never drew A");
+    shot(&mut browser_b.app, "chat-voice-join-click");
+
+    // A clicks the same row again: the app posts leave_call, the call ends
+    // in the database and the roster shows nobody.
+    browser_a.app.test_id("live-voice-row").click();
+    assert!(eventually(20, || live_call_count() == "0"), "A's second click left no ended call path: a live call still runs");
+    assert!(eventually(20, || !roster_shows(&mut browser_b.app, &handle)),
+        "A still drew for B after clicking out of the channel");
+    assert!(!roster_shows(&mut browser_a.app, &handle), "A's own row never cleared after leaving");
+    shot(&mut browser_a.app, "chat-voice-leave-click");
+}
