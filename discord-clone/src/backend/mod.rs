@@ -344,55 +344,6 @@ pub trait InstanceApi {
 /// above for this type.
 pub struct IdeaChatBackend;
 
-/// THE ONE SWITCH POINT is now runtime: both backends compile into every
-/// build, and each accessor below runs its call against the
-/// implementation picked at app start from `instance_info.chat_backend`
-/// (swapped live when an instance admin saves a new chat backend).
-/// The storage namespace and key for the persisted chat-backend pick —
-/// a startup config, like the session identity entries in `crate::auth`.
-const CHAT_BACKEND_NS: &str = "discord-clone:chat";
-const CHAT_BACKEND_KEY: &str = "chat_backend";
-
-static CHAT_IDEA_CHAT: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
-
-/// Pick the chat backend every accessor below runs against: `true` speaks
-/// the idea-chat server (the default: the RWND server is legacy), `false` this RWND server. Startup config like
-/// the server base URL, so a process-wide flag, not reactive app state.
-/// Re-apply the persisted startup choice: the flag must exist BEFORE
-/// `connect` runs at app start, so the flavor comes from the storage
-/// entry the last `choose_chat_backend` wrote — a browser reload onto a
-/// server whose backend just switched picks the right socket with no
-/// server round-trip. A save's choice lands here; the saved-but-not-yet-
-/// applied switch shows through the instance-info seed at login.
-pub fn install_chat_backend_choice() {
-    // The RWND server is gone, so a pick persisted while it was alive (a
-    // browser that last spoke to it stored "rwnd") must not win: it would
-    // send every call, `instance_info` included, down the dead wire and
-    // never correct itself. idea-chat is the only backend a build speaks.
-    choose_chat_backend(true);
-}
-
-/// Persist the startup choice beside the flag so the next page load sees it.
-pub fn choose_chat_backend(idea_chat: bool) {
-    CHAT_IDEA_CHAT
-        .get_or_init(
-            || std::sync::atomic::AtomicBool::new(true)
-        )
-        .store(idea_chat, std::sync::atomic::Ordering::SeqCst);
-    let store = storage::platform_storage(CHAT_BACKEND_NS);
-    let name = if idea_chat { "idea-chat".to_string() } else { "rwnd".to_string() };
-    let _ = store.set_now(&CHAT_BACKEND_KEY, &name);
-}
-
-/// The active choice, read by every accessor below.
-pub fn chat_idea_chat() -> bool {
-    CHAT_IDEA_CHAT
-        .get_or_init(
-            || std::sync::atomic::AtomicBool::new(true)
-        )
-        .load(std::sync::atomic::Ordering::SeqCst)
-}
-
 // --- the capability report --------------------------------------------------
 
 pub(crate) mod capabilities_impl;

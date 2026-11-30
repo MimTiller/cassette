@@ -252,9 +252,9 @@ pub async fn sign_up(username: &str, password: &str) -> Result<i64, String> {
 }
 
 // The email-code half of the seam: only the idea-chat provider has one, so
-// the login screen calls these when `crate::backend::chat_idea_chat()` holds
-// and the built-in screens never reach them. The answer types mirror the
-// backend accessors' (strings are already user-facing messages).
+// the login screen always calls these and the built-in screens never reach
+// them. The answer types mirror the backend accessors' (strings are already
+// user-facing messages).
 
 /// Create an account with an email, password, handle and display name.
 /// Answers the email the verification code went to — the caller then shows
