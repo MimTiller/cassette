@@ -67,26 +67,6 @@ pub struct Capabilities {
     pub profile_effects: bool,
 }
 
-/// What today's `discord-server` can do: every feature the screens ship
-/// against — server search, server-fetched link previews, the GIF service,
-/// custom emoji, stickers, named roles, invite codes, the per-account theme
-/// store, and idea-chat voice. Nothing encrypted: `e2ee` is false.
-pub(crate) const CASSETTE_CAPABILITIES: Capabilities = Capabilities {
-    search: SearchSource::Server,
-    link_previews: LinkPreviewSource::Server,
-    e2ee: false,
-    voice: VoiceProvider::IdeaChat,
-    custom_emoji: true,
-    stickers: true,
-    themes_sync: true,
-    gifs: true,
-    roles: true,
-    invites: true,
-    pins: true,
-    private_channels: true,
-    profile_effects: true,
-};
-
 /// The seam-level capability trait: the active backend answers what it
 /// offers, synchronously.
 pub trait CapabilitiesApi {
@@ -97,13 +77,6 @@ pub trait CapabilitiesApi {
 /// all — the control is not a broken button, the row says why.
 pub(crate) const VOICE_NOT_ENABLED: &str = "voice is not enabled on this server";
 
-impl CapabilitiesApi for CassetteBackend {
-    fn capabilities() -> Capabilities {
-        CASSETTE_CAPABILITIES
-    }
-}
-
-#[cfg(feature = "idea-chat")]
 impl CapabilitiesApi for IdeaChatBackend {
     fn capabilities() -> Capabilities {
         Capabilities {
@@ -160,11 +133,7 @@ pub(crate) fn install() {
 
 /// The active backend's own report (uncached): the seed and the refresh.
 pub(crate) fn report() -> Capabilities {
-    if chat_idea_chat() {
-        IdeaChatBackend::capabilities()
-    } else {
-        CassetteBackend::capabilities()
-    }
+    IdeaChatBackend::capabilities()
 }
 
 /// The report's signal for UI sites: read `.get()` (or a field) inside a
@@ -311,24 +280,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cassette_reports_the_full_feature_set() {
-        let caps = CassetteBackend::capabilities();
-        assert_eq!(caps.search == SearchSource::Server, true);
-        assert_eq!(caps.link_previews == LinkPreviewSource::Server, true);
-        assert_eq!(caps.e2ee, false);
-        assert_eq!(caps.voice == VoiceProvider::IdeaChat, true);
+    fn the_base_report_is_the_full_idea_chat_set() {
+        let caps = IdeaChatBackend::capabilities();
+        assert_eq!(caps.search == SearchSource::OnDevice, true);
+        assert_eq!(caps.link_previews == LinkPreviewSource::None, true);
+        assert_eq!(caps.e2ee, true);
+        assert_eq!(caps.voice == VoiceProvider::None, true);
         assert_eq!(caps.custom_emoji, true);
         assert_eq!(caps.stickers, true);
-        assert_eq!(caps.themes_sync, true);
+        assert_eq!(caps.themes_sync, false);
         assert_eq!(caps.gifs, true);
         assert_eq!(caps.roles, true);
         assert_eq!(caps.invites, true);
         assert_eq!(caps.pins, true);
-        assert_eq!(caps.private_channels, true);
+        assert_eq!(caps.private_channels, false);
         assert_eq!(caps.profile_effects, true);
     }
 
-    #[cfg(feature = "idea-chat")]
     #[test]
     fn ideachat_reports_the_encrypted_wire_set() {
         let caps = IdeaChatBackend::capabilities();
@@ -345,23 +313,23 @@ mod tests {
 
     #[test]
     fn an_override_flips_named_fields_only() {
-        let forced = apply_override(CassetteBackend::capabilities(), "gifs=false e2ee=true private_channels=false".to_string());
+        let forced = apply_override(IdeaChatBackend::capabilities(), "gifs=false e2ee=false private_channels=true".to_string());
         assert_eq!(forced.gifs, false);
-        assert_eq!(forced.e2ee, true);
+        assert_eq!(forced.e2ee, false);
         assert_eq!(forced.roles, true);
-        assert_eq!(forced.private_channels, false);
+        assert_eq!(forced.private_channels, true);
     }
 
     #[test]
     fn a_bad_or_unknown_clause_keeps_the_previous_value() {
-        let forced = apply_override(CassetteBackend::capabilities(), "gifs=maybe nonsense=1 e2ee=".to_string());
+        let forced = apply_override(IdeaChatBackend::capabilities(), "gifs=maybe nonsense=1 e2ee=".to_string());
         assert_eq!(forced.gifs, true);
-        assert_eq!(forced.e2ee, false);
+        assert_eq!(forced.e2ee, true);
     }
 
     #[test]
     fn repeated_clauses_last_one_wins() {
-        let forced = apply_override(CassetteBackend::capabilities(), "gifs=false gifs=true".to_string());
+        let forced = apply_override(IdeaChatBackend::capabilities(), "gifs=false gifs=true".to_string());
         assert_eq!(forced.gifs, true);
     }
 

@@ -1,9 +1,7 @@
-//! The SECOND backend: RWND's UI, talked to over the idea-chat wire instead
-//! of today's discord-server. Built ONLY with the `idea-chat` cargo feature;
-//! the switch point in the parent (`crate::backend`) picks
-//! [`IdeaChatBackend`] over `CassetteBackend` when the feature is on, so
-//! every area trait above gains a second impl here and the accessors,
-//! Gateway verbs, and event stream recompile against it with no UI change.
+//! The backend: the app's UI, talked to over the idea-chat wire (see
+//! `docs/idea-chat-wire.md`). Built with the `idea-chat` cargo feature;
+//! every area trait above is implemented here and the accessors,
+//! Gateway verbs, and event stream compile against it with no UI change.
 //!
 //! Everything here speaks the wire format documented in
 //! `docs/idea-chat-wire.md`: `POST /_srv/<fn>` with a JSON array of the

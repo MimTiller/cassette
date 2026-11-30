@@ -4,12 +4,9 @@
 //! Postgres database the wrapper creates and drops — and drive it through
 //! their robot relays like every other module. `users::open_At`
 //! opens a browser on the chat server's own origin, so the app's same-origin
-//! RPCs and live socket land on the chat wire; its init script seeds the
-//! persisted chat-backend pick (`discord-clone:chat:chat_backend =
-//! "idea-chat"`), the storage entry `install_chat_backend_choice` reads at
-//! startup — the same localStorage write the instance settings' Chat
-//! Backend page makes, so these rows run the app on idea-chat exactly as a
-//! user who switched backends would.
+//! RPCs and live socket land on the chat wire. idea-chat is the app's only
+//! backend, so these rows run the app on the chat server exactly as a user
+//! would.
 //!
 //! Ported from tools/rwnd-idea-chat-flows.js (the hand-rolled playwright
 //! script this module replaces), cases a–i: sign in, create a server and

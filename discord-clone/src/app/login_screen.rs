@@ -219,40 +219,10 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
         let email = email.clone();
         let code = code.clone();
         move || {
-            let name = username.get();
             let pw = password.get();
-            if crate::backend::chat_idea_chat() {
-                let who = email.get();
-                if who.trim().is_empty() || pw.trim().is_empty() {
-                    error.set("Email and password are required.".to_string());
-                    return;
-                }
-                if busy.get() {
-                    return;
-                }
-                error.set(String::new());
-                notice.set(String::new());
-                busy.set(true);
-                runtime_core::spawn_then_in(&root, async move { crate::identity::sign_in_email(&who, &pw).await }, move |result| {
-                    match result {
-                        // The server's "unverified" refusal sent a fresh
-                        // code: move the form to the code step for it.
-                        Ok(false) => {
-                            screen.set(Screen::VerifyEmail);
-                            password.set(String::new());
-                            confirm.set(String::new());
-                            code.set(String::new());
-                            notice.set("We sent a new code to your email. Enter it to finish signing in.".to_string());
-                        }
-                        Ok(true) => authed.set(true),
-                        Err(message) => error.set(message),
-                    }
-                    busy.set(false);
-                });
-                return;
-            }
-            if name.trim().is_empty() || pw.trim().is_empty() {
-                error.set("Username and password are required.".to_string());
+            let who = email.get();
+            if who.trim().is_empty() || pw.trim().is_empty() {
+                error.set("Email and password are required.".to_string());
                 return;
             }
             // Enter can submit while a request is in flight; the button can't.
@@ -262,9 +232,18 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             error.set(String::new());
             notice.set(String::new());
             busy.set(true);
-            runtime_core::spawn_then_in(&root, async move { crate::identity::sign_in(&name, &pw).await }, move |result| {
+            runtime_core::spawn_then_in(&root, async move { crate::identity::sign_in_email(&who, &pw).await }, move |result| {
                 match result {
-                    Ok(_) => authed.set(true),
+                    // The server's "unverified" refusal sent a fresh
+                    // code: move the form to the code step for it.
+                    Ok(false) => {
+                        screen.set(Screen::VerifyEmail);
+                        password.set(String::new());
+                        confirm.set(String::new());
+                        code.set(String::new());
+                        notice.set("We sent a new code to your email. Enter it to finish signing in.".to_string());
+                    }
+                    Ok(true) => authed.set(true),
                     Err(message) => error.set(message),
                 }
                 busy.set(false);
@@ -275,7 +254,6 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
     // `auth::signup`, which creates the account and logs it in.
     let do_signup = {
         let root = crate::app::root_alive();
-        let authed = authed.clone();
         let busy = busy.clone();
         let screen = screen.clone();
         let email = email.clone();
@@ -283,41 +261,9 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
         move || {
             let name = username.get();
             let pw = password.get();
-            if crate::backend::chat_idea_chat() {
-                let who = email.get();
-                if who.trim().is_empty() || pw.trim().is_empty() {
-                    error.set("Pick an email and a password.".to_string());
-                    return;
-                }
-                if pw != confirm.get() {
-                    error.set("The passwords don't match.".to_string());
-                    return;
-                }
-                if busy.get() {
-                    return;
-                }
-                error.set(String::new());
-                busy.set(true);
-                // The username doubles as the handle and the display name.
-                runtime_core::spawn_then_in(&root, async move { crate::identity::sign_up_email(&who, &pw, &name, &name).await }, move |result| {
-                    match result {
-                        // The account exists but waits on its code: the
-                        // answer is the email the code went to.
-                        Ok(_) => {
-                            screen.set(Screen::VerifyEmail);
-                            password.set(String::new());
-                            confirm.set(String::new());
-                            code.set(String::new());
-                            notice.set("Check your email: we sent a code that works for fifteen minutes.".to_string());
-                        }
-                        Err(message) => error.set(message),
-                    }
-                    busy.set(false);
-                });
-                return;
-            }
-            if name.trim().is_empty() || pw.trim().is_empty() {
-                error.set("Pick a username and a password.".to_string());
+            let who = email.get();
+            if who.trim().is_empty() || pw.trim().is_empty() {
+                error.set("Pick an email and a password.".to_string());
                 return;
             }
             if pw != confirm.get() {
@@ -329,9 +275,18 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             }
             error.set(String::new());
             busy.set(true);
-            runtime_core::spawn_then_in(&root, async move { crate::identity::sign_up(&name, &pw).await }, move |result| {
+            // The username doubles as the handle and the display name.
+            runtime_core::spawn_then_in(&root, async move { crate::identity::sign_up_email(&who, &pw, &name, &name).await }, move |result| {
                 match result {
-                    Ok(_) => authed.set(true),
+                    // The account exists but waits on its code: the
+                    // answer is the email the code went to.
+                    Ok(_) => {
+                        screen.set(Screen::VerifyEmail);
+                        password.set(String::new());
+                        confirm.set(String::new());
+                        code.set(String::new());
+                        notice.set("Check your email: we sent a code that works for fifteen minutes.".to_string());
+                    }
                     Err(message) => error.set(message),
                 }
                 busy.set(false);
@@ -480,10 +435,8 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             let is_signup = current == Screen::SignUp;
             let is_reset = current == Screen::Reset;
             let is_verify = current == Screen::VerifyEmail;
-            // In idea-chat mode the account is keyed by an email, so both the
-            // log-in and the sign-up form show one, and the code step keys on
-            // it too.
-            let ic = crate::backend::chat_idea_chat();
+            // The account is keyed by an email, so both the log-in and the
+            // sign-up form show one, and the code step keys on it too.
 
             let tab = |label: &str, target: Screen, test_id: &'static str| {
                 let active = target == current;
@@ -536,11 +489,7 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
 
             let (heading, sub) = match current {
                 Screen::LogIn => ("Welcome back!", "We're so excited to see you again!"),
-                Screen::SignUp => ("Create an account", if ic {
-                        "Pick an email and a password to join."
-                    } else {
-                        "Pick a username and password to join."
-                    }),
+                Screen::SignUp => ("Create an account", "Pick an email and a password to join."),
                 Screen::Reset => ("Choose a new password", "This link works once."),
                 Screen::VerifyEmail => ("Check your email", "Enter the code we sent to your email to finish."),
             };
@@ -555,12 +504,12 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
                     }) { note }
                 }
             });
-            let username_label: String = if ic && current == Screen::LogIn {
+            let username_label: String = if current == Screen::LogIn {
                 "Email".to_string()
             } else {
                 "Username".to_string()
             };
-            let username_el = (is_signup || (current == Screen::LogIn && !ic)).then(|| {
+            let username_el = is_signup.then(|| {
                 ui! {
                     view(style = StyleRules {
                         align_self: Some(AlignSelf::Stretch),
@@ -609,28 +558,25 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
                     }
                 }
             });
-            // Idea-chat: an Email field, shown on every step of the flow —
-            // the first field of the log-in form, the sign-up form, and the
-            // code step.
-            let email_el = ic.then(|| {
-                ui! {
-                    view(style = StyleRules {
-                        align_self: Some(AlignSelf::Stretch),
-                        flex_direction: Some(FlexDirection::Column),
-                        ..Default::default()
-                    }) {
-                        text(style = label_style.clone()) { "Email".to_string() }
-                        text_input(
-                            value = email,
-                            test_id = "login-email-field",
-                            on_change = on_email_change,
-                            placeholder = "you@example.com",
-                            style = field_style.clone(),
-                        )
-                        .on_key_down(on_enter())
-                    }
+            // The Email field, shown on every step of the flow — the first
+            // field of the log-in form, the sign-up form, and the code step.
+            let email_el = ui! {
+                view(style = StyleRules {
+                    align_self: Some(AlignSelf::Stretch),
+                    flex_direction: Some(FlexDirection::Column),
+                    ..Default::default()
+                }) {
+                    text(style = label_style.clone()) { "Email".to_string() }
+                    text_input(
+                        value = email,
+                        test_id = "login-email-field",
+                        on_change = on_email_change,
+                        placeholder = "you@example.com",
+                        style = field_style.clone(),
+                    )
+                    .on_key_down(on_enter())
                 }
-            });
+            };
             // Idea-chat's code step: the code the server emailed, entered
             // against the email above.
             let code_el = is_verify.then(|| {
@@ -810,9 +756,7 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
                     if let Some(el) = username_hint {
                         el
                     }
-                    if let Some(el) = email_el {
-                        el
-                    }
+                    email_el
                     if let Some(el) = password_el {
                         el
                     }

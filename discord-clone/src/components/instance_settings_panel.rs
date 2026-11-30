@@ -124,8 +124,8 @@ const PROVIDER_NONE: u32 = 0;
 const PROVIDER_IDEA_CHAT: u32 = 1;
 
 /// The chat-backend picker's indexes.
-const CHAT_RWND: u32 = 0;
-const CHAT_IDEA_CHAT: u32 = 1;
+const CHAT_PICK_RWND: u32 = 0;
+const CHAT_PICK_IDEA: u32 = 1;
 
 fn provider_index(name: &str) -> u32 {
     if name == "idea-chat".to_string() {
@@ -136,7 +136,7 @@ fn provider_index(name: &str) -> u32 {
 }
 
 fn chat_index(name: &str) -> u32 {
-    if name == "idea-chat".to_string() { CHAT_IDEA_CHAT } else { CHAT_RWND }
+    if name == "idea-chat".to_string() { CHAT_PICK_IDEA } else { CHAT_PICK_RWND }
 }
 
 /// Picker index -> the provider name the backend stores.
@@ -150,7 +150,7 @@ fn provider_name(i: u32) -> String {
 
 /// Picker index -> the chat-backend name the backend stores.
 fn chat_name(i: u32) -> String {
-    if i == CHAT_IDEA_CHAT { "idea-chat".to_string() } else { "rwnd".to_string() }
+    if i == CHAT_PICK_IDEA { "idea-chat".to_string() } else { "rwnd".to_string() }
 }
 
 /// The entry gate as a signal, for the User Settings sidebar row.
@@ -359,7 +359,7 @@ pub fn InstanceSettingsPanel() -> Element {
         if let Some(v) = sv.get() {
             chatb.set(chat_index(v.chat_backend.as_str()))
         } else {
-            chatb.set(CHAT_RWND)
+            chatb.set(CHAT_PICK_RWND)
         }
         dirty_s.set(false);
     };
@@ -456,8 +456,8 @@ pub fn InstanceSettingsPanel() -> Element {
 
                 // The secret's state line: never the value — the tail confirms.
                 let chat_on_pick = Rc::new(move |_idx: u32| { mark_dirty(); });
-                let chat_rwnd_row = crate::settings_suite::option_row("Built-in RWND server", CHAT_RWND, chatb.clone(), chat_on_pick.clone());
-                let chat_idea_row = crate::settings_suite::option_row("idea-chat server", CHAT_IDEA_CHAT, chatb.clone(), chat_on_pick);
+                let chat_rwnd_row = crate::settings_suite::option_row("Built-in RWND server", CHAT_PICK_RWND, chatb.clone(), chat_on_pick.clone());
+                let chat_idea_row = crate::settings_suite::option_row("idea-chat server", CHAT_PICK_IDEA, chatb.clone(), chat_on_pick);
                 let idea_line = ui! {
                     view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(6.0)), ..Default::default() }) {
                         text_field_id(idea_s.clone(), "inst-idea-input", "idea-chat server URL", input_style.clone())
