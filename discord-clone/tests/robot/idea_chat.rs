@@ -2451,3 +2451,39 @@ fn roles_can_be_reordered_with_the_arrows(_app: &mut App) {
 
     shot(&mut browser.app, "chat-roles-reordered");
 }
+
+
+#[robot_test(suites = idea_chat)]
+fn a_browser_registers_one_call_device_and_keeps_it_across_a_reload(_app: &mut App) {
+    // The app gives each browser a device: the key lives in browser storage,
+    // its public half is registered on the first connect, and a reload
+    // re-registers the SAME device rather than making a second one.
+    let (a, _b) = crew();
+    let mut browser_a = open_chat_browser("chat-device-a");
+    a.sign_chat_in(&mut browser_a.app);
+
+    let device_count = || {
+        db_row(&format!(
+            "select count(*) from devices where user_id = (select id from users where email = {})",
+            q(&a.email)
+        ))
+    };
+    assert!(eventually(20, || device_count() == "1"), "the sign-in registered no device for the account");
+    let key = db_row(&format!(
+        "select public_key from devices where user_id = (select id from users where email = {})",
+        q(&a.email)
+    ));
+
+    // A reload keeps the stored key: the same device, not a new row.
+    browser_a.app.load_url(&chat_base());
+    assert!(eventually(20, || browser_a.app.text("Online").count() > 0), "the reload did not sign A in again");
+    assert_eq!(device_count(), "1", "the reload registered a second device");
+    assert_eq!(
+        db_row(&format!(
+            "select public_key from devices where user_id = (select id from users where email = {})",
+            q(&a.email)
+        )),
+        key,
+        "the reload made a different device instead of reusing the stored key"
+    );
+}
