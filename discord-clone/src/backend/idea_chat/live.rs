@@ -802,6 +802,32 @@ pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, pur
 
 // --- the live connection itself -----------------------------------------
 
+/// A proxy (Cloudflare on prod) closes a live socket after about 100 s of
+/// silence, so the connection must say "still here" before the gap: one
+/// `Up::Ping` per this interval, which the server answers with `Down::Pong`.
+pub(crate) const KEEPALIVE_SECS: u64 = 25;
+
+/// True once `idle_ms` have passed since the last time this side spoke.
+fn keepalive_due(idle_ms: u64) -> bool {
+    idle_ms >= KEEPALIVE_SECS * 1000
+}
+
+/// One tick per second, re-arming itself because a dropped `after_ms` handle
+/// cancels. A Ping goes out when the gap reaches the interval; the chain ends
+/// when the scope goes or the receive loop closes the socket (`status` is no
+/// longer `Open`).
+fn keepalive_tick(tx: SocketSender<Up>, status: Signal<SocketStatus>, alive: ScopeAlive, mut last_spoke: u64) {
+    if !alive.get() || status.get() != SocketStatus::Open {
+        return;
+    }
+    let now = runtime_shared::time::epoch_millis() as u64;
+    if keepalive_due(now - last_spoke) {
+        let _ = tx.send(Up::Ping);
+        last_spoke = now;
+    }
+    runtime_core::after_ms_detached(1_000, move || keepalive_tick(tx, status, alive, last_spoke));
+}
+
 /// Open the second backend's stream: `live_ticket` → `/_srv/_ws/live?args=<hex
 /// of [ticket]>`, then keep the reducer state and translate every applied
 /// event into `WsServerMsg` deliveries — mirroring `server::use_socket`'s own
@@ -840,8 +866,16 @@ pub(crate) fn connect(_token: String) -> GatewayHandle {
                             tx.close();
                             return;
                         }
-                        sender.set_always(Some(tx));
+                        sender.set_always(Some(tx.clone()));
                         status.set_always(SocketStatus::Open);
+                        // Scheduled, not called inline: the status write is staged by this
+                        // poll and commits after it returns, so a tick run in the same poll
+                        // would still read `Connecting` and stop. A detached timer runs after
+                        // the flush, and each tick re-arms itself.
+                        runtime_core::after_ms_detached(0, {
+                            let keepalive_alive = alive.clone();
+                            move || keepalive_tick(tx, status, keepalive_alive, runtime_shared::time::epoch_millis() as u64)
+                        });
                         while let Some(res) = sock.recv().await {
                             if !alive.get() {
                                 return;
@@ -897,6 +931,14 @@ async fn ticket() -> Result<String, ServerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keepalive_ping_is_due_after_the_interval_and_not_before() {
+        assert_eq!(KEEPALIVE_SECS, 25);
+        assert_eq!(keepalive_due(24_999), false);
+        assert_eq!(keepalive_due(25_000), true);
+        assert_eq!(keepalive_due(100_000), true);
+    }
     use chat_model::{Id, User, Message, Presence, MessageKind, Relation, Me, Status};
     use chat_model::live::{Event, State};
     use chat_model::{Channel, ChannelKind, Role, Space, Member};
