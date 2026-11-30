@@ -497,8 +497,6 @@ impl Gateway {
 }
 
 // The areas' implementations, with today's server behind them.
-mod realtime;
-mod voice_impl;
 mod calls;
 mod call_media;
 mod video_feeds;
@@ -525,11 +523,7 @@ pub fn install_idea_chat_config() {
 /// Open the realtime stream: the signed session token authenticates the
 /// connect (an empty token gets no working socket).
 pub fn connect(token: String) -> Gateway {
-    if chat_idea_chat() {
-            IdeaChatBackend::connect(token)
-        } else {
-            CassetteBackend::connect(token)
-        }
+    IdeaChatBackend::connect(token)
 }
 
 // --- the server and channel accessors ---------------------------------------
@@ -1167,27 +1161,18 @@ pub async fn set_everyone_permissions(server_id: i64, permissions: Permissions) 
 // --- the call accessors ------------------------------------------------------
 
 pub async fn join_voice(channel_id: i64) -> Result<CallTicket, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::join_voice(channel_id).await
-        } else {
-            CassetteBackend::join_voice(channel_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::join_voice(channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn leave_voice(channel_id: i64) -> Result<LeaveVoiceResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::leave_voice(channel_id).await
-        } else {
-            CassetteBackend::leave_voice(channel_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::leave_voice(channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn voice_state(channel_id: i64) -> Result<VoiceStateResult, String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::voice_state(channel_id).await
-        } else {
-            CassetteBackend::voice_state(channel_id).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::voice_state(channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn set_voice_flags(
@@ -1197,11 +1182,8 @@ pub async fn set_voice_flags(
     camera: bool,
     screen_share: bool,
 ) -> Result<(), String> {
-    if chat_idea_chat() {
-            IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
-        } else {
-            CassetteBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
-        }.map_err(|e| crate::errors::friendly(&e))
+    IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- per-person local volume (LOCAL ONLY, no server call) -------------------
