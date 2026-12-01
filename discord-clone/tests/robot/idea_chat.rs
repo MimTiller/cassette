@@ -2528,7 +2528,7 @@ fn people_in_a_voice_channel_appear_live_for_everyone(_app: &mut App) {
     // join_call takes A's device: A's browser registered it when its live
     // socket connected, so poll the row the connect writes.
     let device_of_a = || db_row(&format!(
-        "select id from devices where user_id = (select id from users where email = {})",
+        "select device_id from connections where user_id = (select id from users where email = {}) and device_id is not null order by connected_at desc limit 1",
         q(&a.email)));
     assert!(eventually(20, || !device_of_a().is_empty()), "A's browser registered no call device");
 
@@ -2589,7 +2589,7 @@ fn a_voice_channel_can_be_joined_and_left_from_the_sidebar(_app: &mut App) {
     // A's browser must have registered its call device (the click path needs
     // it), so poll the row the connect writes before clicking.
     let device_of_a = || db_row(&format!(
-        "select id from devices where user_id = (select id from users where email = {})",
+        "select device_id from connections where user_id = (select id from users where email = {}) and device_id is not null order by connected_at desc limit 1",
         q(&a.email)));
     assert!(eventually(20, || !device_of_a().is_empty()), "A's browser registered no call device");
 
