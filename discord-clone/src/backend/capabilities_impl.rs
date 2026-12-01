@@ -80,13 +80,12 @@ pub(crate) const VOICE_NOT_ENABLED: &str = "voice is not enabled on this server"
 impl CapabilitiesApi for IdeaChatBackend {
     fn capabilities() -> Capabilities {
         Capabilities {
-            // The `search` RPC answers the reader's own client-side search
-            // over decrypted text (the server never sees plaintext): OnDevice.
-            search: SearchSource::OnDevice,
+            // Search is a server query over the plaintext ledger: Server.
+            search: SearchSource::Server,
             // No fetcher anywhere and senders carry no card data: off.
             link_previews: LinkPreviewSource::None,
-            // The ledger's commits are Sigil-encrypted: true.
-            e2ee: true,
+            // The ledger stores plaintext, so there is no e2ee to claim: false.
+            e2ee: false,
             // chat-model speaks VoiceJoined/KeyDelivered, and joins now ride
             // the call verbs (`impl_voice.rs`), so the row offers a join:
             // IdeaChat.
@@ -282,9 +281,9 @@ mod tests {
     #[test]
     fn the_base_report_is_the_full_idea_chat_set() {
         let caps = IdeaChatBackend::capabilities();
-        assert_eq!(caps.search == SearchSource::OnDevice, true);
+        assert_eq!(caps.search == SearchSource::Server, true);
         assert_eq!(caps.link_previews == LinkPreviewSource::None, true);
-        assert_eq!(caps.e2ee, true);
+        assert_eq!(caps.e2ee, false);
         assert_eq!(caps.voice == VoiceProvider::IdeaChat, true);
         assert_eq!(caps.custom_emoji, true);
         assert_eq!(caps.stickers, true);
@@ -298,10 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn ideachat_reports_the_encrypted_wire_set() {
+    fn ideachat_reports_the_server_search_plaintext_set() {
         let caps = IdeaChatBackend::capabilities();
-        assert_eq!(caps.e2ee, true);
-        assert_eq!(caps.search == SearchSource::OnDevice, true);
+        assert_eq!(caps.e2ee, false);
+        assert_eq!(caps.search == SearchSource::Server, true);
         assert_eq!(caps.link_previews == LinkPreviewSource::None, true);
         assert_eq!(caps.voice == VoiceProvider::IdeaChat, true);
         assert_eq!(caps.gifs, true);
@@ -324,7 +323,7 @@ mod tests {
     fn a_bad_or_unknown_clause_keeps_the_previous_value() {
         let forced = apply_override(IdeaChatBackend::capabilities(), "gifs=maybe nonsense=1 e2ee=".to_string());
         assert_eq!(forced.gifs, true);
-        assert_eq!(forced.e2ee, true);
+        assert_eq!(forced.e2ee, false);
     }
 
     #[test]
