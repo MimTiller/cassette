@@ -42,6 +42,7 @@ use crate::app::{format_when, message_row, same_group};
 use crate::dms::Dm;
 use crate::gif_picker::{GifPicker, gif_button};
 use crate::sticker_picker::{StickerPicker, StickerButton};
+use crate::send_failed_indicator::SendFailedIndicator;
 use crate::style_helpers::{col, pct, px, section_label, rounded};
 
 // --- palette -----------------------------------------------------------------
@@ -135,6 +136,15 @@ fn dm_matches(candidates: &[(i64, String)], query: &str, limit: usize) -> Vec<(i
         .take(limit)
         .cloned()
         .collect()
+}
+
+/// The restore decision for a failed DM send: the draft goes back into the
+/// composer only when the send failed, the composer is still empty (the user
+/// has not retyped in the meantime), and the same conversation is still open
+/// — so a late error never overwrites a new draft or another conversation's
+/// box.
+fn restores_failed_draft(failed: bool, composer_empty: bool, same_open: bool) -> bool {
+    failed && composer_empty && same_open
 }
 
 /// "Find or start a conversation" at the top of the DM list: typing filters
@@ -261,7 +271,7 @@ fn live_dm_find_row(
 
 #[cfg(test)]
 mod dm_find_tests {
-    use super::{dm_candidates, dm_matches};
+    use super::{dm_candidates, dm_matches, restores_failed_draft};
 
     fn member(user_id: i64, username: &str) -> crate::moderation::MemberInfo {
         crate::moderation::MemberInfo {
@@ -293,6 +303,14 @@ mod dm_find_tests {
         assert_eq!(dm_matches(&all, " BLA ", 8), vec![(1, "Blake".to_string()), (3, "blakely".to_string())]);
         assert_eq!(dm_matches(&all, "a", 2).len(), 2);
         assert!(dm_matches(&all, "zz", 8).is_empty());
+    }
+
+    #[test]
+    fn a_failed_send_restores_only_an_empty_box_of_the_open_conversation() {
+        assert!(restores_failed_draft(true, true, true));
+        assert!(!restores_failed_draft(false, true, true));
+        assert!(!restores_failed_draft(true, false, true));
+        assert!(!restores_failed_draft(true, true, false));
     }
 }
 
@@ -612,7 +630,8 @@ fn live_dm_conversation(
     rev: Signal<u32>,
     picker: Signal<Option<crate::group_dm::Picker>>,
     members_open: Signal<bool>,
-    blocked: Signal<Vec<crate::blocks::BlockedUser>>
+    blocked: Signal<Vec<crate::blocks::BlockedUser>>,
+    send_failed: Signal<bool>,
 ) -> Element {
     let renaming = signal(false);
     // The pane's own scope, for the rename RPC's reply: `renaming.set(false)`
@@ -715,13 +734,28 @@ fn live_dm_conversation(
                     return;
                 }
                 text_read.set(String::new());
-                // Detached: the DM send's result isn't read here — the server
-                // echoes a DmMessage frame that dm_incoming_effect appends.
                 // The RPC must outlive this Enter handler (which clears `text`,
-                // rebuilding the composer strip).
-                runtime_core::driver::spawn_detached(async move {
-                    let _ = crate::backend::send_dm_message(cid, body, None).await;
-                });
+                // rebuilding the composer strip), so the call is anchored to
+                // the pane's own scope. A failed send shows the same "Failed
+                // to send - Retry" banner as the channel composer, and puts
+                // the draft back if the box is still empty and the same
+                // conversation is still open, so a refusal never silently
+                // loses the message.
+                // The callback's anchor is taken at send time: the Enter handler
+                // node is torn down by its own `text` write, so the pane scope
+                // must not be borrowed from here.
+                runtime_core::spawn_then_in(
+                    &runtime_core::ScopeAlive::current(),
+                    crate::backend::send_dm_message(cid, body.clone(), None),
+                    move |result| {
+                        if result.is_err() {
+                            send_failed.set(true);
+                            if restores_failed_draft(true, text_read.get().is_empty(), act_read.get() == Some(cid)) {
+                                text_read.set(body);
+                            }
+                        }
+                    },
+                );
             };
             let on_send = Rc::new(do_send);
             let on_enter = {
@@ -742,8 +776,10 @@ fn live_dm_conversation(
             // float anchors to the composer strip (position: Relative on
             // `composer_style`) and floats above it, as in the channel
             // composer.
+            let al_gif_outer = alive.clone();
             let gif_switch = ui! {
                 if gif_open.get() {{
+                    let al_gif = al_gif_outer.clone();
                     let pick_cb: Rc<dyn Fn(discord_server::gifs::Gif)> =
                         Rc::new(move |gif: discord_server::gifs::Gif| {
                             gif_open.set(false);
@@ -752,12 +788,13 @@ fn live_dm_conversation(
                                 None => return,
                             };
                             let body = discord_server::gifs::gif_message(&gif);
-                            // Detached: the send's result isn't read — the server
-                            // echoes a DmMessage frame that dm_incoming_effect
-                            // appends. It must outlive this callback, which closes
-                            // the picker (rebuilding the pane) before the RPC ends.
-                            runtime_core::driver::spawn_detached(async move {
-                                let _ = crate::backend::send_dm_message(cid, body, None).await;
+                            // Anchored to the pane's scope like the text send: a
+                            // failed send shows the same banner; a picker has no
+                            // draft, so nothing to restore.
+                            runtime_core::spawn_then_in(&al_gif, crate::backend::send_dm_message(cid, body, None), move |result| {
+                                if result.is_err() {
+                                    send_failed.set(true);
+                                }
                             });
                         });
                     ui! {
@@ -774,16 +811,21 @@ fn live_dm_conversation(
             };
             // Sticker picker float, the GIF float's twin. Picking sends the
             // sticker as its own DM and closes the picker.
+            let al_sticker_outer = alive.clone();
             let sticker_switch = ui! {
                 if sticker_open.get() {{
+                    let al_sticker = al_sticker_outer.clone();
                     let pick_cb: Rc<dyn Fn(crate::backend::Sticker)> = Rc::new(move |s: crate::backend::Sticker| {
                         sticker_open.set(false);
                         let Some(cid) = active.get() else { return };
                         let sid = s.id;
-                        // Detached, like the GIF send: the echoed DmMessage
-                        // frame draws it, after this callback has closed the picker.
-                        runtime_core::driver::spawn_detached(async move {
-                            let _ = crate::backend::send_dm_message(cid, String::new(), Some(sid)).await;
+                        // Anchored like the text send: the echoed DmMessage frame
+                        // draws it, and a failed send shows the same banner.
+                        // Nothing to restore — pickers have no draft.
+                        runtime_core::spawn_then_in(&al_sticker, crate::backend::send_dm_message(cid, String::new(), Some(sid)), move |result| {
+                            if result.is_err() {
+                                send_failed.set(true);
+                            }
                         });
                     });
                     ui! {
@@ -800,6 +842,10 @@ fn live_dm_conversation(
             };
             let composer_el = ui! {
                 view(style = composer_style) {
+                    // The same "Failed to send - Retry" banner as the channel
+                    // composer: reads the shared shell `send_failed` signal,
+                    // set by any failed DM send, and clears on tap.
+                    SendFailedIndicator(failed = send_failed.clone())
                     text_input(value = text, on_change = on_change, placeholder = "Message", style = input_style, test_id = "live-dm-composer").on_key_down(on_enter)
                     // GIF button: shared chip (style + toggle handler) with
                     // the channel composer.
@@ -1253,6 +1299,7 @@ pub fn live_dm_screen(
     presence: Rc<RefCell<HashMap<i64, String>>>,
     presence_rev: Signal<u32>,
     blocked: Signal<Vec<crate::blocks::BlockedUser>>,
+    send_failed: Signal<bool>,
 ) -> Element {
     let effect = dm_incoming_effect(frame_seq, live_dms, active.clone(), msgs.clone(), rev.clone());
     let picker: Signal<Option<crate::group_dm::Picker>> = signal(None);
@@ -1280,6 +1327,7 @@ pub fn live_dm_screen(
                     picker,
                     members_open,
                     blocked,
+                    send_failed,
                 )
             }
         }
