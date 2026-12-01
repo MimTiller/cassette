@@ -2368,9 +2368,10 @@ fn cosmetics_profile_effect_choice_is_remembered(_app: &mut App) {
     // choice: the preview paints its art (mounted only when an effect is set)
     // and the Starfield label keeps the picked colour while the others stay
     // muted — the tile state the section itself paints.
-    // The pair's first browser already sits in a fresh server: a second `create_server`
-    // here left the user panel covered (the tap on `user-settings` was refused), so reuse it.
+    // Each row gets its own fresh accounts, so A owns no server yet: make one
+    // here, since a reload can only bring her back to a server she is in.
     let (mut browser, _browser_b) = setup_pair();
+    create_server(&mut browser.app, &fresh_name("Chat Hq "));
     browser.app.test_id("user-settings").click();
     browser.app.text("USER SETTINGS").assert_visible();
     browser.app.test_id("settings-nav-profile-effects").click();
@@ -2381,8 +2382,9 @@ fn cosmetics_profile_effect_choice_is_remembered(_app: &mut App) {
     browser.app.load_url(&chat_base());
     assert!(eventually(20, || browser.app.text("Online").count() > 0),
         "the reload did not sign A back in");
-    // A reload lands on the landing state: enter the server first so the reducer
-    // holds A's stored profile, then open the section — it reads it once at mount.
+    // Reload restores her saved view, so her server tile is on the rail: click
+    // it so the reducer holds A's stored profile, then open the section — it
+    // reads it once at mount.
     assert!(eventually(20, || browser.app.test_id("rail-server").count() > 0),
         "the reload did not bring A back to her server");
     browser.app.test_id("rail-server").click();
