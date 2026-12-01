@@ -48,7 +48,8 @@ use robot_test::{json, robot_test, App, Selector, Value};
 
 use std::collections::HashMap;
 use std::process::Command;
-use std::sync::{AtomicUsize, Mutex, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use crate::support::{eventually, fresh_name, WAIT};
 use crate::users::{open_browser_at, Browser};
@@ -200,7 +201,7 @@ impl ChatAccount {
 /// left on a shared pair. The signup and sign-in throttles (30/min, 120/min)
 /// cover two fresh accounts per row; the login helper's retry loop absorbs
 /// any refusal.
-static CREWS: Mutex<HashMap<String, &'static (ChatAccount, ChatAccount)>> = Mutex::new(HashMap::new());
+static CREWS: LazyLock<Mutex<HashMap<String, &'static (ChatAccount, ChatAccount)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static CREW_N: AtomicUsize = AtomicUsize::new(0);
 
 pub fn crew() -> &'static (ChatAccount, ChatAccount) {
