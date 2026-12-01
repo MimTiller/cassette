@@ -1518,9 +1518,27 @@ fn a_search_finds_only_the_channels_the_caller_can_read(_app: &mut App) {
 
     // B cannot read #lounge: the same search answers one hit, and the
     // locked channel's message never comes to B's page.
-    browser_b.app.test_id("message-search").fill(word);
-    browser_b.app.test_id("message-search").press_key("Enter");
-    let one = eventually(20, || browser_b.app.text("1 result").count() > 0);
+    // B must be looking at a loaded page first: the box only searches the
+    // active server, and the search's answer is the one hit B can read, so a
+    // query fired the moment B joined (no server selected, or the live page
+    // not yet showing #general's messages) comes back empty. Wait on what B's
+    // page actually shows, then search, re-issuing while nothing came back.
+    let ready = eventually(20, || {
+        browser_b.app.text(&server).count() > 0
+            && browser_b.app.text("zephyrword in the open").count() > 0
+    });
+    assert!(ready, "B's page never showed the server and #general's messages");
+    let one = eventually(40, || {
+        browser_b.app.test_id("message-search").fill(word);
+        browser_b.app.test_id("message-search").press_key("Enter");
+        if eventually(10, || browser_b.app.text("1 result").count() > 0) {
+            return true;
+        }
+        false
+    });
+    if !one {
+        shot(&mut browser_b.app, "chat-search-b-fail");
+    }
     assert!(one, "B's search never reported its single readable hit");
     browser_b.app.text("zephyrword in the open").assert_visible();
     browser_b.app.text("private lounge").assert_hidden();
