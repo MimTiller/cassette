@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use icons_lucide::{CROWN, LOG_OUT, X};
+use icons_lucide::{CROWN, LOG_OUT};
 use runtime_core::{
     icon, signal, ui, AlignItems, Element, FlexDirection, FontWeight, JustifyContent, Overflow, Position,
     Signal, StyleRules, TouchPhase, TouchResponse,
@@ -348,36 +348,17 @@ pub(crate) fn picker_dialog(
     }
 }
 
-/// One row in the members panel: avatar chip, name, owner crown, and a
-/// remove button for the owner. Keyed on the member's user id.
+/// One row in the members panel: avatar chip, name, and the owner's crown.
+/// Keyed on the member's user id. The wire has no verb that removes another
+/// member, so the only way out of a group is Leave Group below.
 fn member_row(
     p: &discord_server::dms::DmParticipant,
-    dm_id: i64,
     owner: Option<i64>,
-    me: i64,
-    error: Signal<String>,
 ) -> Element {
     let uid = p.user_id;
     let username = p.username.clone();
     let shown = crate::auth::shown_name(&username);
     let crown = (owner == Some(uid)).then(|| ui! { icon(CROWN).color(|| theme::live(theme::WARNING)).size(14.0) });
-    let remove = (owner == Some(me) && uid != me).then(|| {
-        ui! {
-            view(style = StyleRules { padding_left: Some(px(4.0)), padding_right: Some(px(4.0)), ..Default::default() }) {
-                icon(X).color(|| theme::live(theme::TEXT_MUTED)).size(14.0)
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    runtime_core::spawn_then(crate::backend::remove_group_dm_member(dm_id, uid), move |result| {
-                        if let Err(e) = result {
-                            error.set(e);
-                        }
-                    });
-                }
-                TouchResponse::CONSUMED
-            })
-        }
-    });
     ui! {
         view(style = StyleRules {
             flex_direction: Some(FlexDirection::Row),
@@ -399,15 +380,12 @@ fn member_row(
             if let Some(el) = crown {
                 el
             }
-            if let Some(el) = remove {
-                el
-            }
         }
     }
 }
 
-/// The members panel of group `dm`: everyone in it (the owner marked), a
-/// remove button on each for the owner, and Leave Group.
+/// The members panel of group `dm`: everyone in it (the owner marked), and
+/// Leave Group.
 pub(crate) fn members_panel(dm: &Dm) -> Element {
     let me = me();
     let dm_id = dm.channel_id;
@@ -434,7 +412,7 @@ pub(crate) fn members_panel(dm: &Dm) -> Element {
                 ..Default::default()
             }) { format!("MEMBERS — {}", dm.participants.len()) }
             for p in dm.participants.iter(), key = p.user_id {
-                { member_row(p, dm_id, owner, me, error.clone()) }
+                { member_row(p, owner) }
             }
             if !error.get().is_empty() {
                 text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::DANGER)), padding_left: Some(px(8.0)), ..Default::default() }) {

@@ -5,6 +5,7 @@
 
 use crate::backend::*;
 use crate::backend::idea_chat::{client, emoji, live};
+use chat_model::live::State;
 use chat_model::{Channel, ChannelKind, Id, Message};
 use discord_server::dms::{DmParticipant};
 use serde_json::Value;
@@ -98,8 +99,12 @@ impl DmsApi for IdeaChatBackend {
     }
 
     // `leave_group(group)` drops the caller from it (the wire has no verb
-    // that removes an arbitrary member from someone else's group).
-    async fn remove_group_dm_member(dm_id: i64, _user_id: i64) -> Result<(), ServerError> {
+    // that removes an arbitrary member from someone else's group), so a
+    // remove naming anyone else is refused here without posting anything.
+    async fn remove_group_dm_member(dm_id: i64, user_id: i64) -> Result<(), ServerError> {
+        if !leave_is_own(&live::snapshot(), user_id) {
+            return Err(ServerError::failed("you can only leave a group you're in; you can't remove another member"));
+        }
         let mut args = Vec::new();
         args.push(client::arg(live::wire_of(dm_id)));
         match client::post("leave_group", args).await {
@@ -133,6 +138,16 @@ impl DmsApi for IdeaChatBackend {
 }
 
 // --- the DM shapes, built from the channel/message vocab -------------------
+
+/// Whether a `leave_group` post for `user_id` is the caller leaving: the wire
+/// id of the UI id matched against the snapshot's viewer. Anyone else is
+/// refused before anything goes on the wire.
+pub(crate) fn leave_is_own(world: &State, user_id: i64) -> bool {
+    match world.me.as_ref() {
+        Some(me) => live::see(me.user.id) == user_id,
+        None => false,
+    }
+}
 
 /// One DM channel as RWND's `Dm`: participants from its member ids.
 pub(crate) fn dm_of(channel: Channel) -> Dm {
@@ -266,5 +281,22 @@ mod tests {
     #[test]
     fn an_empty_name_stays_unnamed_on_the_wire() {
         assert_eq!(dm_of(blank(ChannelKind::Direct, None, "".to_string(), vec![uid(7)])).name, None);
+    }
+
+    #[test]
+    fn a_leave_is_own_id_and_another_member_is_refused() {
+        // The refusal check is pure: the viewer's id is the only one a
+        // `leave_group` post may name; a member who is not the viewer is not.
+        let mut world = State::default();
+        world.me = Some(chat_model::Me {
+            user: chat_model::User { id: uid(7), handle: "me".to_string(), display_name: "Me".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None },
+            email: "".to_string(),
+            status: chat_model::Status::default(),
+        });
+        let mine = live::see(uid(7));
+        assert_eq!(leave_is_own(&world, mine), true);
+        assert_eq!(leave_is_own(&world, mine + 1), false);
+        // A snapshot with no viewer (the empty state) names no one.
+        assert_eq!(leave_is_own(&State::default(), live::see(uid(7))), false);
     }
 }
