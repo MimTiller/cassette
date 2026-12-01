@@ -550,8 +550,9 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             let mut items: Vec<(String, bool, Rc<dyn Fn()>)> =
                                 Vec::<(String, bool, Rc<dyn Fn()>)>::new();
                             // Everyone: mark the whole channel read (message id
-                            // 0 = up to its newest message, so it works for a
-                            // channel whose messages were never loaded) and
+                            // 0 means up to its newest message: the seam
+                            // resolves it from the live state, so it works for
+                            // a channel whose messages were never loaded) and
                             // copy its id. The badge clears optimistically.
                             let unread = live_unread_map.clone();
                             items.push((

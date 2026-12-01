@@ -13,11 +13,19 @@ impl MessagesApi for IdeaChatBackend {
     }
 
     // `mark_read(channel, last_read)`: translate the i64s to wire ids; the
-    // fresh `Read` state rides the live event.
+    // fresh `Read` state rides the live event. Message id 0 means "up to the
+    // newest message": the UI calls it that way for a channel whose messages
+    // were never loaded, so resolve it from the snapshot before posting. A
+    // channel with no message has nothing to mark.
     async fn mark_read(channel_id: i64, message_id: i64) -> Result<MarkReadResult, ServerError> {
+        let cid = live::wire_of(channel_id);
+        let last_read = match last_read_of(live::snapshot(), cid, message_id) {
+            Some(id) => id,
+            None => return Ok(MarkReadResult { channel_id, message_id }),
+        };
         let mut args = Vec::new();
-        args.push(client::arg(live::wire_of(channel_id)));
-        args.push(client::arg(live::wire_of(message_id)));
+        args.push(client::arg(cid));
+        args.push(client::arg(last_read));
         match client::post("mark_read", args).await {
             Err(e) => Err(e),
             Ok(_) => Ok(MarkReadResult { channel_id, message_id }),
@@ -73,6 +81,17 @@ impl MessagesApi for IdeaChatBackend {
             }),
         }
     }
+}
+
+/// What `mark_read` posts as the read position: `message_id` as a wire id, or
+/// — for 0, the UI's "up to the newest message" — the snapshot's newest
+/// message of the channel. `None` when there is nothing to mark (id 0 on an
+/// empty channel).
+pub(crate) fn last_read_of(world: chat_model::live::State, channel: chat_model::Id, message_id: i64) -> Option<chat_model::Id> {
+    if message_id != 0 {
+        return Some(live::wire_of(message_id));
+    }
+    world.channels.get(&channel).and_then(|c| c.last_message)
 }
 
 // --- the state view unread counts read ------------------------------------
@@ -239,6 +258,36 @@ mod tests {
         assert_eq!(row.edited_at, Some(1_700_000_005_000));
         assert_eq!(row.mentioned_user_ids, vec![live::see(uid(8))]);
         assert_eq!(row.pinned_by, 0);
+    }
+
+    #[test]
+    fn mark_read_resolves_zero_to_the_channels_newest_message() {
+        // The UI's "up to the newest" call (id 0): the read position comes
+        // from the snapshot's last_message for that channel, and an empty
+        // channel has nothing to post.
+        let mut world = State::default();
+        world.channels.insert(uid(10), Channel {
+            id: uid(10),
+            kind: ChannelKind::Text,
+            space: Some(uid(1)),
+            name: "general".to_string(),
+            topic: "".to_string(),
+            category: None,
+            position: 0,
+            parent: None,
+            starter: None,
+            view: 0,
+            post: 0,
+            members: Vec::new(),
+            archived: false,
+            overwrites: std::collections::BTreeMap::new(),
+            last_message: Some(uid(100)),
+            message_count: 1,
+            created_by: uid(2),
+            created_at: 0,
+        });
+        assert_eq!(last_read_of(world.clone(), uid(10), 0), Some(uid(100)));
+        assert_eq!(last_read_of(world, uid(11), 0), None);
     }
 
     #[test]

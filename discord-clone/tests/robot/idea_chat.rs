@@ -1215,6 +1215,52 @@ fn unread_badges_show_on_the_channel_row(_app: &mut App) {
 }
 
 #[robot_test(suites = idea_chat)]
+fn marking_a_channel_read_survives_a_reload(_app: &mut App) {
+    // A sits in #general while B posts into a second channel, so that row
+    // carries A's unread dot. A marks the channel read through the gear menu
+    // — the "Mark As Read" call sends message id 0, up to the newest message,
+    // which the seam resolves to B's post — then reloads: the stored read
+    // position comes back from the server, so the dot must not return.
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-markread-a");
+    let mut browser_b = open_chat_browser("chat-markread-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("MarkRead Hq ");
+    create_server(&mut browser_a.app, &server);
+    let side = fresh_name("side");
+    add_text_channel(&mut browser_a.app, &side);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // A is back on #general, B moves to the second channel and posts: the
+    // dot paints on A's row for that channel.
+    browser_a.app.text("general").click();
+    browser_a.app.set_timeout(WAIT);
+    browser_b.app.text(&side).click();
+    browser_b.app.set_timeout(WAIT);
+    send(&mut browser_b.app, "newest on the side");
+    browser_a.app.test_id("unread-side-pill").assert_visible();
+
+    browser_a.app.set_timeout(WAIT);
+    browser_a.app.text(&side).hover_native();
+    browser_a.app.test_id("live-channel-gear").click();
+    browser_a.app.text("Mark As Read").click();
+
+    // Reload: the row re-reads the read state from the server, and the mark
+    // must have landed on the channel's newest message, not the nil id.
+    browser_a.app.load_url(&chat_base());
+    assert!(eventually(20, || browser_a.app.text("Online").count() > 0),
+        "the reload did not sign A in again");
+    assert!(eventually(20, || browser_a.app.test_id("rail-server").count() > 0),
+        "the reload did not bring A back to her server");
+    browser_a.app.test_id("rail-server").click();
+    browser_a.app.text(&side).assert_visible();
+    assert!(eventually(20, || browser_a.app.test_id("unread-side-pill").count() == 0),
+        "the unread dot came back after the reload: the mark did not reach the newest message");
+    shot(&mut browser_a.app, "chat-mark-read-after-reload");
+}
+
+#[robot_test(suites = idea_chat)]
 fn a_server_tile_carries_an_unread_badge(_app: &mut App) {
     // A sits on a second server while B posts in the FIRST server's
     // #general, so the first server is unread for A and not the open one:
