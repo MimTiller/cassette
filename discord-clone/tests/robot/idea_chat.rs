@@ -23,11 +23,11 @@
 //! where it drops (the flows' "joined toast" body check keeps the app's
 //! "Joined!" element assertion).
 //!
-//! Chat's `sign_up` throttles to 5/min and `sign_in` to 10/min (anonymous
-//! callers share one per-IP bucket), so the pair of accounts is made ONCE
-//! per run at module level (like instance.rs's ADMIN): tests reuse the pair,
-//! and each test gets its own fresh SERVER so the screens stay independent.
-//! Chat's `sign_up` emails a verification code; the suite finishes the
+//! Chat's `sign_up` throttles to 30/min and `sign_in` to 120/min per IP, so
+//! each row makes its own pair of accounts on first use (keyed by the row's
+//! thread name in CREWS): rows never share servers, devices, friend requests
+//! or DMs, and each test gets its own fresh SERVER so the screens stay
+//! independent. Chat's `sign_up` emails a verification code; the suite finishes the
 //! verification leg the way the flows script did it — the run's throwaway
 //! database is the suite's own, so `email_verified_at` is set directly
 //! rather than redeeming a six-digit code through another throttled route.
@@ -46,8 +46,9 @@
 
 use robot_test::{json, robot_test, App, Selector, Value};
 
+use std::collections::HashMap;
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{AtomicUsize, Mutex, Ordering};
 
 use crate::support::{eventually, fresh_name, WAIT};
 use crate::users::{open_browser_at, Browser};
@@ -194,16 +195,26 @@ impl ChatAccount {
     }
 }
 
-/// The module's pair of chat accounts, made once per run so the signup and
-/// sign-in routes' per-IP throttles only ever see the setup plus each
-/// test's browser logins, which retry through their pause loop.
-static CREW: OnceLock<(ChatAccount, ChatAccount)> = OnceLock::new();
+/// Each row's own pair of chat accounts, keyed by the row's thread name, so
+/// no row inherits the servers, devices, friend requests or DMs another row
+/// left on a shared pair. The signup and sign-in throttles (30/min, 120/min)
+/// cover two fresh accounts per row; the login helper's retry loop absorbs
+/// any refusal.
+static CREWS: Mutex<HashMap<String, &'static (ChatAccount, ChatAccount)>> = Mutex::new(HashMap::new());
+static CREW_N: AtomicUsize = AtomicUsize::new(0);
 
 pub fn crew() -> &'static (ChatAccount, ChatAccount) {
-    CREW.get_or_init(move || (
-        make_chat_account("rwnda".to_string()),
-        make_chat_account("rwndb".to_string()),
-    ))
+    let row = std::thread::current().name().unwrap_or("main").to_string();
+    if let Some(pair) = CREWS.lock().unwrap().get(&row).copied() {
+        return pair;
+    }
+    let n = CREW_N.fetch_add(1, Ordering::Relaxed);
+    let pair: &'static (ChatAccount, ChatAccount) = Box::leak(Box::new((
+        make_chat_account(format!("rwnda{n}")),
+        make_chat_account(format!("rwndb{n}")),
+    )));
+    CREWS.lock().unwrap().insert(row, pair);
+    pair
 }
 
 /// Make one account through the chat server's real signup — `sign_up` emails
@@ -583,6 +594,7 @@ fn b_reacts_to_as_message_and_a_sees_the_count(_app: &mut App) {
 
 #[robot_test(suites = idea_chat)]
 fn a_opens_a_dm_with_b_that_delivers_to_both(_app: &mut App) {
+    let (_a, b) = crew();
     let (mut browser_a, mut browser_b) = duo();
     let server = fresh_name("Chat Hq ");
     create_server(&mut browser_a.app, &server);
@@ -593,7 +605,7 @@ fn a_opens_a_dm_with_b_that_delivers_to_both(_app: &mut App) {
     // dms_friends precedent uses the DM screen's search, same surface.)
     browser_a.app.test_id("rail-direct-messages").click();
     browser_a.app.test_id("live-dm-find").assert_visible();
-    browser_a.app.test_id("live-dm-find").fill("rwndb");
+    browser_a.app.test_id("live-dm-find").fill(&b.handle);
     browser_a.app.test_id("live-dm-find-result").click();
     browser_a.app.test_id("live-dm-composer").assert_visible();
     let dm = "private note";
@@ -1745,22 +1757,25 @@ fn a_level_set_in_one_browser_shows_in_the_same_accounts_other_browser(_app: &mu
 // user menu all answer; the profile-effects tiles refuse with "not supported
 // on this server", so no row exists for them.
 //
-// The CREW pair is shared with the other rows, so each social row clears the
-// pair's relation rows at its start (the run's throwaway database is the
-// suite's own, like the verification UPDATE above) — that keeps the rows
-// independent, in any order. The rename and password rows use their own
-// accounts so they never touch the handles the other rows name.
+// Chat's sign_up and sign_in routes throttle per IP, so accounts are made
+// once per row (the pair is keyed by the row's thread name) — each row gets
+// its own accounts and its own fresh server, so no row inherits another
+// row's servers, devices, friend requests or DMs, and rows stay independent
+// in any order. The rename and password rows use their own accounts so they
+// never touch the handles the other rows name.
 
 /// A chat account made for a single row: one sign_up, verified through the
-/// database, plus its session token. The signup route throttles, so only the
-/// rows that must not disturb CREW make their own.
+/// database, plus its session token. Rows that need an account named in an
+/// assertion (the rename and password rows) make their own so they never
+/// touch the handles the other rows name.
 fn solo(handle: &str) -> ChatAccount {
     make_chat_account(handle.to_string())
 }
 
 /// The pair's relation rows, removed so each social row starts from none.
 fn clear_relations() {
-    db_row("delete from relations where user_id in (select id from users where handle in ('rwnda', 'rwndb'))");
+    let (a, b) = crew();
+    db_row(&format!("delete from relations where user_id in (select id from users where handle in ({}, {}))", q(&a.handle), q(&b.handle)));
 }
 
 /// The chat user's database UUID by handle.
