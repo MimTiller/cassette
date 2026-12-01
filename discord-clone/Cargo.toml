@@ -257,7 +257,7 @@ server_bin      = "server"
 hmac = "0.12.1"
 sha2 = "0.10.9"
 # The robot E2E suite in tests/robot.rs, run by `idealyst test --web`.
-robot-test = { version = "=3.6.0", registry = "idealyst" }
+robot-test = { version = "=3.4.0", registry = "idealyst" }
 # More browsers for multi-user tests (tests/robot/users.rs): a relay each,
 # driven over DevTools; direct server calls for setup.
 robot-relay = { version = "=3.2.0", registry = "idealyst" }
