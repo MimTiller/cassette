@@ -2692,3 +2692,32 @@ fn a_voice_channel_can_be_joined_and_left_from_the_sidebar(_app: &mut App) {
     assert!(!roster_shows(&mut browser_a.app, &handle), "A's own row never cleared after leaving");
     shot(&mut browser_a.app, "chat-voice-leave-click");
 }
+
+#[robot_test(suites = idea_chat)]
+fn another_members_channel_changes_show_in_the_sidebar_without_reload(_app: &mut App) {
+    // A makes a text channel and then deletes it; B's sidebar follows each step with no reload. The delete goes through the
+    // server verb, because hovering a sidebar row to reach its gear is refused while the create frames still cover it.
+    // (Renaming a text channel is not tested here: the gear rename is rejected by the server for text channels, and a rename
+    // belongs to the space's settings.)
+    let (a, _b) = crew();
+    let (mut browser_a, mut browser_b) = duo();
+    let server = fresh_name("Sidebar Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    browser_b.app.text("general").assert_visible();
+
+    // 1. Create: B shows the new row without reloading.
+    let side = fresh_name("side");
+    add_text_channel(&mut browser_a.app, &side);
+    assert!(eventually(20, || browser_b.app.text(&side).count() > 0),
+        "B's sidebar never showed the channel A created");
+
+    // 2. Delete: B's row goes away.
+    let channel = db_row(&format!(
+        "select c.id from channels c join spaces s on s.id = c.space_id where s.name = {} and c.name = {}", q(&server), q(&side)));
+    assert!(!channel.is_empty(), "the created channel is not in the database");
+    chat_srv("delete_channel".to_string(), vec![json!(channel)], &a.session);
+    assert!(eventually(20, || browser_b.app.text(&side).count() == 0),
+        "B's sidebar still shows the channel A deleted");
+    shot(&mut browser_b.app, "chat-sidebar-followed");
+}

@@ -576,7 +576,7 @@ pub(super) fn build(s: &ShellState) -> GatewayEffectsParts {
             // re-fetches the server list so the rail and sidebar show the
             // new name/icon live (the frame names the server only for
             // filtering; the whole list is the source of truth).
-            if let Some(discord_server::server_settings::WsServerMsg::ServerSettingsChanged { .. }) = frame {
+            if let Some(discord_server::server_settings::WsServerMsg::ServerSettingsChanged { server_id, .. }) = frame {
                 runtime_core::spawn_then_in(
                     &crate::app::shell_alive(),
                     crate::backend::list_servers(),
@@ -586,6 +586,28 @@ pub(super) fn build(s: &ShellState) -> GatewayEffectsParts {
                         }
                     },
                 );
+                // Another member made or removed a channel: the open server re-reads its channel list. An empty answer
+                // is a snapshot that has not arrived yet, not "no channels", so it changes nothing; if the channel on
+                // screen is gone from a real list, move to the first text channel.
+                if active_live_server.get() == Some(*server_id) {
+                    runtime_core::spawn_then_in(
+                        &crate::app::shell_alive(),
+                        crate::backend::list_channels(*server_id),
+                        move |channels| {
+                            if let Ok(channels) = channels {
+                                if channels.is_empty() {
+                                    return;
+                                }
+                                if let Some(open) = active_live_channel.get() {
+                                    if !channels.iter().any(|c| c.id == open) {
+                                        active_live_channel.set(channels.iter().find(|c| c.kind == "text").map(|c| c.id));
+                                    }
+                                }
+                                live_channels.set(channels);
+                            }
+                        },
+                    );
+                }
             }
             if let Some(discord_server::server_settings::WsServerMsg::ProfileChanged {
                 username,

@@ -991,9 +991,25 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
                         deliver_spaced(incoming, frames_for_world(&state));
                     }
                     Down::Event { seq, event } => {
+                        // A channel removed: the fold drops its row from the
+                        // state, so the space it belonged to has to be read
+                        // BEFORE the fold — the channel event itself names only
+                        // the channel.
+                        let removed_space = match &event {
+                            Event::ChannelRemoved { channel } => state()
+                                .lock()
+                                .unwrap_or_else(move |p| p.into_inner())
+                                .channels
+                                .get(channel)
+                                .and_then(|c| c.space),
+                            _ => None,
+                        };
                         if fold(event.clone(), seq) {
                             for frame in frames_for(event.clone()).iter() {
                                 incoming.set_always(Some(frame.clone()));
+                            }
+                            if let Some(space) = removed_space {
+                                incoming.set_always(Some(settings_changed(space)));
                             }
                         }
                     }
