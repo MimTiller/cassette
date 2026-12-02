@@ -85,18 +85,7 @@ impl SearchApi for IdeaChatBackend {
                 let world = live::snapshot();
                 let hits: Vec<SearchHit> = rows
                     .iter()
-                    .map(|message| SearchHit {
-                        message_id: live::see(message.id),
-                        channel_id: live::see(message.channel),
-                        channel_name: channel_name_of(message.channel, &world),
-                        author_id: live::see(message.author),
-                        author_username: author_handle(message.author, &world),
-                        author_display_name: display_for(message.author, &world),
-                        author_avatar: avatar_for(message.author, &world),
-                        content: message.body.clone(),
-                        created_at: live::millis_at(message.at),
-                        attachment_count: message.attachments.len() as i64,
-                    })
+                    .map(|message| search_hit_of(message, &world))
                     .collect();
                 let filtered = keep_from(keep_in(hits, &parsed.in_channels), &parsed.from);
                 let page = filtered.iter().skip(offset.max(0) as usize).map(|hit| hit.clone()).collect::<Vec<SearchHit>>();
@@ -111,6 +100,24 @@ impl SearchApi for IdeaChatBackend {
 }
 
 // --- helpers this area shares -------------------------------------------
+
+/// One wire search row as RWND's `SearchHit`: the body comes back readable —
+/// a `<@uuid>` token becomes the person's name, like `message_row` does, so a
+/// hit never shows the raw token.
+pub(crate) fn search_hit_of(message: &Message, world: &chat_model::live::State) -> SearchHit {
+    SearchHit {
+        message_id: live::see(message.id),
+        channel_id: live::see(message.channel),
+        channel_name: channel_name_of(message.channel, world),
+        author_id: live::see(message.author),
+        author_username: author_handle(message.author, world),
+        author_display_name: display_for(message.author, world),
+        author_avatar: avatar_for(message.author, world),
+        content: live::readable_body(&message.body, world),
+        created_at: live::millis_at(message.at),
+        attachment_count: message.attachments.len() as i64,
+    }
+}
 
 /// The wire search scope for one space.
 pub(crate) fn scope_of(id: Id) -> model::SearchScope {
@@ -218,11 +225,41 @@ fn avatar_for(user: Id, world: &chat_model::live::State) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chat_model::{Id};
+    use chat_model::{Id, MessageKind, User};
+    use chat_model::live::State;
     use discord_server::search::{Query, SearchHit};
 
     fn uid(n: u128) -> Id {
         Id::from_u128(n)
+    }
+
+    #[test]
+    fn a_search_hit_names_the_person_behind_a_mention_token() {
+        // The mapping is pure over the row and the state: a `<@uuid>` body
+        // comes back as `@handle`; a token the state cannot name stays raw.
+        let mut world = State::default();
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        let message = Message {
+            id: uid(100),
+            channel: uid(10),
+            author: uid(7),
+            kind: MessageKind::Text,
+            body: format!("hi <@{}>", uid(7)),
+            attachments: Vec::new(),
+            reply_to: None,
+            reactions: Vec::new(),
+            thread: None,
+            mentions: Vec::new(),
+            mentions_everyone: false,
+            sticker: None,
+            mention_roles: Vec::new(),
+            at: 1_700_000_000_000,
+            edited_at: None,
+        };
+        assert_eq!(search_hit_of(&message, &world).content, "hi @al".to_string());
+        let gone = uid(99);
+        let raw = Message { body: format!("hi <@{}>", gone), ..message.clone() };
+        assert_eq!(search_hit_of(&raw, &world).content, raw.body.clone());
     }
 
     #[test]
