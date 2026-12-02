@@ -14,6 +14,13 @@
 //! table per account. The persisted form is the UUIDs in assigned order
 //! (position + `FIRST_ID` is the i64), so a reload re-seeds exactly.
 //!
+//! The table lives in memory once its account is first needed: `see` and
+//! `uuid_of` answer from the in-memory table instead of rereading storage and
+//! rebuilding on every lookup, so a message row no longer pays for a full load.
+//! Storage is read once per account (the first lookup, and again for a newly
+//! signed-in account under a different handle), and written through whenever a
+//! new id is numbered, exactly as before.
+//!
 //! The account is an explicit argument on every verb (not a "current account"
 //! global): one table per signed-in account, reached with the handle the
 //! session was signed in under.
@@ -42,9 +49,20 @@ pub struct Persisted {
 
 /// The store this table persists through: the same `platform_storage`
 /// namespace `crate::auth` keeps the session in, so one store serves both.
+/// Under `cargo test` there is no real platform store, so tests get a shared
+/// in-memory one instead (the same store for every test, as one process).
 fn store() -> std::sync::Arc<dyn storage::Storage> {
+    #[cfg(test)]
+    return TEST_STORE
+        .get_or_init(|| std::sync::Arc::new(storage::MemoryStorage::new()))
+        .clone();
+    #[cfg(not(test))]
     crate::auth::store()
 }
+
+#[cfg(test)]
+static TEST_STORE: std::sync::OnceLock<std::sync::Arc<dyn storage::Storage>> =
+    std::sync::OnceLock::new();
 
 fn key(account: String) -> String {
     KEY_PREFIX.to_owned() + &account
@@ -71,8 +89,8 @@ impl Table {
     /// Assign `uuid` the next number, or answer the number it already holds.
     /// Persists the table as it stands, so a reload's `load` re-seeds with
     /// exactly these ids.
-    fn number(mut self: Table, account: String, uuid: String) -> i64 {
-        if let Some(id) = self.uuid_to_i.get(&uuid) {
+    fn number(&mut self, account: &str, uuid: &str) -> i64 {
+        if let Some(id) = self.uuid_to_i.get(uuid) {
             return *id;
         }
         let id = FIRST_ID + self.order.len() as i64;
@@ -84,26 +102,32 @@ impl Table {
     }
 
     /// The persisted view of this table.
-    fn persisted(self: Table) -> Persisted {
-        Persisted { uuids: self.order.clone() }
+    fn persisted(&self) -> Persisted {
+        Persisted {
+            uuids: self.order.clone(),
+        }
     }
 }
 
 /// Write `table` out under `account`'s key: on web this is localStorage, so
 /// ids survive the reload; native keeps the same shape on its own store.
-fn persist(account: String, table: Table) {
+fn persist(account: &str, table: &Table) {
     if account.is_empty() {
         return;
     }
     let payload = table.persisted();
     let encoded = json_to_string(&payload).unwrap_or_default();
-    let _ = store().set_now(&key(account), &encoded);
+    let _ = store().set_now(&key(account.to_string()), &encoded);
 }
 
 /// Load `account`'s table straight from storage (a reload's fresh process
 /// re-seeds from the persisted list, so the i64s keep meaning the same UUIDs).
-fn load(account: String) -> Table {
-    let held = store().get_now(&key(account)).ok().flatten().unwrap_or_default();
+fn load(account: &str) -> Table {
+    let held = store()
+        .get_now(&key(account.to_string()))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     persisted_table(held)
 }
 
@@ -124,16 +148,78 @@ fn persisted_table(held: String) -> Table {
     table
 }
 
+/// The in-memory tables, one per account, keyed by handle: storage is read
+/// only when an account's table is first needed here, so the common path
+/// (`see` on every message row, `uuid_of` on every event) is a map hit.
+/// A sign-out/sign-in lands on a different handle, which simply loads its own
+/// table the same way.
+static TABLES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Table>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
 /// The i64 for `uuid` under `account`: first-seen-first-numbered, and a UUID
-/// this table has never seen is assigned and persisted here.
+/// this table has never seen is assigned and persisted here. The map hit is
+/// the common path; storage is touched only for a table's first load.
 pub(crate) fn see(account: String, uuid: String) -> i64 {
-    load(account.to_string()).number(account, uuid.to_string())
+    let mut tables = TABLES.lock().unwrap();
+    let table = tables
+        .entry(account.to_string())
+        .or_insert_with(|| load(&account));
+    table.number(&account, &uuid)
 }
 
 /// The UUID behind an i64 under `account`, or `None`. The reverse map the
 /// event-application path needs.
 pub(crate) fn uuid_of(account: String, id: i64) -> Option<String> {
-    load(account).i_to_uuid.get(&id).cloned()
+    let mut tables = TABLES.lock().unwrap();
+    let table = tables
+        .entry(account.to_string())
+        .or_insert_with(|| load(&account));
+    table.i_to_uuid.get(&id).cloned()
 }
 
+#[cfg(test)]
+/// Drop `account`'s in-memory table so the next lookup re-reads storage — the
+/// test's stand for "a reload's fresh process".
+fn forget(account: &str) {
+    TABLES.lock().unwrap().remove(account);
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_uuid_gets_the_same_number() {
+        let a = see("acct_same".into(), "uuid-abc".into());
+        let b = see("acct_same".into(), "uuid-abc".into());
+        assert_eq!(a, b);
+        assert_eq!(a, FIRST_ID);
+        assert_eq!(uuid_of("acct_same".into(), a).as_deref(), Some("uuid-abc"));
+    }
+
+    #[test]
+    fn accounts_have_separate_tables() {
+        let a = see("acct_one".into(), "uuid-abc".into());
+        let b = see("acct_two".into(), "uuid-def".into());
+        assert_eq!(a, FIRST_ID);
+        assert_eq!(b, FIRST_ID);
+        assert_eq!(uuid_of("acct_one".into(), a).as_deref(), Some("uuid-abc"));
+        assert_eq!(uuid_of("acct_two".into(), b).as_deref(), Some("uuid-def"));
+    }
+
+    #[test]
+    fn ids_survive_a_fresh_process() {
+        // Start from no in-memory table for this account, so the first lookup
+        // is the "fresh process" path: numbers read back from storage.
+        TABLES.lock().unwrap().remove("acct_reload");
+        let first = see("acct_reload".into(), "uuid-ghi".into());
+        assert_eq!(first, FIRST_ID);
+        let second = see("acct_reload".into(), "uuid-jkl".into());
+        assert_eq!(second, first + 1);
+        // Drop the in-memory table again: the numbers must come back the same
+        // from what the previous round wrote to storage.
+        TABLES.lock().unwrap().remove("acct_reload");
+        assert_eq!(see("acct_reload".into(), "uuid-ghi".into()), first);
+        assert_eq!(uuid_of("acct_reload".into(), second).as_deref(), Some("uuid-jkl"));
+    }
+}
