@@ -158,7 +158,7 @@ pub(super) fn search_box(server: Signal<Option<i64>>, server_name: String, on_ju
                 ui! { text(style = muted(12.0)) { FILTER_TIPS.to_string() } }
             });
             let more = ((hits.len() as i64) < total).then(|| {
-                let label = if *searching { "Loading…".to_string() } else { format!("Load more ({} left)", total - hits.len() as i64) };
+                let label = if *searching { "Loading…".to_string() } else { "Load more".to_string() };
                 let next = hits.len() as i64;
                 ui! {
                     view(style = StyleRules {

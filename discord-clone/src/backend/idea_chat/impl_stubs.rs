@@ -57,9 +57,9 @@ impl InstanceApi for IdeaChatBackend {
 }
 
 impl SearchApi for IdeaChatBackend {
-    // idea-chat's `search(scope, query)` runs full-text search over the
-    // channels the caller may read and nothing else: the one page (25 rows)
-    // the verb answers is sliced client-side for RWND's `offset`, and the
+    // idea-chat's `search(scope, query, offset)` runs full-text search over
+    // the channels the caller may read and nothing else: the verb pages by
+    // `offset` itself (one 25-row page per call), and the
     // `from:` / `in:` filters narrow the returned rows, whose author and
     // channel the reducer state names. Every other RWND filter —
     // `mentions:`, `has:`, `pinned:`, `before:` / `after:` / `during:` —
@@ -79,6 +79,7 @@ impl SearchApi for IdeaChatBackend {
         let mut args = Vec::new();
         args.push(client::arg(scope_of(live::wire_of(server_id))));
         args.push(client::arg(&wire_text(&parsed)));
+        args.push(client::arg(offset.max(0) as u32));
         match client::call_as::<Vec<Message>>("search", args).await {
             Err(e) => Err(e),
             Ok(rows) => {
@@ -88,15 +89,25 @@ impl SearchApi for IdeaChatBackend {
                     .map(|message| search_hit_of(message, &world))
                     .collect();
                 let filtered = keep_from(keep_in(hits, &parsed.in_channels), &parsed.from);
-                let page = filtered.iter().skip(offset.max(0) as usize).map(|hit| hit.clone()).collect::<Vec<SearchHit>>();
                 Ok(SearchResults {
-                    total: filtered.len() as i64,
-                    hits: page,
+                    total: search_total(offset.max(0), filtered.len() as i64, rows.len() == SEARCH_PAGE),
+                    hits: filtered,
                     query: parsed,
                 })
             },
         }
     }
+}
+
+/// One server page of search rows: the verb answers 25 at a time.
+pub(crate) const SEARCH_PAGE: usize = 25;
+
+/// The server never says how many rows match in all, so a full page is the
+/// only sign more may follow: in that case `total` carries one row beyond
+/// what this page returned (so the load-more row shows); a short page is the
+/// end of the results. Either way `offset` counts the pages already read.
+pub(crate) fn search_total(offset: i64, hits: i64, full_page: bool) -> i64 {
+    offset + hits + if full_page { 1 } else { 0 }
 }
 
 // --- helpers this area shares -------------------------------------------
@@ -371,21 +382,14 @@ mod tests {
     }
 
     #[test]
-    fn the_offset_slices_the_reply_and_total_counts_every_filter_match() {
-        let hits: Vec<SearchHit> = (1i64 .. 6i64).map(|i| SearchHit {
-            message_id: i,
-            channel_id: 2,
-            channel_name: "general".to_string(),
-            author_id: 3,
-            author_username: "alice".to_string(),
-            author_display_name: None,
-            author_avatar: None,
-            content: "cat".to_string(),
-            created_at: 0,
-            attachment_count: 0,
-        }).collect();
-        assert_eq!(hits.iter().skip(0).map(|hit| hit.clone()).collect::<Vec<SearchHit>>().len(), 5);
-        assert_eq!(hits.iter().skip(2).map(|hit| hit.clone()).collect::<Vec<SearchHit>>().len(), 3);
-        assert_eq!(hits.iter().skip(7).map(|hit| hit.clone()).collect::<Vec<SearchHit>>().len(), 0);
+    fn a_full_page_promises_more_and_total_carries_the_pages_already_read() {
+        // Full server page (25 rows): `total` sits one above the hits, so the
+        // load-more row shows; a short page is the end, so it does not.
+        assert_eq!(search_total(0, 25, true), 26);
+        assert_eq!(search_total(0, 3, false), 3);
+        // The offset adds: a full second page shows the load-more row, a
+        // short last page does not.
+        assert_eq!(search_total(25, 25, true), 51);
+        assert_eq!(search_total(50, 4, false), 54);
     }
 }
