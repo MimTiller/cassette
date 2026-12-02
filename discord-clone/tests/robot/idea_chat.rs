@@ -723,6 +723,41 @@ fn a_voice_stage_tile_wears_the_highest_role_colour(_app: &mut App) {
         .assert_style(|s| s.background.map(rgb8) == Some((0x9b, 0x59, 0xb6)));
 }
 
+/// A role set to display separately gets its own section in the member list: B holds "Crew" (turned on with `set_role_hoist`), so
+/// A sees a CREW section with B in it above ONLINE; turning it off puts B back under ONLINE.
+#[robot_test(suites = idea_chat)]
+fn a_role_displayed_separately_gets_its_own_member_list_section(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-section-a");
+    let mut browser_b = open_chat_browser("chat-section-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Section Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    let space = space_of(&server);
+    // Both are online and listed under ONLINE before any section exists.
+    assert!(eventually(30, || browser_a.app.text("ONLINE — 2").count() > 0), "A's list never showed both people online");
+
+    let role = fresh_name("Crew ");
+    let role_id = chat_srv("create_role".to_string(), vec![json!(space), json!(role), json!(0), json!(0x3498db), json!(false)], &a.session)["id"]
+        .as_str().expect("the role has an id").to_string();
+    let b_id = db_row(&format!("select u.id from users u where u.email = {}", q(&b.email)));
+    chat_srv("set_roles".to_string(), vec![json!(space), json!(b_id), json!([role_id])], &a.session);
+    // Held but not displayed separately: B stays under ONLINE.
+    assert_eq!(browser_a.app.text(&format!("{} — 1", role.to_uppercase())).count(), 0, "a role not displayed separately made a section");
+
+    chat_srv("set_role_hoist".to_string(), vec![json!(space), json!(role_id), json!(true)], &a.session);
+    let header = format!("{} — 1", role.to_uppercase());
+    assert!(eventually(30, || browser_a.app.text(&header).count() > 0), "turning the role's section on made no section for its holder");
+    assert!(eventually(10, || browser_a.app.text("ONLINE — 1").count() > 0), "the other person should be alone under ONLINE now");
+    shot(&mut browser_a.app, "chat-member-sections");
+
+    chat_srv("set_role_hoist".to_string(), vec![json!(space), json!(role_id), json!(false)], &a.session);
+    assert!(eventually(30, || browser_a.app.text(&header).count() == 0), "turning it off left the section behind");
+    assert!(eventually(10, || browser_a.app.text("ONLINE — 2").count() > 0), "B should be back under ONLINE");
+}
+
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that
 /// carries one draws a card with its name in both browsers. The upload itself runs from the test process, as the image row's does:
 /// the headless browser cannot reach the object store's presigned slot.

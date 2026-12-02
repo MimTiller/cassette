@@ -42,6 +42,9 @@ pub struct CustomRole {
     /// `#rrggbb`, or empty for no colour.
     pub color: String,
     pub mentionable: bool,
+    /// Its holders get their own section in the member list ("display separately"). Absent from older rows.
+    #[serde(default)]
+    pub hoist: bool,
     pub position: i64,
     /// What holding the role allows (see [`crate::permissions`]).
     #[serde(default)]
@@ -314,7 +317,7 @@ impl RoleService {
         )
         .map_err(|e| format!("failed to create role: {e}"))?;
         let id = c.last_insert_rowid();
-        Ok(CustomRole { id, server_id, name, color, mentionable, position, permissions: Permissions::NONE })
+        Ok(CustomRole { id, server_id, name, color, mentionable, hoist: false, position, permissions: Permissions::NONE })
     }
 
     pub fn update(
@@ -409,6 +412,7 @@ fn row_to_role(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomRole> {
         name: r.get(2)?,
         color: r.get(3)?,
         mentionable: r.get(4)?,
+        hoist: false,
         position: r.get(5)?,
         permissions: Permissions(r.get::<_, i64>(6)? as u64),
     })

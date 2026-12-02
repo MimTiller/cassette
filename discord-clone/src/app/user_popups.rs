@@ -90,12 +90,15 @@ pub(super) fn short_date(ms: i64) -> String {
     format!("{month} {d}, {y}")
 }
 
-/// The card's banner color: one of a few muted tones, picked from the name
+/// The card banner colour: the person's highest role colour, else one of a few muted tones picked from the name
 /// so a user always gets the same one.
-fn banner_color(name: &str) -> &'static str {
+fn banner_color(name: &str) -> String {
+    if let Some(hex) = crate::mentions::name_color(name).filter(|c| !c.is_empty()) {
+        return hex;
+    }
     const TONES: [&str; 6] = [theme::ACCENT, "#3ba55c", theme::WARNING, theme::DANGER, "#9b59b6", "#1abc9c"];
     let sum: u32 = name.bytes().map(u32::from).sum();
-    TONES[(sum % TONES.len() as u32) as usize]
+    TONES[(sum % TONES.len() as u32) as usize].to_string()
 }
 
 /// Keep a `w` x `h` box opened at (`x`, `y`) inside the window.
@@ -300,7 +303,7 @@ fn profile_card(
     };
     ui! {
         view(style = frame) {
-            view(style = StyleRules { height: Some(px(60.0)), background: Some(col(banner_color(&name))), ..Default::default() }) {}
+            view(style = StyleRules { height: Some(px(60.0)), background: Some(col(&banner_color(&name))), ..Default::default() }) {}
             view(style = StyleRules {
                 margin_top: Some(px(-40.0)),
                 margin_left: Some(px(16.0)),
@@ -322,7 +325,7 @@ fn profile_card(
                         crate::avatar_chip::presence_status_role(
                             (presence.borrow().get(&p.user_id).cloned().unwrap_or("offline".to_string())).as_str()
                         ),
-                        banner_color(&name),
+                        &banner_color(&name),
                     ) }
                 }
             }

@@ -268,6 +268,7 @@ pub trait RolesApi {
     async fn server_roles(server_id: i64) -> Result<RolesSnapshot, ServerError>;
     async fn create_role(server_id: i64, name: String, color: String, mentionable: bool) -> Result<CustomRole, ServerError>;
     async fn update_role(role_id: i64, name: String, color: String, mentionable: bool, permissions: Option<Permissions>) -> Result<CustomRole, ServerError>;
+    async fn set_role_hoist(role_id: i64, hoist: bool) -> Result<CustomRole, ServerError>;
     async fn move_role(role_id: i64, position: i64) -> Result<CustomRole, ServerError>;
     async fn delete_role(role_id: i64) -> Result<(), ServerError>;
     async fn assign_role(role_id: i64, user_id: i64, assigned: bool) -> Result<(), ServerError>;
@@ -996,6 +997,12 @@ pub async fn server_roles(server_id: i64) -> Result<RolesSnapshot, String> {
 
 pub async fn create_role(server_id: i64, name: String, color: String, mentionable: bool) -> Result<CustomRole, String> {
     IdeaChatBackend::create_role(server_id, name, color, mentionable).await
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
+/// Turn a role's own section in the member list on or off.
+pub async fn set_role_hoist(role_id: i64, hoist: bool) -> Result<CustomRole, String> {
+    IdeaChatBackend::set_role_hoist(role_id, hoist).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 

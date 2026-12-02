@@ -98,6 +98,33 @@ impl RolesApi for IdeaChatBackend {
         }
     }
 
+    // `set_role_hoist(space, role, hoist)` answers unit; the fresh role is read off the snapshot the `RolesChanged` event updates.
+    async fn set_role_hoist(role_id: i64, hoist: bool) -> Result<CustomRole, ServerError> {
+        let role_wire = live::wire_of(role_id);
+        let world = live::snapshot();
+        match space_of_role(world.clone(), role_wire) {
+            None => Err(ServerError::failed("that role is not on this server")),
+            Some(space_id) => {
+                let mut args = Vec::new();
+                args.push(client::arg(space_id));
+                args.push(client::arg(role_wire));
+                args.push(client::arg(hoist));
+                match client::post("set_role_hoist", args).await {
+                    Err(e) => Err(e),
+                    Ok(_) => match live::snapshot().spaces.get(&space_id).and_then(move |space| space.roles.get(&role_wire)) {
+                        None => Err(ServerError::failed("the role is not on this server")),
+                        Some(role) => {
+                            let mut fresh = custom_role_of(live::see(space_id), role.clone());
+                            // The event may not have landed yet: the flag just sent is the truth.
+                            fresh.hoist = hoist;
+                            Ok(fresh)
+                        }
+                    },
+                }
+            },
+        }
+    }
+
     // `move_role(space, role, position)` answers unit; the position is the
     // negated RWND one (see the module doc), and the fresh role is read off
     // the snapshot the `RolesChanged` event updates, like `update_role`.
@@ -194,6 +221,7 @@ pub(crate) fn custom_role_of(server_id: i64, role: Role) -> CustomRole {
         name: role.name.clone(),
         color: rwnd_color_of(role.colour),
         mentionable: role.mentionable,
+        hoist: role.hoist,
         position: -(role.position as i64),
         permissions: perms_map::to_rwnd(role.permissions),
     }
@@ -292,7 +320,7 @@ mod tests {
             permissions: perms::Permission::ViewChannel.bit() | perms::Permission::ManageMembers.bit(),
             position: 2,
             colour: Some(0xE74C3C),
-            mentionable: true,
+            mentionable: true, hoist: false,
         });
         let mut members: BTreeMap<Id, Member> = BTreeMap::new();
         members.insert(uid(8), Member { roles: vec!(uid(9)), joined_at: 0 });
@@ -360,10 +388,10 @@ mod tests {
             permissions: 0,
             position: 1,
             colour: None,
-            mentionable: true,
+            mentionable: true, hoist: false,
         };
         assert_eq!(custom_role_of(1, role.clone()).mentionable, true);
-        assert_eq!(custom_role_of(1, Role { mentionable: false, ..role }).mentionable, false);
+        assert_eq!(custom_role_of(1, Role { mentionable: false, hoist: false, ..role }).mentionable, false);
     }
 
     #[test]
@@ -396,7 +424,7 @@ mod tests {
                 permissions: 0,
                 position: p,
                 colour: None,
-                mentionable: false,
+                mentionable: false, hoist: false,
             };
             let rwnd = custom_role_of(1, role).position;
             assert_eq!(rwnd, -(p as i64));

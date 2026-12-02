@@ -53,6 +53,13 @@ pub(super) fn build(s: &ShellState) -> MemberListParts {
                 live_timeout_duration.get(),
                 live_presence_rev.get(),
                 live_member_menu.get(),
+                {
+                    // Subscribe to the roles context's revision, but key on `names_version`, which moves only when names,
+                    // members or roles change: a role's colour or "display separately" setting redraws the list, a plain
+                    // new message does not.
+                    crate::mentions::revision();
+                    crate::mentions::names_version()
+                },
             )
         },
         move |(
@@ -65,6 +72,7 @@ pub(super) fn build(s: &ShellState) -> MemberListParts {
             _live_timeout_dur,
             _presence_rev,
             _live_menu,
+            _names_version,
         ): &(
             Option<i64>,
             Vec<crate::moderation::MemberInfo>,
@@ -75,6 +83,7 @@ pub(super) fn build(s: &ShellState) -> MemberListParts {
             i64,
             u32,
             Option<i64>,
+            u64,
         )| {
             if let Some(ls) = *live_active {
                 // Live server: real roster + live presence dots. The panel owns

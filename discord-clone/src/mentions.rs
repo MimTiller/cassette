@@ -372,7 +372,7 @@ mod tests {
             server_id: 1,
             name: format!("r{id}"),
             color: String::new(),
-            mentionable: false,
+            mentionable: false, hoist: false,
             position,
             permissions: Permissions::NONE,
         }

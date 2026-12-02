@@ -1184,7 +1184,7 @@ mod tests {
                     permissions: 0,
                     position: 0,
                     colour: None,
-                    mentionable: true,
+                    mentionable: true, hoist: false,
                 });
                 roles
             },

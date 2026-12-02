@@ -175,6 +175,9 @@ fn role_row(cx: &RolesCx, list: &[CustomRole], i: usize, sel: Option<Selected>) 
     let can_edit = manage && editable(r.position);
     let name_color = if r.color.is_empty() { col(theme::TEXT_NORMAL) } else { theme::fixed(&r.color) };
     let mention_label = if r.mentionable { "@ anyone" } else { "@ mods only" };
+    let hoist_label = if r.hoist { "own section" } else { "with everyone" };
+    let hoist_toggle = role.clone();
+    let al_hoist = cx.alive.clone();
     let al_row = cx.alive.clone();
     // Swapping with the neighbour above (`up`) or below: each takes the
     // other's position.
@@ -257,6 +260,34 @@ fn role_row(cx: &RolesCx, list: &[CustomRole], i: usize, sel: Option<Selected>) 
             }) {
                 text(style = small(theme::TEXT_MUTED)) { mention_label.to_string() }
             }
+            view(style = StyleRules {
+                height: Some(px(22.0)),
+                padding_left: Some(px(8.0)),
+                padding_right: Some(px(8.0)),
+                align_items: Some(AlignItems::Center),
+                justify_content: Some(JustifyContent::Center),
+                background: Some(col(theme::BG_TERTIARY)),
+                ..radius(4.0)
+            }, test_id = "role-hoist") {
+                text(style = small(theme::TEXT_MUTED)) { hoist_label.to_string() }
+            }
+            .on_touch(move |ev| {
+                if ev.phase == TouchPhase::Ended && can_edit {
+                    let t = hoist_toggle.clone();
+                    let al = al_hoist.clone();
+                    runtime_core::spawn_then_in(
+                        &al.clone(),
+                        crate::backend::set_role_hoist(t.id, !t.hoist),
+                        move |result| {
+                            match result {
+                                Ok(_) => reload(sid, roles, everyone, al),
+                                Err(e) => error.set(e),
+                            }
+                        },
+                    );
+                }
+                TouchResponse::CONSUMED
+            })
             .on_touch(move |ev| {
                 if ev.phase == TouchPhase::Ended && can_edit {
                     let t = toggle.clone();

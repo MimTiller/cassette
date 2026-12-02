@@ -974,13 +974,15 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                             gap: Some(px(4.0)),
                                             ..Default::default()
                                         }) {
-                                            for (uid, name, talking, ring_role) in roster.iter().map(|u| {
+                                            for (uid, name, talking, ring_role, name_hex) in roster.iter().map(|u| {
                                                 let talking = crate::backend::is_speaking(u.user_id);
                                                 (
                                                     u.user_id,
                                                     u.username.clone(),
                                                     talking,
                                                     voice_ring_role(talking, u.muted, crate::backend::get_user_muted(cid, u.user_id)),
+                                                    // The colour of their highest coloured role, when they have one.
+                                                    crate::mentions::name_color(&u.username).filter(|c| !c.is_empty()),
                                                 )
                                             }), key = uid {
                                                 view(style = StyleRules {
@@ -1010,7 +1012,10 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                     }
                                                     text(style = StyleRules {
                                                         font_size: Some(px(11.0)),
-                                                        color: Some(col(if talking { theme::SUCCESS } else { TEXT_MUTED })),
+                                                        color: Some(match name_hex.as_deref() {
+                                                            Some(hex) => theme::fixed(hex),
+                                                            None => col(if talking { theme::SUCCESS } else { TEXT_MUTED }),
+                                                        }),
                                                         max_lines: Some(1u32),
                                                         flex_shrink: Some(grow(1.0)),
                                                         ..Default::default()

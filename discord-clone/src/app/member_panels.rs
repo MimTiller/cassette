@@ -238,7 +238,12 @@ pub(super) fn live_member_panel(
     // buckets; each keeps the roster's existing order (push order).
     let mut online_rows: Vec<Element> = Vec::<Element>::new();
     let mut offline_rows: Vec<Element> = Vec::<Element>::new();
-    for member in roster.iter() {
+    // Roles set to display separately get their own section above ONLINE: (role id, its position, its name, the rows).
+    let mut grouped_rows: Vec<(i64, i64, String, Vec<Element>)> = Vec::new();
+    // Alphabetical by the name shown, inside every section (the sort is stable, so equal names keep the roster's order).
+    let mut sorted: Vec<crate::moderation::MemberInfo> = roster.iter().cloned().collect();
+    sorted.sort_by_key(|m| crate::auth::shown_name(&m.username).to_lowercase());
+    for member in sorted.iter() {
         let member_id = member.user_id;
         let is_self = member_id == self_id;
         let confirming = kick_confirm.clone();
@@ -273,8 +278,14 @@ pub(super) fn live_member_panel(
         // the ui! macro's own parser doesn't support a nested `let` inside a
         // branch (tried it -- breaks its DSL parsing), so each branch gets
         // its own pre-made clone here instead, outside the macro entirely.
-        let name_style_self_branch = name_style.clone();
-        let name_style_other_branch = name_style;
+        let mut name_style_self_branch = name_style.clone();
+        let mut name_style_other_branch = name_style;
+        if let Some(hex) = crate::mentions::name_color(&member.username) {
+            if !hex.is_empty() {
+                name_style_self_branch.color = Some(crate::theme::fixed(&hex));
+                name_style_other_branch.color = Some(crate::theme::fixed(&hex));
+            }
+        }
         // Live presence dot for this row. `presence` is the snapshot taken at
         // the top of the fn (rebuilt on every `live_presence_rev` bump); the
         // status string is whatever this member last reported over the gateway.
@@ -616,12 +627,20 @@ pub(super) fn live_member_panel(
             TouchResponse::CONSUMED
         })
         };
-        if is_offline {
-            offline_rows.push(row);
-        } else {
-            online_rows.push(row);
+        // An online member with a role that displays separately sits in that role's section (their highest such role);
+        // offline members all sit under OFFLINE, as in Discord.
+        let section = if is_offline { None } else { crate::mentions::roles_of(member_id).into_iter().find(|r| r.hoist) };
+        match section {
+            Some(role) => match grouped_rows.iter_mut().find(|g| g.0 == role.id) {
+                Some(g) => g.3.push(row),
+                None => grouped_rows.push((role.id, role.position, role.name.clone(), vec![row])),
+            },
+            None if is_offline => offline_rows.push(row),
+            None => online_rows.push(row),
         }
     }
+    // Highest role first.
+    grouped_rows.sort_by(|a, b| b.1.cmp(&a.1));
 
     // Section headers: same treatment as the mock panel's group labels
     // (uppercase, small, muted, semibold via section_label()) — one per
@@ -638,12 +657,20 @@ pub(super) fn live_member_panel(
         }
     };
     let offline_header = ui! {
-        text(style = section_header_style) {
+        text(style = section_header_style.clone()) {
             format!("OFFLINE — {}", offline_rows.len())
         }
     };
     let section_children: Vec<Element> = {
         let mut secs: Vec<Element> = Vec::<Element>::new();
+        for (_, _, role_name, rows) in grouped_rows.into_iter() {
+            secs.push(ui! {
+                text(style = section_header_style.clone()) {
+                    format!("{} — {}", role_name.to_uppercase(), rows.len())
+                }
+            });
+            secs.extend(rows.into_iter());
+        }
         if !online_rows.is_empty() {
             secs.push(online_header);
             secs.extend(online_rows.into_iter());
