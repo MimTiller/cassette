@@ -1130,8 +1130,21 @@ pub async fn set_voice_flags(
     camera: bool,
     screen_share: bool,
 ) -> Result<(), String> {
-    IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
-        .map_err(|e| crate::errors::friendly(&e))
+    // The share toggle has to do the sharing, not only tell the server: start the capture first (so a refused or cancelled browser
+    // prompt leaves no flag set), stop it after the flag is cleared, and undo it if the server refuses the flag.
+    let was_sharing = call_media::is_screen_sharing(channel_id).await;
+    if screen_share && !was_sharing {
+        call_media::set_screen_share(channel_id, true).await?;
+    }
+    let answer = IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
+        .map_err(|e| crate::errors::friendly(&e));
+    if answer.is_err() && screen_share && !was_sharing {
+        let _ = call_media::set_screen_share(channel_id, false).await;
+    }
+    if answer.is_ok() && !screen_share && was_sharing {
+        call_media::set_screen_share(channel_id, false).await?;
+    }
+    answer
 }
 
 // --- per-person local volume (LOCAL ONLY, no server call) -------------------
