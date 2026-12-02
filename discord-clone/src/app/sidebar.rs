@@ -31,6 +31,8 @@ pub(super) fn VoiceTile(
     #[prop(static)] channel_id: i64,
     #[prop(static)] user_id: i64,
     #[prop(static)] tile_menu: Signal<Option<i64>>,
+    #[prop(static)] viewer_open: Signal<bool>,
+    #[prop(static)] watch: Signal<Vec<i64>>,
 ) -> Element {
     // LOCAL ONLY: this tab's volume (slider position: 0 silent, 1 exactly as
     // sent, 2 double) and local mute for the person on this tile. Both start
@@ -149,6 +151,31 @@ pub(super) fn VoiceTile(
             },
         )
     };
+    // Screen shares are too small to watch in the sidebar: this button opens the
+    // viewer on this person's share (the video itself swallows clicks, so the
+    // button rides the name row like the tile menu does).
+    let watch_btn: Element = if screen_share {
+        ui! {
+            view(style = StyleRules {
+                padding_left: Some(px(4.0)),
+                padding_right: Some(px(4.0)),
+                ..rounded(4.0)
+            }, test_id = "share-open-viewer") {
+                text(style = StyleRules { font_size: Some(px(10.0)), color: Some(col(theme::ACCENT)), ..Default::default() }) { "Watch".to_string() }
+            }
+                .on_touch(move |ev| {
+                    if ev.phase == TouchPhase::Began && !runtime_shared::touch::pointer_button().opens_context_menu() {
+                        watch.set(vec![user_id]);
+                        viewer_open.set(true);
+                        TouchResponse::CONSUMED
+                    } else {
+                        TouchResponse::IGNORED
+                    }
+                })
+        }
+    } else {
+        ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} }
+    };
     ui! {
         view(style = move || StyleRules {
             width: Some(px(104.0)),
@@ -198,6 +225,7 @@ pub(super) fn VoiceTile(
                     },
                 )
                 { label }
+                { watch_btn }
             }
                 .on_touch(move |ev| {
                     // A context tap (secondary press) on the name row opens
@@ -230,7 +258,7 @@ pub(super) struct SidebarParts {
 }
 
 pub(super) fn build(s: &ShellState) -> SidebarParts {
-    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, .. } = s.clone();
+    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_watch, voice_stage, ..} = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
     // sidebar's right edge resizes it). A rules *closure* so the width
@@ -894,6 +922,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                         }
                                         if ev.phase == TouchPhase::Ended {
                                             live_sel.set(Some(cid));
+                                            voice_stage.set(None);
                                             mobile::show(mobile::Pane::Chat);
                                             // Persist THIS channel (and its
                                             // server) as the account's last
@@ -1040,13 +1069,27 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                             ..Default::default()
                                         }) {
                                             for u in video_users.iter(), key = u.user_id {
-                                            VoiceTile(name = u.username.clone(), muted = u.muted, screen_share = u.screen_share, channel_id = cid, user_id = u.user_id, tile_menu = voice_tile_menu.clone())
+                                            VoiceTile(name = u.username.clone(), muted = u.muted, screen_share = u.screen_share, channel_id = cid, user_id = u.user_id, tile_menu = voice_tile_menu.clone(), viewer_open = share_viewer_open.clone(), watch = share_watch.clone())
                                             }
                                         }
                                     }
                                 };
                                 ui! {
-                                    view(style = row_style, test_id = "live-voice-row") {
+                                    view(style = move || StyleRules {
+                                        // A column: the channel line on top, the people (and their video) under it, like Discord.
+                                        height: None,
+                                        min_height: Some(px(34.0)),
+                                        flex_direction: Some(FlexDirection::Column),
+                                        align_items: Some(AlignItems::Stretch),
+                                        ..row_style()
+                                    }, test_id = "live-voice-row") {
+                                        view(style = StyleRules {
+                                            height: Some(px(34.0)),
+                                            flex_direction: Some(FlexDirection::Row),
+                                            align_items: Some(AlignItems::Center),
+                                            gap: Some(px(6.0)),
+                                            ..Default::default()
+                                        }) {
                                         icon(VOLUME_2)
                                             .color(|| theme::live(TEXT_MUTED))
                                             .size(18.0)
@@ -1056,6 +1099,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                         }
                                         { actions }
                                         { unread_pill }
+                                        }
                                         { roster_view }
                                         { video_grid }
                                         { error_line }
@@ -1091,20 +1135,8 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                 None => false,
                                             };
                                             if already_in {
-                                                runtime_core::spawn_then_in(
-                                                    &crate::app::shell_alive(),
-                                                    crate::backend::leave_voice(cid),
-                                                    move |result| {
-                                                        match result {
-                                                            Ok(_) => {}
-                                                            Err(msg) => err_row.set(Some((cid, msg))),
-                                                        }
-                                                        match joined_row.get() {
-                                                            Some((_, ch)) if (ch as i64) == cid => joined_row.set(None),
-                                                            _ => {}
-                                                        };
-                                                    },
-                                                );
+                                                // A second tap on the channel you are in opens (or closes) its stage; leaving is the Leave button.
+                                                voice_stage.set(if voice_stage.get() == Some(cid) { None } else { Some(cid) });
                                             } else {
                                                 runtime_core::spawn_then_in(
                                                     &crate::app::shell_alive(),
@@ -1116,6 +1148,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                                     joined_row.set(Some((sid as u32, cid as u32)));
                                                                 }
                                                                 err_row.set(None);
+                                                                voice_stage.set(None);
                                                                 watch_call(cid, joined_row, live_voice_rev, err_row);
                                                             }
                                                             Err(msg) => err_row.set(Some((cid, msg))),

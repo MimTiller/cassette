@@ -60,6 +60,25 @@ pub(super) fn attachment_box(size: Option<(u32, u32)>, max_w: f32, max_h: f32) -
 pub(super) fn attachment_cell(a: &discord_server::server_settings::MessageAttachment, max_w: f32, max_h: f32) -> Element {
     let data = crate::auth::media_url(a.url.clone());
     let name = a.filename.clone();
+    if !a.mime.starts_with("image/") {
+        // Any other file: a card with its name and type; a tap opens (downloads) it.
+        // "PDF file", "TXT file": the extension says more than the mime's tail ("plain", "octet-stream").
+        let kind = match name.rsplit('.').next().filter(|e| *e != name.as_str() && e.len() <= 5) {
+            Some(ext) => format!("{} file", ext.to_ascii_uppercase()),
+            None => "File".to_string(),
+        };
+        let href = data.clone();
+        return ui! {
+            view(style = StyleRules { flex_shrink: Some(grow(0.0)), ..Default::default() })
+                { { crate::profile_settings::file_chip(&name, &kind, 260.0, 52.0) } }
+                .on_touch(move |ev| {
+                    if ev.phase == TouchPhase::Ended {
+                        crate::embeds::open(&href);
+                    }
+                    TouchResponse::CONSUMED
+                })
+        };
+    }
     let (w, h) = attachment_box(a.width.zip(a.height), mobile::media_max_width(max_w), max_h);
     ui! {
         image(

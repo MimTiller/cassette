@@ -22,6 +22,11 @@ mod reactions;
 // Static Unicode emoji table for the picker — names + keywords + categories.
 mod emoji_data;
 mod typing_indicator;
+mod share_watch;
+#[path = "components/voice_stage.rs"]
+mod voice_stage;
+#[path = "components/share_viewer.rs"]
+mod share_viewer;
 mod notification_settings;
 mod keyboard_shortcuts_overlay;
 // The notification engine (in-app toast + browser Notification API + the

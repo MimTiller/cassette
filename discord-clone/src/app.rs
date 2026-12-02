@@ -75,6 +75,8 @@ use crate::delete_channel_modal::DeleteChannelModal;
 use crate::typing_indicator::TypingIndicator;
 use crate::invite_link_display::InviteLinkDisplay;
 use crate::invite_expiry_selector::InviteExpirySelector;
+use crate::share_viewer::ShareViewer;
+use crate::voice_stage::VoiceStage;
 use crate::slash_command_dropdown::SlashCommandDropdown;
 use crate::emoji_picker::EmojiPicker;
 use crate::invite_modal::InviteModal;
@@ -163,13 +165,15 @@ pub(crate) fn stage_attachment(
     bytes: &[u8],
 ) {
     if pending.get().len() >= crate::profile_settings::ATTACHMENT_MAX_COUNT {
-        err.set("Too many images (max 4 per message)".to_string());
+        err.set(format!("Too many files (max {} per message)", crate::profile_settings::ATTACHMENT_MAX_COUNT));
         return;
     }
-    match crate::profile_settings::validate_and_encode_attachment(mime.as_str(), bytes) {
+    match crate::profile_settings::validate_and_encode_file(filename.as_str(), mime.as_str(), bytes) {
         Ok(url) => {
             let key = next_key.get();
             next_key.set(key + 1);
+            // The mime the file will be stored under (sniffed or guessed), which the send path and the chip both read.
+            let mime = crate::profile_settings::attachment_mime(filename.as_str(), mime.as_str(), bytes);
             let mut staged = pending.get();
             staged.push((key, filename, mime, url));
             pending.set(staged);
@@ -512,6 +516,11 @@ fn app_shell(authed: Signal<bool>) -> Element {
     // user id; one at a time, like the channel rows' `chan_menu`). LOCAL
     // ONLY: the menu's controls write to this tab's call session alone.
     let voice_tile_menu: Signal<Option<i64>> = signal(None);
+    // The screen-share viewer (a big layer for watching remote shares): open flag and the picked sharers.
+    let share_viewer_open: Signal<bool> = signal(false);
+    // The voice stage (Discord's big voice view): the joined channel whose stage is open, if any.
+    let voice_stage: Signal<Option<i64>> = signal(None);
+    let share_watch: Signal<Vec<i64>> = signal(Vec::new());
     // The web robot bridge never delivers a secondary press, so the suite
     // drives the tile's opener through `cassette.open_voice_tile`: the hook
     // flips this same signal, and registering it here keeps the tab's one
@@ -1486,6 +1495,9 @@ fn app_shell(authed: Signal<bool>) -> Element {
         live_voice_rev: live_voice_rev.clone(),
         voice_error: voice_error.clone(),
         voice_tile_menu: voice_tile_menu.clone(),
+        share_viewer_open: share_viewer_open.clone(),
+        voice_stage: voice_stage.clone(),
+        share_watch: share_watch.clone(),
         live_at_bottom: live_at_bottom.clone(),
         live_attachments: live_attachments.clone(),
         live_ban_confirm: live_ban_confirm.clone(),
@@ -1568,7 +1580,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
 
     let gateway_effects::GatewayEffectsParts { gateway_incoming_effect, mention_reset_effect } = gateway_effects::build(&s);
     let rail::RailParts { rail_style, rail_top, rail_list } = rail::build(&s);
-    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el } = modals::build(&s);
+    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el } = modals::build(&s);
     let channel_perms_el = crate::channel_permissions::dialog();
     let notif_menu_el = crate::notif_menu::dialog();
     let avatar_crop_el = crate::avatar_crop::dialog();
@@ -1579,6 +1591,24 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let member_list::MemberListParts { members_switch } = member_list::build(&s);
 
     // On a phone the chat column gives way to the channel list (see `mobile`).
+    let voice_stage_el = ui! {
+        view {
+            VoiceStage(
+                stage = voice_stage,
+                joined = joined_voice,
+                rev = live_voice_rev,
+                muted = muted,
+                deafened = deafened,
+                camera = camera,
+                screen_share = screen_share,
+                err = voice_error,
+                viewer_open = share_viewer_open,
+                watch = share_watch,
+                channels = live_channels,
+                roster = live_voice_roster.clone(),
+            )
+        }
+    };
     let main_style = move || StyleRules {
         flex_grow: Some(grow(if mobile::hidden(mobile::Pane::Chat) { 0.0 } else { 1.0 })),
         width: mobile::hidden(mobile::Pane::Chat).then(|| px(0.0)),
@@ -1588,6 +1618,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         background: Some(col(BG_MAIN)),
         flex_direction: Some(FlexDirection::Column),
         overflow: Some(Overflow::Hidden),
+        position: Some(Position::Relative),
         ..Default::default()
     };
     let overlays::OverlaysParts { profile_region, instance_region, notif_region, shortcuts_region, live_dm_region, live_invite_region } = overlays::build(&s);
@@ -1777,6 +1808,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
                 // `Position::Absolute`). A Column so the in-flow
                 // staged-attachment chip stacks directly above the composer row.
                 composer_area
+                voice_stage_el
             }
             // Drag handle on the member panel's left edge: dragging it left
             // resizes `member_panel_width` (left = grow, so sign `-1`).
@@ -1835,6 +1867,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
             dc_el
             ss_el
             invite_el
+            viewer_el
             channel_perms_el
             notif_menu_el
             avatar_crop_el

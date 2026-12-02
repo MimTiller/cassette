@@ -29,6 +29,8 @@
 //!   `ServerSettingsPanel` triple, minus the paste input).
 
 use crate::avatar_chip::AvatarFrame;
+use icons_lucide::FILE;
+use runtime_core::icon;
 use crate::theme;
 use crate::controls::{ButtonKind};
 use crate::style_helpers::{col, px, rounded};
@@ -198,7 +200,110 @@ pub(crate) fn validate_and_encode_small_image(mime: &str, bytes: &[u8], what: &s
 const ATTACHMENT_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Max images one message may carry (`MAX_ATTACHMENTS_PER_MESSAGE`).
-pub const ATTACHMENT_MAX_COUNT: usize = 4;
+pub const ATTACHMENT_MAX_COUNT: usize = 10;
+
+/// Largest file one message attachment may be. The server takes 50 MB; the client holds the bytes base64-encoded in memory
+/// while staging and sending, so it stops at 25 MB.
+pub const ATTACHMENT_FILE_MAX_BYTES: usize = 25 * 1024 * 1024;
+
+/// The mime type for a file the person picked: a sniffed image type first, then the type the picker reported, then one guessed
+/// from the extension, else `application/octet-stream`.
+pub fn attachment_mime(filename: &str, declared: &str, bytes: &[u8]) -> String {
+    if let Some(image) = accepted_mime(declared, bytes) {
+        return image.to_string();
+    }
+    let declared = declared.trim().to_ascii_lowercase();
+    if declared.len() <= 100 && declared.contains('/') && declared != "application/octet-stream" {
+        return declared;
+    }
+    let ext = filename.rsplit('.').next().filter(|e| *e != filename).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "7z" => "application/x-7z-compressed",
+        "tar" => "application/x-tar",
+        "gz" => "application/gzip",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "rs" => "text/x-rust",
+        _ => "application/octet-stream",
+    }
+    .to_string()
+}
+
+/// Validate one picked file for a message and encode it as a `data:<mime>;base64,` URL (the form the send path uploads from).
+/// Any type is accepted; the only rules are not empty and at most [`ATTACHMENT_FILE_MAX_BYTES`].
+pub fn validate_and_encode_file(filename: &str, declared_mime: &str, bytes: &[u8]) -> Result<String, String> {
+    if bytes.is_empty() {
+        return Err("That file is empty".to_string());
+    }
+    if bytes.len() > ATTACHMENT_FILE_MAX_BYTES {
+        return Err(format!("File too large (max {} MB)", ATTACHMENT_FILE_MAX_BYTES / 1024 / 1024));
+    }
+    let mime = attachment_mime(filename, declared_mime, bytes);
+    Ok(format!("data:{};base64,{}", mime, b64_encode(bytes)))
+}
+
+/// A file card: a document icon, the name (one line, cut with an ellipsis) and a small second line (a size or a type).
+/// `width` is the card's width; the height is `height`. Used on the composer strip and under messages.
+pub fn file_chip(name: &str, detail: &str, width: f32, height: f32) -> Element {
+    let name = name.to_string();
+    let detail = detail.to_string();
+    ui! {
+        view(style = StyleRules {
+            width: Some(px(width)),
+            height: Some(px(height)),
+            flex_direction: Some(FlexDirection::Row),
+            align_items: Some(AlignItems::Center),
+            gap: Some(px(8.0)),
+            padding_left: Some(px(10.0)),
+            padding_right: Some(px(10.0)),
+            background: Some(col(theme::BG_TERTIARY)),
+            flex_shrink: Some(grow(0.0)),
+            overflow: Some(Overflow::Hidden),
+            ..rounded(6.0)
+        }, test_id = "file-chip") {
+            icon(FILE).color(|| theme::live(theme::TEXT_LINK)).size(22.0)
+            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), flex_shrink: Some(grow(1.0)), min_width: Some(px(0.0)), ..Default::default() }) {
+                text(style = StyleRules {
+                    font_size: Some(px(13.0)),
+                    color: Some(col(theme::TEXT_LINK)),
+                    max_lines: Some(1u32),
+                    ..Default::default()
+                }) { name }
+                text(style = StyleRules {
+                    font_size: Some(px(11.0)),
+                    color: Some(col(theme::TEXT_MUTED)),
+                    max_lines: Some(1u32),
+                    ..Default::default()
+                }) { detail }
+            }
+        }
+    }
+}
+
+/// A short size for a file card: "850 B", "12 KB", "3.4 MB".
+pub fn human_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
+    }
+}
 
 /// The same validate + encode as [`validate_and_encode`] but against the
 /// message-attachment cap (avatars are capped far tighter). Reuses the
@@ -662,7 +767,7 @@ mod tests {
     // Encode/validate half of the upload path — the functions the picker
     // callback (and the robot hook) run. The picker dialog itself is OS UI,
     // exercised per the file-picker SDK tests.
-    use super::{b64_encode, b64_decode, validate_and_encode, accepted_mime, AVATAR_URL_MAX_BYTES};
+    use super::{b64_encode, b64_decode, validate_and_encode, accepted_mime, AVATAR_URL_MAX_BYTES, validate_and_encode_file, ATTACHMENT_FILE_MAX_BYTES, human_size};
 
     #[test]
     fn b64_encode_matches_reference_vectors() {
@@ -700,5 +805,26 @@ mod tests {
         let big = fits + "AAAA";
         let res = validate_and_encode("image/png", big.as_bytes());
         assert!(res.unwrap_err() == "avatar too large (max 256 KB)");
+    }
+
+    #[test]
+    fn any_file_type_can_be_attached_up_to_the_size_cap() {
+        let url = validate_and_encode_file("report.pdf", "application/pdf", b"%PDF-1.4 hi").unwrap();
+        assert!(url.starts_with("data:application/pdf;base64,"));
+        // The picker reported nothing useful: the extension decides.
+        assert!(validate_and_encode_file("notes.txt", "", b"hello").unwrap().starts_with("data:text/plain;base64,"));
+        assert!(validate_and_encode_file("blob.xyz", "application/octet-stream", b"x").unwrap().starts_with("data:application/octet-stream;base64,"));
+        // An image is still recognised by its bytes even when it is named oddly.
+        assert!(validate_and_encode_file("pic", "application/octet-stream", &[0x89, 0x50, 0x4E, 0x47]).unwrap().starts_with("data:image/png;base64,"));
+        assert!(validate_and_encode_file("empty.txt", "text/plain", b"").is_err());
+        let big = vec![0u8; ATTACHMENT_FILE_MAX_BYTES + 1];
+        assert!(validate_and_encode_file("big.bin", "", &big).unwrap_err().contains("25 MB"));
+    }
+
+    #[test]
+    fn file_sizes_read_short() {
+        assert_eq!(human_size(850), "850 B");
+        assert_eq!(human_size(12 * 1024), "12 KB");
+        assert_eq!(human_size(3_500_000), "3.3 MB");
     }
 }
