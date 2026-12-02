@@ -79,8 +79,6 @@ mod verified_badge;
 mod jump_to_bottom_button;
 #[path = "components/load_earlier_button.rs"]
 mod load_earlier_button;
-#[path = "components/translate_toggle.rs"]
-mod translate_toggle;
 #[path = "components/message_action_bar.rs"]
 mod message_action_bar;
 #[path = "components/avatar_chip.rs"]
@@ -103,8 +101,6 @@ mod invite_expiry_selector;
 mod reply_preview_bar;
 #[path = "components/reply_reference_strip.rs"]
 mod reply_reference_strip;
-#[path = "components/server_icon_upload_placeholder.rs"]
-mod server_icon_upload_placeholder;
 #[path = "components/instance_settings_panel.rs"]
 mod instance_settings_panel;
 #[path = "components/spoiler_tag.rs"]

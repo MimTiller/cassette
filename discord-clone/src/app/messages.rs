@@ -28,7 +28,7 @@ pub(super) fn note_unread_on_open(channel_id: i64, count: i64) {
 }
 
 pub(super) fn build(s: &ShellState) -> MessagesParts {
-    let ShellState { active_live_channel, active_live_server, blocked_users, gateway, has_more_earlier, live_at_bottom, live_attachments, live_channels, live_delete_confirm, live_edit_text, live_editing, live_invite_mode, live_messages, live_servers, live_presence: _, live_revision, live_scroll_handle, live_typing, live_typing_rev, load_busy, member_panel_width, members_pref, picker, pin_visible, pinned_count, pinned_error, pinned_messages, pinned_panel_open, pinned_revision, reaction_rev, reactions, reply_ctx, reply_target, revealed_blocked, sidebar_width, translate_key, user_popup, user_profile, .. } = s.clone();
+    let ShellState { active_live_channel, active_live_server, blocked_users, gateway, has_more_earlier, live_at_bottom, live_attachments, live_channels, live_delete_confirm, live_edit_text, live_editing, live_invite_mode, live_messages, live_servers, live_presence: _, live_revision, live_scroll_handle, live_typing, live_typing_rev, load_busy, member_panel_width, members_pref, picker, pin_visible, pinned_count, pinned_error, pinned_messages, pinned_panel_open, pinned_revision, reaction_rev, reactions, reply_ctx, reply_target, revealed_blocked, sidebar_width, user_popup, user_profile, .. } = s.clone();
     // --- main view -------------------------------------------------------
     let header_style = StyleRules {
         padding_top: Some(px(10.0)),
@@ -322,7 +322,6 @@ pub(super) fn build(s: &ShellState) -> MessagesParts {
     let reply_ctx_k = reply_ctx.clone();
     let reply_target_k = reply_target.clone();
     let pin_visible_k = pin_visible.clone();
-    let translate_key_k = translate_key.clone();
     // LIVE pin state cloned so the `sent_messages` closure can move its own
     // copies into each live row's real "Pin message" handler (the mock rows
     // instead flash the `pin_visible_k` toast).
@@ -454,7 +453,6 @@ pub(super) fn build(s: &ShellState) -> MessagesParts {
         reply_ctx: reply_ctx_k,
         reply_target: reply_target_k,
         pin_visible: pin_visible_k,
-        translate_key: translate_key_k,
         pinned_messages: pinned_msgs_k,
         pinned_count: pinned_count_k,
         pinned_revision: pinned_rev_k,
@@ -740,7 +738,6 @@ struct RowCtx {
     reply_ctx: Signal<Option<(String, String)>>,
     reply_target: Signal<Option<i64>>,
     pin_visible: Signal<bool>,
-    translate_key: Signal<Option<MessageKey>>,
     pinned_messages: Signal<Vec<crate::pins::PinnedMessage>>,
     pinned_count: Signal<i64>,
     pinned_revision: Signal<u32>,
@@ -832,7 +829,6 @@ impl RowCtx {
             self.reply_target,
             self.pin_visible,
             on_pin,
-            self.translate_key,
             Some(Rc::new(self.popup_ctx.on_press(m.author_id))),
         );
         let row = if m.mentions_me { mention_highlight(row) } else { row };

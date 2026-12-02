@@ -21,8 +21,8 @@ use super::*;
 // client live.
 pub(super) type Reaction = (String, u32, bool);
 
-/// The identity key for per-message session-local state (the reaction `picker`,
-/// the `reactions` pill map, and the `translate_key`). MOCK rows key by their
+/// The identity key for per-message session-local state (the reaction `picker`
+/// and the `reactions` pill map). MOCK rows key by their
 /// `(channel_id, rendered-list-index)` — the pre-existing stable-enough key —
 /// while LIVE (gateway) rows key by their real wire `message_id`. The two are
 /// disjoint enum variants, so a live message's id can never collide with a mock

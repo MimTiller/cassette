@@ -30,12 +30,11 @@ use crate::theme;
 use std::rc::Rc;
 
 use runtime_core::{
-    ui, AlignItems, Element, FlexDirection, FontWeight, JustifyContent,
+    ui, AlignItems, Element, FontWeight, JustifyContent,
     Overflow, Position, Signal, StyleRules, Tokenized, TouchPhase, TouchResponse,
 };
 
 use crate::style_helpers::{col, pct, px, rounded};
-use crate::server_icon_upload_placeholder::ServerIconUploadPlaceholder;
 
 // Discord dark palette (kept local so the component is self-contained).
 
@@ -200,18 +199,6 @@ pub fn create_server_modal(
                 style = input_style.clone(),
                 test_id = "create-server-name-input",
             )
-            // Self-contained server-icon upload placeholder, between the name
-            // field and the action row the way Discord's create-server form
-            // stacks icon above the Create button.
-            view(style = StyleRules {
-                margin_top: Some(px(16.0)),
-                width: Some(pct(100.0)),
-                flex_direction: Some(FlexDirection::Column),
-                gap: Some(px(12.0)),
-                ..Default::default()
-            }) {
-                ServerIconUploadPlaceholder()
-            }
             // Inline backend rejection (the backend's own wording — e.g. an
             // empty name). Shown only when a Create attempt was rejected; the
             // name field above stays editable so it can be corrected and

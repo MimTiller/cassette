@@ -1104,18 +1104,16 @@ pub(crate) fn message_row(
 /// The small overflow menu that the action bar's "more" button opens. Rendered
 /// only while `open` is true (the `switch` primitive, same show/hide idiom as
 /// `MessageActionBar`); it drops just below the bar. `on_pin` shows the pin
-/// toast; `on_translate` reveals the message's translate control; every entry
-/// closes the menu on tap.
+/// toast; every entry closes the menu on tap.
 pub(super) fn message_overflow_menu(
     open: super::popups::MenuHandle,
     on_copy: Rc<dyn Fn()>,
     on_pin: Rc<dyn Fn()>,
-    on_translate: Rc<dyn Fn()>,
     // Optional owner-only entries (Edit / Delete) — the caller passes them only
     // for the current user's own messages (live rows, `is_mine`); mock rows
     // pass `None` and the menu keeps its two shared entries. When present they
     // render as the menu's last two rows, so the whole message-action set
-    // (react / reply / copy / pin / translate / edit / delete) lives in this one
+    // (react / reply / copy / pin / edit / delete) lives in this one
     // hover-gated surface instead of a separate always-visible inline bar.
     on_edit: Option<Rc<dyn Fn()>>,
     on_delete: Option<Rc<dyn Fn()>>,
@@ -1133,7 +1131,6 @@ pub(super) fn message_overflow_menu(
                 };
             }
             let pin = on_pin.clone();
-            let translate = on_translate.clone();
             let edit = on_edit.clone();
             let delete = on_delete.clone();
             // A generic tap row: one `Rc<dyn Fn()>` per entry, fired on touch
@@ -1200,7 +1197,6 @@ pub(super) fn message_overflow_menu(
                             }
                         }
                     }
-                    { menu_row("Translate message", "menu-translate-message", translate, open) }
                     // Owner-only entries: present only when the caller supplied
                     // handlers (live rows the current user owns). Each renders a
                     // zero-size placeholder otherwise so the branch still yields
@@ -1262,11 +1258,10 @@ pub(super) fn message_row_with_actions(
     // preview bar; this carries only the id the server needs.
     reply_target: Signal<Option<i64>>,
     _pin_visible: Signal<bool>,
-    translate_key: Signal<Option<MessageKey>>,
     on_pin: Rc<dyn Fn()>,
     // Optional owner-only menu entries (Edit / Delete). The caller passes them
     // only for the current user's own messages (live rows, `is_mine`); mock
-    // rows pass `None` and the menu keeps its three shared entries. When
+    // rows pass `None` and the menu keeps its two shared entries. When
     // present they render as the menu's last two rows, so the whole
     // message-action set lives in this one hover-gated surface.
     on_edit: Option<Rc<dyn Fn()>>,
@@ -1338,21 +1333,6 @@ pub(super) fn message_row_with_actions(
     // builder, which also updates the header pin count). The toast's own "x" is
     // the manual dismiss on the mock path.
 
-    // "Translate message" (from the overflow menu): reveal this row's
-    // `TranslateToggle` below the message. Content-agnostic — any message can
-    // be translated, so the control is a per-row OPTION (the overflow-menu
-    // entry), not a persistent widget: the toggle card only mounts while this
-    // row's key is the active one. `translate_key` is the shared "which row is
-    // translating" signal (the picker idiom), so opening another row's menu
-    // and dismissing both close it. Re-tapping "Translate message" on the same
-    // row toggles it off.
-    let translate_key_c = translate_key;
-    let my_key = key;
-    let on_translate = Rc::new(move || {
-        let k = translate_key_c;
-        k.set(if k.get() == Some(my_key) { None } else { Some(my_key) });
-    });
-
     // "Copy text" (from the overflow menu): write this row's message body to
     // the system clipboard. The clipboard SDK (`clipboard::set_text`) is async
     // and per-backend (navigator.clipboard on web, UIPasteboard on Apple,
@@ -1372,16 +1352,8 @@ pub(super) fn message_row_with_actions(
     });
 
     let bar = crate::message_action_bar::message_action_bar(hovered, on_react, on_reply, on_more);
-    let menu = message_overflow_menu(menu_open, on_copy, on_pin, on_translate, on_edit, on_delete);
+    let menu = message_overflow_menu(menu_open, on_copy, on_pin, on_edit, on_delete);
 
-    // The translate control: `original` is the message body; `translated` is a
-    // mock rendering (this clone has no translation backend — the toggle
-    // demonstrates the reveal/dismiss pattern, and the line visibly swaps).
-    // Constructed via the generated props (`.into()` → `Reactive::Static`);
-    // the card only renders while this row is the active translator, so it is
-    // a deliberate single instance, never spliced into every row.
-    let orig = body.to_string();
-    let trans = format!("Translated (mock): {body}");
     let MessageKey::Live { id: row_id } = key;
     let jumped_to = super::jump::target() == Some(row_id);
 
@@ -1394,11 +1366,6 @@ pub(super) fn message_row_with_actions(
             { base }
             { bar }
             { menu }
-            if translate_key.get() == Some(key) {
-                view {
-                    crate::translate_toggle::TranslateToggle(orig.clone().into(), trans.clone().into())
-                }
-            }
         }
         .on_hover(move |on| hovered.set(on))
         // Right-click anywhere on the message opens its menu (the same one
@@ -1447,19 +1414,18 @@ pub(super) fn reply_preview(
 }
 
 /// One LIVE (gateway-fed) message row: the `message_row_with_actions` content
-/// (the hover `MessageActionBar` + react / reply / pin / translate, exactly
+/// (the hover `MessageActionBar` + react / reply / pin, exactly
 /// like a mock row), plus — for the signed-in user's own messages — the
 /// Edit / Delete affordance (inside the overflow menu, hover-gated with the
 /// rest) and the inline edit input. Once Edit mode or delete-confirm is
 /// actually triggered their Save/Cancel/Delete and Confirm/No rows stay
-/// always-visible. The hover bar handles the shared react/reply/pin/translate
-/// actions.
+/// always-visible. The hover bar handles the shared react/reply/pin actions.
 ///
 /// `live_editing` / `live_delete_confirm` / `live_edit_text` are
 /// `app_shell`-scope signals that drive per-row edit/delete mode; `gateway` is
 /// a `Copy` `UseSocket` handle for sending `EditMessage` / `DeleteMessage`.
 /// `key` is the row's `MessageKey` (the real wire `message_id` under `Live`),
-/// plus the shared `picker` / `reply_ctx` / `pin_visible` / `translate_key`
+/// plus the shared `picker` / `reply_ctx` / `pin_visible`
 /// handles threaded from `app_shell`. The row rebuilds when its state changes
 /// because the message-list `switch`'s key folds these signals in (see
 /// `sent_messages`).
@@ -1479,7 +1445,7 @@ pub(super) fn live_edit_row(
     gateway: crate::backend::Gateway,
     // Interaction parity with the mock path: the row's identity key (the real
     // wire `message_id` under the `Live` variant) plus the shared picker /
-    // reply / pin / translate handles, so the hover action bar and the
+    // reply / pin handles, so the hover action bar and the
     // overflow-menu actions behave identically to a mock row.
     key: MessageKey,
     picker: Signal<Option<MessageKey>>,
@@ -1487,7 +1453,6 @@ pub(super) fn live_edit_row(
     reply_target: Signal<Option<i64>>,
     pin_visible: Signal<bool>,
     on_pin: Rc<dyn Fn()>,
-    translate_key: Signal<Option<MessageKey>>,
     on_author: Option<AuthorPress>,
 ) -> Element {
     // Owner-only overflow-menu entries (Edit / Delete) — the same actions the
@@ -1520,7 +1485,7 @@ pub(super) fn live_edit_row(
         (None, None)
     };
     // The base row carries the hover `MessageActionBar` + overflow menu
-    // (react / reply / pin / translate — plus Edit / Delete above when
+    // (react / reply / pin — plus Edit / Delete above when
     // `is_mine`) exactly like the mock path. The only differences are the
     // real `(edited)` marker (gated on the message's `edited_at` state) and
     // the live `MessageKey`; when `grouped` it is the headerless condensed
@@ -1538,7 +1503,6 @@ pub(super) fn live_edit_row(
         reply_ctx,
         reply_target,
         pin_visible,
-        translate_key,
         on_pin,
         menu_edit,
         menu_delete,

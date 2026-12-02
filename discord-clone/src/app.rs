@@ -1090,13 +1090,6 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let pinned_count: Signal<i64> = signal(0);
     let pinned_revision: Signal<u32> = signal(0);
     let pinned_error: Signal<String> = signal(String::new());
-    // The per-message "Translate message" overflow-menu entry reveals a
-    // `TranslateToggle` on ONE row at a time (a deliberate single instance, not
-    // a per-row widget). This shared signal names the active row's
-    // `(channel, list_index)` key — the picker idiom — so opening another
-    // row's menu or re-tapping dismisses it. Owned here next to the other mock
-    // per-app signals; threaded into the mock message list only.
-    let translate_key: Signal<Option<MessageKey>> = signal(None);
 
     // --- live (backend) DM state -------------------------------------------
     // Parallel to (and independent of) the mock `dm_*` state above, and to the
@@ -1567,7 +1560,6 @@ fn app_shell(authed: Signal<bool>) -> Element {
         ss_name: ss_name.clone(),
         ss_open: ss_open.clone(),
         ss_owner: ss_owner.clone(),
-        translate_key: translate_key.clone(),
         user_status: user_status.clone(),
         status_menu,
     };

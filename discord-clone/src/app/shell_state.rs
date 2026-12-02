@@ -122,7 +122,6 @@ pub(super) struct ShellState {
     pub(super) ss_name: Signal<String>,
     pub(super) ss_open: Signal<bool>,
     pub(super) ss_owner: Signal<String>,
-    pub(super) translate_key: Signal<Option<MessageKey>>,
     pub(super) user_status: Signal<Status>,
     pub(super) status_menu: Signal<bool>,
 
