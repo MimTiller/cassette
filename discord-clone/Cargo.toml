@@ -148,12 +148,12 @@ credentials = { version = "=1.5.3", registry = "idealyst" }
 # directly; the rest of the crate stays free of them. The pinned rev's repo
 # is a workspace whose members live in `crates/<name>` — cargo resolves
 # each member by name from the git URL, so no subdirectory key is needed.
-chat-model = { git = "https://github.com/MimTiller/idea-chat", rev = "de6e2e6e3694d29c806b39548f75d0fae990f198", optional = true }
+chat-model = { git = "https://github.com/MimTiller/idea-chat", rev = "5120967858915bb6ae0ba923342312dfa5a2f574", optional = true }
 # Device keys (the same pinned workspace member): the browser's X25519 half,
 # so `register_device` and the live ticket can name a device. Its base64,
 # zeroize and rand-core-family deps are the same instances the app already
 # locks, so no duplicate crate is pulled.
-chat-keys = { git = "https://github.com/MimTiller/idea-chat", rev = "de6e2e6e3694d29c806b39548f75d0fae990f198", optional = true }
+chat-keys = { git = "https://github.com/MimTiller/idea-chat", rev = "5120967858915bb6ae0ba923342312dfa5a2f574", optional = true }
 # 32 bytes for a fresh device key: already in the lock (0.2.17, the only
 # version pulled) with its `js` feature for the wasm target.
 getrandom = { version = "0.2", features = ["js"], optional = true }
@@ -162,7 +162,7 @@ getrandom = { version = "0.2", features = ["js"], optional = true }
 # crate instance chat-model already links (shared git cache; no new download).
 # The rev is the fork's `cosmetics` branch: the roles-defaults work plus the
 # two cosmetic fields (`avatar_decoration`, `profile_effect`) on `User`.
-idea-state = { git = "https://github.com/MimTiller/idea-chat", rev = "de6e2e6e3694d29c806b39548f75d0fae990f198", optional = true }
+idea-state = { git = "https://github.com/MimTiller/idea-chat", rev = "5120967858915bb6ae0ba923342312dfa5a2f574", optional = true }
 serde_json = { version = "1", optional = true }
 # Restate-a-few chat-api wire types (`Window`, `Session`, …) need serde derives
 # in this crate, and serde comes along only transitively otherwise — pull it
