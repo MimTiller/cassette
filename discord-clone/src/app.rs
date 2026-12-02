@@ -76,6 +76,7 @@ use crate::typing_indicator::TypingIndicator;
 use crate::invite_link_display::InviteLinkDisplay;
 use crate::invite_expiry_selector::InviteExpirySelector;
 use crate::share_viewer::ShareViewer;
+use crate::voice_stage::VoiceStage;
 use crate::slash_command_dropdown::SlashCommandDropdown;
 use crate::emoji_picker::EmojiPicker;
 use crate::invite_modal::InviteModal;
@@ -515,6 +516,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let voice_tile_menu: Signal<Option<i64>> = signal(None);
     // The screen-share viewer (a big layer for watching remote shares): open flag and the picked sharers.
     let share_viewer_open: Signal<bool> = signal(false);
+    // The voice stage (Discord's big voice view): the joined channel whose stage is open, if any.
+    let voice_stage: Signal<Option<i64>> = signal(None);
     let share_watch: Signal<Vec<i64>> = signal(Vec::new());
     // The web robot bridge never delivers a secondary press, so the suite
     // drives the tile's opener through `cassette.open_voice_tile`: the hook
@@ -1491,6 +1494,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         voice_error: voice_error.clone(),
         voice_tile_menu: voice_tile_menu.clone(),
         share_viewer_open: share_viewer_open.clone(),
+        voice_stage: voice_stage.clone(),
         share_watch: share_watch.clone(),
         live_at_bottom: live_at_bottom.clone(),
         live_attachments: live_attachments.clone(),
@@ -1585,6 +1589,24 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let member_list::MemberListParts { members_switch } = member_list::build(&s);
 
     // On a phone the chat column gives way to the channel list (see `mobile`).
+    let voice_stage_el = ui! {
+        view {
+            VoiceStage(
+                stage = voice_stage,
+                joined = joined_voice,
+                rev = live_voice_rev,
+                muted = muted,
+                deafened = deafened,
+                camera = camera,
+                screen_share = screen_share,
+                err = voice_error,
+                viewer_open = share_viewer_open,
+                watch = share_watch,
+                channels = live_channels,
+                roster = live_voice_roster.clone(),
+            )
+        }
+    };
     let main_style = move || StyleRules {
         flex_grow: Some(grow(if mobile::hidden(mobile::Pane::Chat) { 0.0 } else { 1.0 })),
         width: mobile::hidden(mobile::Pane::Chat).then(|| px(0.0)),
@@ -1594,6 +1616,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         background: Some(col(BG_MAIN)),
         flex_direction: Some(FlexDirection::Column),
         overflow: Some(Overflow::Hidden),
+        position: Some(Position::Relative),
         ..Default::default()
     };
     let overlays::OverlaysParts { profile_region, instance_region, notif_region, shortcuts_region, live_dm_region, live_invite_region } = overlays::build(&s);
@@ -1783,6 +1806,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
                 // `Position::Absolute`). A Column so the in-flow
                 // staged-attachment chip stacks directly above the composer row.
                 composer_area
+                voice_stage_el
             }
             // Drag handle on the member panel's left edge: dragging it left
             // resizes `member_panel_width` (left = grow, so sign `-1`).

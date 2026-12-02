@@ -2683,10 +2683,14 @@ fn a_voice_channel_can_be_joined_and_left_from_the_sidebar(_app: &mut App) {
     assert!(roster_shows(&mut browser_a.app, &handle), "A's own roster row never drew A");
     shot(&mut browser_b.app, "chat-voice-join-click");
 
-    // A clicks the same row again: the app posts leave_call, the call ends
-    // in the database and the roster shows nobody.
+    // A clicks the same row again: the voice stage opens (A stays in the call; the call is not left by a second click). The
+    // stage's red button leaves: the app posts leave_call, the call ends in the database and the roster shows nobody.
     browser_a.app.test_id("live-voice-row").click();
-    assert!(eventually(20, || live_call_count() == "0"), "A's second click left no ended call path: a live call still runs");
+    assert!(eventually(20, || browser_a.app.test_id("stage-leave").count() > 0), "A's second click did not open the voice stage");
+    assert_eq!(live_call_count(), "1", "opening the stage must not end the call");
+    shot(&mut browser_a.app, "chat-voice-stage");
+    browser_a.app.test_id("stage-leave").click();
+    assert!(eventually(20, || live_call_count() == "0"), "the stage's leave button left no ended call path: a live call still runs");
     assert!(eventually(20, || !roster_shows(&mut browser_b.app, &handle)),
         "A still drew for B after clicking out of the channel");
     assert!(!roster_shows(&mut browser_a.app, &handle), "A's own row never cleared after leaving");

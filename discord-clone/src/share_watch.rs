@@ -44,6 +44,20 @@ pub(crate) fn rows(n: usize) -> usize {
     n.max(1).div_ceil(c)
 }
 
+/// Columns on the voice stage: one or two people stack in a single column (Discord's layout), then the grid widens.
+pub(crate) fn stage_columns(n: usize) -> usize {
+    match n {
+        0..=2 => 1,
+        3 | 4 => 2,
+        _ => 3,
+    }
+}
+
+/// Rows for `n` tiles in `cols` columns (at least one).
+pub(crate) fn rows_for(n: usize, cols: usize) -> usize {
+    n.max(1).div_ceil(cols.max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +98,14 @@ mod tests {
         assert_eq!((columns(5), rows(5)), (3, 2));
         assert_eq!((columns(7), rows(7)), (3, 3));
         assert_eq!((columns(0), rows(0)), (1, 1));
+    }
+
+    #[test]
+    fn the_voice_stage_stacks_two_people_and_widens_after_that() {
+        assert_eq!((stage_columns(1), rows_for(1, stage_columns(1))), (1, 1));
+        assert_eq!((stage_columns(2), rows_for(2, stage_columns(2))), (1, 2));
+        assert_eq!((stage_columns(3), rows_for(3, stage_columns(3))), (2, 2));
+        assert_eq!((stage_columns(5), rows_for(5, stage_columns(5))), (3, 2));
+        assert_eq!(rows_for(0, 1), 1);
     }
 }
