@@ -207,6 +207,33 @@ pub fn VoiceStage(
                     } else {
                         nothing()
                     };
+                    let popout_btn: Element = if has_share {
+                        ui! {
+                            view(style = StyleRules {
+                                position: Some(Position::Absolute),
+                                right: Some(px(10.0)),
+                                top: Some(px(40.0)),
+                                padding_left: Some(px(8.0)),
+                                padding_right: Some(px(8.0)),
+                                padding_top: Some(px(3.0)),
+                                padding_bottom: Some(px(3.0)),
+                                background: Some(col(theme::OVERLAY)),
+                                ..rounded(5.0)
+                            }, test_id = "stage-popout") {
+                                text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) {
+                                    "Pop out".to_string()
+                                }
+                            }
+                            .on_touch(move |ev| {
+                                if ev.phase == TouchPhase::Began {
+                                    crate::share_viewer::pop_out(cid, uid);
+                                }
+                                TouchResponse::CONSUMED
+                            })
+                        }
+                    } else {
+                        nothing()
+                    };
                     let ring_col = ring.unwrap_or(theme::DIVIDER);
                     let ring_w = if ring.is_some() { 3.0 } else { 0.0 };
                     tiles.push(ui! {
@@ -240,6 +267,7 @@ pub fn VoiceStage(
                                 { face }
                                 { label }
                                 { watch_btn }
+                                { popout_btn }
                             }
                         }
                     });

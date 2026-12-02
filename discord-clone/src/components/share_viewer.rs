@@ -26,6 +26,46 @@ web_glue::import! {
         "() => { if (document.fullscreenElement) { document.exitFullscreen(); return 0; } document.documentElement.requestFullscreen(); return 1; }";
 }
 
+#[cfg(target_arch = "wasm32")]
+web_glue::import! {
+    // Open (or reuse) a small window for one share and play the stream `s` in it. The window is same-origin, so it can play
+    // the page's own MediaStream directly: nothing more is sent over the network. 1 when it opened, 0 when the browser
+    // blocked the popup.
+    fn js_pop_out(s: u32, key: u32) -> u32 =
+        "(s, key) => { const stream = G.get(s); \
+           const w = window.open('', 'share-' + key, 'popup=yes,width=960,height=540'); \
+           if (!w) return 0; \
+           const d = w.document; \
+           if (!d.getElementById('v')) { \
+             d.title = 'Screen share'; \
+             d.body.style.cssText = 'margin:0;background:#000;height:100vh'; \
+             const v = d.createElement('video'); v.id = 'v'; v.autoplay = true; v.muted = true; v.playsInline = true; \
+             v.style.cssText = 'width:100%;height:100%;object-fit:contain;background:#000'; \
+             d.body.appendChild(v); } \
+           const v = d.getElementById('v'); v.srcObject = stream; \
+           const p = v.play(); if (p) p.catch(() => {}); \
+           for (const t of stream.getVideoTracks()) t.addEventListener('ended', () => { try { w.close(); } catch (_) {} }); \
+           w.focus(); return 1; }";
+}
+
+/// Show one remote share in its own browser window, so it can sit on another monitor or beside other windows. Must be called
+/// from a click (browsers block popups otherwise). False when the share has no browser stream here or the popup was blocked.
+pub(crate) fn pop_out(channel_id: i64, user_id: i64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(stream) = crate::backend::video_feed(channel_id, user_id) else { return false };
+        let Some(native) = stream.native_source() else { return false };
+        let Some(js) = native.downcast_ref::<web_glue::dom::MediaStream>() else { return false };
+        // SAFETY: a live stream handle; the key is a plain number naming the window.
+        unsafe { js_pop_out(js.as_js().raw(), user_id as u32) == 1 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (channel_id, user_id);
+        false
+    }
+}
+
 fn toggle_fullscreen() {
     #[cfg(target_arch = "wasm32")]
     {
@@ -122,6 +162,7 @@ pub fn ShareViewer(
                     });
                 }
                 let close_open = open;
+                let popout_ids = shown.clone();
                 let header = ui! {
                     view(style = StyleRules {
                         flex_direction: Some(FlexDirection::Row),
@@ -141,6 +182,20 @@ pub fn ShareViewer(
                         }) { "Watching".to_string() }
                         for chip in chips.into_iter() { { chip } }
                         view(style = StyleRules { flex_shrink: Some(crate::avatar_chip::grow(1.0)), ..Default::default() }) {}
+                        view(style = pill("Pop out", "share-popout", false), test_id = "share-popout") {
+                            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) { "Pop out".to_string() }
+                        }
+                            .on_touch(move |ev| {
+                                if ev.phase == TouchPhase::Began {
+                                    // One window per watched share.
+                                    for uid in popout_ids.iter().copied() {
+                                        pop_out(channel_id, uid);
+                                    }
+                                    TouchResponse::CONSUMED
+                                } else {
+                                    TouchResponse::IGNORED
+                                }
+                            })
                         view(style = pill("Fullscreen", "share-fullscreen", false), test_id = "share-fullscreen") {
                             text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) { "Fullscreen".to_string() }
                         }
