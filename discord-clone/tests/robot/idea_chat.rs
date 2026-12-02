@@ -679,6 +679,46 @@ fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
         "the attachment is not linked to the sent message on the chat database");
 }
 
+/// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that
+/// carries one draws a card with its name in both browsers. The upload itself runs from the test process, as the image row's does:
+/// the headless browser cannot reach the object store's presigned slot.
+#[robot_test(suites = idea_chat)]
+fn a_text_file_attachment_shows_as_a_card_in_both_browsers(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-file-a");
+    let mut browser_b = open_chat_browser("chat-file-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("File Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // 1. Staging: any type is accepted and a non-image shows as a file card with its name (the mime is guessed from ".txt").
+    browser_a.app.call_function("attach.stage", json!({"mime": "application/octet-stream", "data_b64": "aGVsbG8gZnJvbSBhIGZpbGU=", "filename": "staged.txt"}));
+    assert!(eventually(10, || browser_a.app.test_id("file-chip").count() > 0), "the staged file did not show as a file card on the composer strip");
+    browser_a.app.text("staged.txt").assert_visible();
+    shot(&mut browser_a.app, "chat-file-staged");
+
+    // 2. A message with a file: upload from here, send it, both browsers draw the card.
+    let body: &[u8] = b"hello from a file";
+    let slot = chat_srv("begin_upload".to_string(),
+        vec![json!("notes.txt"), json!(body.len() as u64), json!("text/plain"), json!("message")], &a.session);
+    let id = slot["id"].as_str().expect("the slot has an id").to_string();
+    let put_url = slot["put_url"].as_str().expect("the slot has a put_url").to_string();
+    let put = ureq::put(&put_url).set("content-type", "text/plain").send_bytes(body);
+    assert!(put.is_ok(), "the PUT to the presigned slot failed: {:?}", put.err());
+    chat_srv("finish_upload".to_string(), vec![json!(id), Value::Null, Value::Null], &a.session);
+    let caption = fresh_name("file ");
+    chat_srv("send".to_string(), vec![json!(channel_of(&server)), json!(caption), Value::Null, json!([id]), Value::Null], &a.session);
+    browser_b.app.text(&caption).assert_visible();
+    assert!(eventually(20, || browser_b.app.text("notes.txt").count() > 0), "B never saw the file card with its name");
+    assert!(eventually(20, || browser_a.app.text("notes.txt").count() > 0), "A never saw the file card with its name");
+    shot(&mut browser_b.app, "chat-file-b");
+
+    assert_eq!(db_row(&format!("select a.content_type from attachments a where a.id = {}::uuid", q(&id))), "text/plain",
+        "the file was stored under the wrong type");
+}
+
 /// The active server's custom emoji names as the app's in-memory picker data
 /// holds them: the suite waits on this before reading the picker or typing
 /// `:name:`, so the gateway's refetch has landed in each browser.

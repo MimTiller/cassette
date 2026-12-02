@@ -9,6 +9,12 @@ use crate::sticker_picker::{StickerPicker, StickerButton};
 /// One staged-attachment chip on the composer strip: the thumbnail and an
 /// ✕ that unstages just this entry. Keyed by the staged entry's id.
 fn attachment_chip_cell(k: i64, filename: String, url: String, rm: runtime_core::Signal<Vec<(i64, String, String, String)>>) -> Element {
+    // An image shows its thumbnail; any other file shows a file card with its name.
+    let thumb: Element = if url.starts_with("data:image/") {
+        crate::profile_settings::attachment_thumbnail(signal(crate::auth::media_url(url.clone())).into(), filename.clone(), 56.0)
+    } else {
+        crate::profile_settings::file_chip(&filename, "", 150.0, 56.0)
+    };
     ui! {
         view(style = StyleRules {
             flex_direction: Some(FlexDirection::Row),
@@ -16,7 +22,7 @@ fn attachment_chip_cell(k: i64, filename: String, url: String, rm: runtime_core:
             gap: Some(px(6.0)),
             ..Default::default()
         }) {
-            crate::profile_settings::attachment_thumbnail(signal(crate::auth::media_url(url.clone())).into(), filename.clone(), 56.0)
+            { thumb }
             view(style = StyleRules {
                 width: Some(px(16.0)),
                 height: Some(px(16.0)),
@@ -455,7 +461,7 @@ pub(super) fn build(s: &ShellState) -> ComposerParts {
             // so `err` ends up reflecting the last file's outcome, as before.
             async move {
                 match FilePicker::new()
-                    .pick(PickRequest::media(MediaKind::Images).multiple())
+                    .pick(PickRequest::documents(Vec::<String>::new()).multiple())
                     .await
                 {
                     Err(e) => (Some(format!("file picker: {e}")), Vec::<(String, String, Result<Vec<u8>, String>)>::new()),

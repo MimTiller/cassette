@@ -165,13 +165,15 @@ pub(crate) fn stage_attachment(
     bytes: &[u8],
 ) {
     if pending.get().len() >= crate::profile_settings::ATTACHMENT_MAX_COUNT {
-        err.set("Too many images (max 4 per message)".to_string());
+        err.set(format!("Too many files (max {} per message)", crate::profile_settings::ATTACHMENT_MAX_COUNT));
         return;
     }
-    match crate::profile_settings::validate_and_encode_attachment(mime.as_str(), bytes) {
+    match crate::profile_settings::validate_and_encode_file(filename.as_str(), mime.as_str(), bytes) {
         Ok(url) => {
             let key = next_key.get();
             next_key.set(key + 1);
+            // The mime the file will be stored under (sniffed or guessed), which the send path and the chip both read.
+            let mime = crate::profile_settings::attachment_mime(filename.as_str(), mime.as_str(), bytes);
             let mut staged = pending.get();
             staged.push((key, filename, mime, url));
             pending.set(staged);
