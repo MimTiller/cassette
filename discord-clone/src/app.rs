@@ -259,6 +259,13 @@ fn border_width(px: f32) -> Tokenized<f32> {
 /// transient blip on a *freshly issued* token (network drop, brief 500), which
 /// must NOT log a working session out. Set once in `app()`, read (and consumed)
 /// by the app shell's first authenticated fetch.
+/// The server refused this browser's session: forget it and go back to the login screen with a note.
+pub(crate) fn session_expired(authed: Signal<bool>) {
+    crate::auth::clear_session();
+    *SESSION_NOTE.lock().unwrap_or_else(|p| p.into_inner()) = Some("Session expired, please log in again.".to_string());
+    authed.set(false);
+}
+
 static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// One-shot note handed to the next login screen when a persisted session is

@@ -929,6 +929,19 @@ fn retry(incoming: Signal<Option<WsServerMsg>>, status: Signal<SocketStatus>, se
     });
 }
 
+/// Whether the server refused with "signed out": the answer arrives as a refusal at HTTP 200 (decoded to its message) or, from the
+/// session guard in front of the verbs, as a bare 401.
+fn is_signed_out(e: &ServerError) -> bool {
+    match e {
+        ServerError::Server { status: 401, .. } => true,
+        ServerError::Failed(message) => message == crate::backend::idea_chat::model::SIGNED_OUT_MESSAGE,
+        _ => false,
+    }
+}
+
+/// The `Error` frame reason that says the session was refused (not a send that failed).
+pub(crate) const SIGNED_OUT: &str = "signed_out";
+
 /// One connection: ticket, open, then the receive loop as before, until the
 /// socket closes, errors, or the scope goes; returns why it ended. A reconnect
 /// re-reads the world for free: the server answers every new connection with a
@@ -939,8 +952,14 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
     }
     status.set_always(SocketStatus::Connecting);
     let ticket = match ticket().await {
-        Err(_) => {
+        Err(e) => {
             status.set_always(SocketStatus::Error);
+            // A ticket the server refuses with 401 means this browser's session is over (ended, or its password changed
+            // elsewhere): retrying cannot help, so tell the shell once and stop; it returns to the login screen.
+            if is_signed_out(&e) {
+                incoming.set_always(Some(error_frame(SIGNED_OUT.to_string())));
+                return Why::Stopped;
+            }
             return Why::Retry(failures);
         }
         Ok(ticket) => ticket,

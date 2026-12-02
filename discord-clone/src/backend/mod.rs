@@ -581,6 +581,9 @@ pub async fn leave_server(server_id: i64) -> Result<(), String> {
         .map_err(|e| crate::errors::friendly(&e))
 }
 
+/// The `Error` frame reason that means the server refused this browser's session.
+pub(crate) const SIGNED_OUT: &str = idea_chat::live::SIGNED_OUT;
+
 // --- the message accessors --------------------------------------------------
 // The message accessors keep the per-area wrappers' behaviour: a rejection
 // becomes friendly text (`Result<_, String>`), so the UI shows the server's

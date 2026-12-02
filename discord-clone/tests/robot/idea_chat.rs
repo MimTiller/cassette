@@ -2721,3 +2721,21 @@ fn another_members_channel_changes_show_in_the_sidebar_without_reload(_app: &mut
         "B's sidebar still shows the channel A deleted");
     shot(&mut browser_b.app, "chat-sidebar-followed");
 }
+
+#[robot_test(suites = idea_chat)]
+fn an_expired_session_returns_to_the_login_screen(_app: &mut App) {
+    // A signed-in browser whose session the server has since ended (a password change signs every other session out) must
+    // land on the login screen when it reloads, not on an empty shell.
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-expiry");
+    a.sign_chat_in(&mut browser.app);
+    assert!(eventually(20, || browser.app.text("Online").count() > 0), "the browser never reached the signed-in shell");
+
+    // Another session of the same account changes the password: the browser's session is ended on the server.
+    chat_srv("change_password".to_string(), vec![json!(a.password), json!(format!("{}-next", a.password))], &a.session);
+
+    browser.app.load_url(&chat_base());
+    assert!(eventually(30, || browser.app.test_id("login-email-field").count() > 0),
+        "the reload with an ended session did not return to the login screen");
+    shot(&mut browser.app, "chat-session-expired-login");
+}

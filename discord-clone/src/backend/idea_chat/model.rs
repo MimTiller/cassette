@@ -124,12 +124,19 @@ pub struct SignedUp {
 
 /// Decode an idea-chat error body (`{"e":{"<kind>":{"message":…}}}`) into a
 /// `ServerError` the accessors can render. Unknown kinds become `failed`.
+/// What a signed-out refusal decodes to, so callers can recognise it without a new error kind.
+pub(crate) const SIGNED_OUT_MESSAGE: &str = "You're signed out.";
+
 pub(crate) fn decode_error(body: serde_json::Value) -> ServerError {
     match body.get("e").and_then(|variants| variants.as_object()).and_then(|object| object.iter().next()) {
         None => ServerError::failed("the server refused the request"),
         Some((kind, detail)) => {
             if kind == "incompatible_version" {
                 return ServerError::failed("the server speaks a different schema");
+            }
+            // A signed-out refusal says so by name: the live connection reads this to send the user back to login.
+            if detail.get("why").and_then(|w| w.as_str()) == Some("signed_out") {
+                return ServerError::failed(SIGNED_OUT_MESSAGE);
             }
             // `message` when the server wrote one, else its `why`, else the kind.
             let message = match detail.as_object().and_then(|fields| fields.get("message").or_else(|| fields.get("why"))) {
