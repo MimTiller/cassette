@@ -130,6 +130,11 @@ pub(crate) async fn is_screen_sharing(channel_id: i64) -> bool {
     holds(channel_id) && calls::is_screen_sharing(channel_id).await
 }
 
+/// Whether this tab's camera is on in `channel_id`.
+pub(crate) async fn is_camera_on(channel_id: i64) -> bool {
+    holds(channel_id) && calls::is_camera_on(channel_id).await
+}
+
 /// The user ids speaking in `channel_id` right now.
 pub(crate) async fn speaking_ids(channel_id: i64) -> Vec<i64> {
     if holds(channel_id) { calls::speaking_ids(channel_id).await } else { Vec::new() }

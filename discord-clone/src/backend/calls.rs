@@ -427,6 +427,18 @@ pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
     false
 }
 
+/// Whether this tab's camera is on (the video handle answers from its own senders).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
+    let Some(video) = with_call(|c| c.video.clone()) else { return false };
+    video.camera_on()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
+    false
+}
+
 /// The app's own number for the person a grant or roster line names. idea-chat puts the person's UUID (32 hex digits) in the grant;
 /// the app numbers people through its id table, so the UUID is looked up there. A plain number (an older server) is kept as it is,
 /// and anything else is 0, which nothing matches.

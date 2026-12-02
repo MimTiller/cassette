@@ -1136,13 +1136,28 @@ pub async fn set_voice_flags(
     if screen_share && !was_sharing {
         call_media::set_screen_share(channel_id, true).await?;
     }
+    // The camera toggle has to do the capturing too, same order as the share above.
+    let was_camera = call_media::is_camera_on(channel_id).await;
+    if camera && !was_camera {
+        call_media::set_camera(channel_id, true).await?;
+    }
     let answer = IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
         .map_err(|e| crate::errors::friendly(&e));
-    if answer.is_err() && screen_share && !was_sharing {
-        let _ = call_media::set_screen_share(channel_id, false).await;
+    if answer.is_err() {
+        if camera && !was_camera {
+            let _ = call_media::set_camera(channel_id, false).await;
+        }
+        if screen_share && !was_sharing {
+            let _ = call_media::set_screen_share(channel_id, false).await;
+        }
     }
-    if answer.is_ok() && !screen_share && was_sharing {
-        call_media::set_screen_share(channel_id, false).await?;
+    if answer.is_ok() {
+        if !camera && was_camera {
+            call_media::set_camera(channel_id, false).await?;
+        }
+        if !screen_share && was_sharing {
+            call_media::set_screen_share(channel_id, false).await?;
+        }
     }
     answer
 }
