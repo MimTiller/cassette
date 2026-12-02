@@ -5,6 +5,17 @@ use crate::theme;
 use super::*;
 use runtime_core::{component, ui};
 
+/// The voice-list row's ring decision, kept pure so it is testable:
+/// a speaking person who is not muted — neither server-side nor locally on
+/// this tab — wears the speaking-tone ring; everyone else wears none.
+pub fn voice_ring_role(speaking: bool, muted: bool, local_muted: bool) -> Option<&'static str> {
+    if speaking && !muted && !local_muted {
+        Some(theme::SUCCESS)
+    } else {
+        None
+    }
+}
+
 /// One video tile in a voice row's grid: Discord's camera/screen-share
 /// panel — the person's live video (or their avatar chip until a frame
 /// arrives) with their name, ringed in the speaking tone when their mic is
@@ -934,23 +945,40 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                             gap: Some(px(4.0)),
                                             ..Default::default()
                                         }) {
-                                            for (uid, name, talking) in roster.iter().map(|u| (u.user_id, u.username.clone(), crate::backend::is_speaking(u.user_id))), key = uid {
+                                            for (uid, name, talking, ring_role) in roster.iter().map(|u| {
+                                                let talking = crate::backend::is_speaking(u.user_id);
+                                                (
+                                                    u.user_id,
+                                                    u.username.clone(),
+                                                    talking,
+                                                    voice_ring_role(talking, u.muted, crate::backend::get_user_muted(cid, u.user_id)),
+                                                )
+                                            }), key = uid {
                                                 view(style = StyleRules {
                                                     flex_direction: Some(FlexDirection::Row),
                                                     align_items: Some(AlignItems::Center),
                                                     gap: Some(px(5.0)),
                                                     ..Default::default()
                                                 }, test_id = if talking { "voice-user-speaking" } else { "voice-user" }) {
-                                                    view(style = StyleRules {
-                                                        width: Some(px(6.0)),
-                                                        height: Some(px(6.0)),
-                                                        border_top_left_radius: Some(px(3.0)),
-                                                        border_top_right_radius: Some(px(3.0)),
-                                                        border_bottom_left_radius: Some(px(3.0)),
-                                                        border_bottom_right_radius: Some(px(3.0)),
-                                                        background: Some(col(if talking { theme::SUCCESS } else { theme::DIVIDER })),
-                                                        ..Default::default()
-                                                    }) {}
+                                                    // The round avatar (the shared chip) with the row's ring decision
+                                                    // applied: a speaking, unmuted person gets the 2 px speaking-tone
+                                                    // ring, everyone else draws the chip bare.
+                                                    view(style = move || StyleRules {
+                                                        flex_direction: Some(FlexDirection::Row),
+                                                        align_items: Some(AlignItems::Center),
+                                                        justify_content: Some(JustifyContent::Center),
+                                                        border_top_width: Some(border_width(if ring_role.is_some() { 2.0 } else { 0.0 })),
+                                                        border_right_width: Some(border_width(if ring_role.is_some() { 2.0 } else { 0.0 })),
+                                                        border_bottom_width: Some(border_width(if ring_role.is_some() { 2.0 } else { 0.0 })),
+                                                        border_left_width: Some(border_width(if ring_role.is_some() { 2.0 } else { 0.0 })),
+                                                        border_top_color: Some(col(ring_role.unwrap_or(theme::DIVIDER))),
+                                                        border_right_color: Some(col(ring_role.unwrap_or(theme::DIVIDER))),
+                                                        border_bottom_color: Some(col(ring_role.unwrap_or(theme::DIVIDER))),
+                                                        border_left_color: Some(col(ring_role.unwrap_or(theme::DIVIDER))),
+                                                        ..rounded(14.0)
+                                                    }) {
+                                                        { crate::avatar_chip::avatar_chip(&name, theme::ACCENT, 24.0) }
+                                                    }
                                                     text(style = StyleRules {
                                                         font_size: Some(px(11.0)),
                                                         color: Some(col(if talking { theme::SUCCESS } else { TEXT_MUTED })),
@@ -1480,4 +1508,17 @@ fn watch_call(
             },
         );
     });
+}
+
+#[cfg(test)]
+mod voice_ring_tests {
+    use super::voice_ring_role;
+
+    #[test]
+    fn a_speaking_unmuted_person_rings_and_nobody_else_does() {
+        assert_eq!(voice_ring_role(true, false, false), Some(crate::theme::SUCCESS));
+        assert_eq!(voice_ring_role(true, true, false), None, "server-muted speaks on someone else's channel");
+        assert_eq!(voice_ring_role(true, false, true), None, "this tab has them locally muted");
+        assert_eq!(voice_ring_role(false, false, false), None);
+    }
 }
