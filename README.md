@@ -37,12 +37,13 @@ a chat and calling backend built on the same idealyst framework.
 - **RWND brings the app people use:** the screens, the settings, the theming and
   the robot test suite. Every screen already talks to one backend interface
   (`discord-clone/src/backend`), so moving from this repo's own server to
-  idea-chat is a matter of filling in the other side of that interface. That
-  work is in progress.
-- **The standalone version stays available.** This repo still ships its own
-  server today, and that's what the instructions below run. The state before the
-  move started is tagged
-  [`standalone-server-2026-11-05`](../../tree/standalone-server-2026-11-05).
+  idea-chat was a matter of filling in the other side of that interface. That
+  move is done.
+- **The app speaks only to an idea-chat server.** The client's backend is the
+  upstream [idea-chat](https://github.com/IdealystIO/idea-chat) project. The old
+  standalone server lives only in the git tag
+  [`standalone-server-2026-11-05`](../../tree/standalone-server-2026-11-05)
+  for history.
 
 ## Track Listing: what it does
 
@@ -95,12 +96,13 @@ a chat and calling backend built on the same idealyst framework.
 | Path | What it is |
 |---|---|
 | [`discord-clone/`](discord-clone) | The client: every screen, style and bit of client state. Compiles to WASM. |
-| [`discord-server/`](discord-server) | The backend: the SQLite data layer, the API functions, the WebSocket gateway and image storage. |
-| [`discord-server/migrations/`](discord-server/migrations) | The database schema. Each file runs once, in order, when the server starts. |
+| [`discord-server/`](discord-server) | Legacy, being removed: the old standalone backend. Kept for now only for the shared types the client still imports. |
+| [`discord-server/migrations/`](discord-server/migrations) | Legacy: the old standalone server's database schema, kept for history. |
 | [`deploy/`](deploy) | A one-command installer and templates for running RWND as a service. |
 | [`docs/`](docs) | The self-hosting guide and the idea-chat wire notes. |
 
-The client pulls in `discord-server` for the types they share. Each `#[server]`
+The client still pulls `discord-server` for the shared types; that dependency
+goes away with the legacy server. Each `#[server]`
 function is written once: in the client build it turns into a typed network
 call, and in the server build it's the real handler. In production a single
 binary serves the API and the client on one port.
@@ -149,9 +151,8 @@ idealyst build --web --release
 
 ### Put it on the shelf (self-hosting)
 
-[`deploy/install.sh`](deploy/README.md) installs RWND as a per-user `systemd`
-service in one go: it builds the app, generates the session secret, writes the
-settings file and starts the service. [`docs/self-hosting.md`](docs/self-hosting.md)
+[`deploy/install.sh`](deploy/README.md) is legacy: it installed the old
+standalone server as a per-user `systemd` service. [`docs/self-hosting.md`](docs/self-hosting.md)
 covers HTTPS, reverse proxies and tunnels. Voice and video go through the
 idea-chat relay.
 
@@ -207,7 +208,7 @@ The token format, revocation and the exact throttling limits are in
 ## Quality Control: tests
 
 ```bash
-cd discord-server && cargo test --features server   # data layer, permissions, gateway round-trip
+cd discord-server && cargo test --features server   # legacy standalone server: data layer, permissions, gateway round-trip
 cd discord-clone && cargo test --lib                # client logic
 idealyst test --web discord-clone                   # end-to-end robot suite in a real browser
 ```
