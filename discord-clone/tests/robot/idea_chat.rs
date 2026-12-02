@@ -679,6 +679,50 @@ fn an_image_attachment_shows_in_both_browsers(_app: &mut App) {
         "the attachment is not linked to the sent message on the chat database");
 }
 
+/// The voice stage colours a person's tile with their highest coloured role: B holds a purple role above a green one, joins the
+/// lounge and taps it again to open the stage, and B's own tile is that purple.
+#[robot_test(suites = idea_chat)]
+fn a_voice_stage_tile_wears_the_highest_role_colour(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-tile-a");
+    let mut browser_b = open_chat_browser("chat-tile-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Tile Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    // Two roles; new roles go to the bottom of the list, so the one created FIRST is higher on it. The person's colour is the
+    // colour of the highest coloured role they hold: the first (purple), not the later one (green).
+    let space = space_of(&server);
+    let top = fresh_name("Top ");
+    let lower = fresh_name("Lower ");
+    let top_id = chat_srv("create_role".to_string(), vec![json!(space), json!(top), json!(0), json!(0x9b59b6), json!(false)], &a.session)["id"]
+        .as_str().expect("the top role has an id").to_string();
+    let lower_id = chat_srv("create_role".to_string(), vec![json!(space), json!(lower), json!(0), json!(0x2ecc71), json!(false)], &a.session)["id"]
+        .as_str().expect("the lower role has an id").to_string();
+    let b_id = db_row(&format!("select u.id from users u where u.email = {}", q(&b.email)));
+    chat_srv("set_roles".to_string(), vec![json!(space), json!(b_id), json!([lower_id, top_id])], &a.session);
+    let b_colour_known = eventually(20, || browser_b.app.test_id("live-voice-row").count() > 0);
+    assert!(b_colour_known, "B never saw the lounge row");
+
+    let device_of_b = || db_row(&format!(
+        "select device_id from connections where user_id = {}::uuid and device_id is not null order by connected_at desc limit 1", q(&b_id)));
+    assert!(eventually(20, || !device_of_b().is_empty()), "B's browser registered no call device");
+    browser_b.app.test_id("live-voice-row").click();
+    let handle = b.handle.clone();
+    assert!(eventually(20, || browser_b.app.text(&handle).within(Selector::test_id("voice-user")).count() > 0), "B never showed in the lounge");
+    // The second tap only opens the stage once the join has finished on B's side (the user panel says Voice Connected).
+    assert!(eventually(20, || browser_b.app.text("Voice Connected").count() > 0), "B's join never finished");
+    browser_b.app.test_id("live-voice-row").click();
+    assert!(eventually(20, || browser_b.app.test_id("stage-leave").count() > 0), "B's second tap did not open the voice stage");
+    // The tile's id says whether its person is speaking; B's own is whichever it is right now.
+    let tile_id = if eventually(10, || browser_b.app.test_id("stage-tile").count() > 0) { "stage-tile" } else { "stage-tile-speaking" };
+    shot(&mut browser_b.app, "chat-stage-role-colour");
+    browser_b.app.test_id(tile_id).nth(0)
+        .assert_style(|s| s.background.map(rgb8) == Some((0x9b, 0x59, 0xb6)));
+}
+
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that
 /// carries one draws a card with its name in both browsers. The upload itself runs from the test process, as the image row's does:
 /// the headless browser cannot reach the object store's presigned slot.

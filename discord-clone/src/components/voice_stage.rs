@@ -23,17 +23,13 @@ fn ring_role(speaking: bool, muted: bool, local_muted: bool) -> Option<&'static 
     if speaking && !muted && !local_muted { Some(theme::SUCCESS) } else { None }
 }
 
-/// A tile colour for a person, the same for everyone watching: one of the theme's colourful roles picked by their id.
-fn tile_colour(user_id: i64) -> &'static str {
-    const PALETTE: [&str; 6] = [
-        theme::ACCENT,
-        theme::DANGER_STRONG,
-        theme::SUCCESS_STRONG,
-        theme::ACCENT_HOVER,
-        theme::BG_ACCENT_SUBTLE,
-        theme::BUTTON_SECONDARY,
-    ];
-    PALETTE[(user_id.unsigned_abs() as usize) % PALETTE.len()]
+/// A person's tile colour: the colour of their highest coloured role (the same one their name wears in chat), or a neutral grey when
+/// they hold none. Roles are read for the server being viewed; a person it does not know gets the grey.
+fn tile_background(username: &str) -> runtime_core::Tokenized<runtime_core::Color> {
+    match crate::mentions::name_color(username) {
+        Some(hex) if !hex.is_empty() => theme::fixed(&hex),
+        _ => col(theme::BUTTON_SECONDARY),
+    }
 }
 
 fn round_btn(on: bool, danger: bool) -> StyleRules {
@@ -249,7 +245,7 @@ pub fn VoiceStage(
                             view(style = StyleRules {
                                 width: Some(pct(100.0)),
                                 height: Some(pct(100.0)),
-                                background: Some(col(tile_colour(uid))),
+                                background: Some(tile_background(&u.username)),
                                 position: Some(Position::Relative),
                                 align_items: Some(AlignItems::Center),
                                 justify_content: Some(JustifyContent::Center),
