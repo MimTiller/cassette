@@ -427,6 +427,20 @@ pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
     false
 }
 
+/// The app's own number for the person a grant or roster line names. idea-chat puts the person's UUID (32 hex digits) in the grant;
+/// the app numbers people through its id table, so the UUID is looked up there. A plain number (an older server) is kept as it is,
+/// and anything else is 0, which nothing matches.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn user_number(user: &str) -> i64 {
+    if let Ok(n) = user.parse::<i64>() {
+        return n;
+    }
+    match chat_model::Id::parse_str(user) {
+        Ok(id) => crate::backend::idea_chat::live::see(id),
+        Err(_) => 0,
+    }
+}
+
 /// The videos this tab can show: every remote's camera and screen share, as
 /// framework `MediaStream`s (`VideoFeed`s), with each relay number's user id
 /// read off the roster (the grant's user field, which the relay announces
@@ -444,7 +458,7 @@ pub(crate) async fn videos(_channel_id: i64) -> Vec<VideoFeed> {
             continue;
         }
         feeds.push(VideoFeed {
-            user_id: user.parse::<i64>().unwrap_or(0),
+            user_id: user_number(&user),
             screen: track == TRACK_SCREEN,
             track: format!("{id}t{track}"),
             stream,
@@ -474,13 +488,13 @@ pub(crate) async fn speaking_ids(channel_id: i64) -> Vec<i64> {
     let announced: Vec<u32> = roster.borrow().speaking.iter().copied().collect();
     let mut out: Vec<i64> = Vec::new();
     for id in announced {
-        let uid = roster.borrow().names.get(&id).and_then(|u| u.parse::<i64>().ok()).unwrap_or(0);
+        let uid = roster.borrow().names.get(&id).map(|u| user_number(u)).unwrap_or(0);
         if uid != 0 && !out.contains(&uid) {
             out.push(uid);
         }
     }
     if talking {
-        let own = OWN_USER.with(|u| u.borrow().parse::<i64>().unwrap_or(0));
+        let own = OWN_USER.with(|u| user_number(&u.borrow()));
         if own != 0 && !out.contains(&own) {
             out.push(own);
         }
