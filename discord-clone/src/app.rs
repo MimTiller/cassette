@@ -75,6 +75,7 @@ use crate::delete_channel_modal::DeleteChannelModal;
 use crate::typing_indicator::TypingIndicator;
 use crate::invite_link_display::InviteLinkDisplay;
 use crate::invite_expiry_selector::InviteExpirySelector;
+use crate::share_viewer::ShareViewer;
 use crate::slash_command_dropdown::SlashCommandDropdown;
 use crate::emoji_picker::EmojiPicker;
 use crate::invite_modal::InviteModal;
@@ -512,6 +513,9 @@ fn app_shell(authed: Signal<bool>) -> Element {
     // user id; one at a time, like the channel rows' `chan_menu`). LOCAL
     // ONLY: the menu's controls write to this tab's call session alone.
     let voice_tile_menu: Signal<Option<i64>> = signal(None);
+    // The screen-share viewer (a big layer for watching remote shares): open flag and the picked sharers.
+    let share_viewer_open: Signal<bool> = signal(false);
+    let share_watch: Signal<Vec<i64>> = signal(Vec::new());
     // The web robot bridge never delivers a secondary press, so the suite
     // drives the tile's opener through `cassette.open_voice_tile`: the hook
     // flips this same signal, and registering it here keeps the tab's one
@@ -1486,6 +1490,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
         live_voice_rev: live_voice_rev.clone(),
         voice_error: voice_error.clone(),
         voice_tile_menu: voice_tile_menu.clone(),
+        share_viewer_open: share_viewer_open.clone(),
+        share_watch: share_watch.clone(),
         live_at_bottom: live_at_bottom.clone(),
         live_attachments: live_attachments.clone(),
         live_ban_confirm: live_ban_confirm.clone(),
@@ -1568,7 +1574,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
 
     let gateway_effects::GatewayEffectsParts { gateway_incoming_effect, mention_reset_effect } = gateway_effects::build(&s);
     let rail::RailParts { rail_style, rail_top, rail_list } = rail::build(&s);
-    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el } = modals::build(&s);
+    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el } = modals::build(&s);
     let channel_perms_el = crate::channel_permissions::dialog();
     let notif_menu_el = crate::notif_menu::dialog();
     let avatar_crop_el = crate::avatar_crop::dialog();
@@ -1835,6 +1841,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
             dc_el
             ss_el
             invite_el
+            viewer_el
             channel_perms_el
             notif_menu_el
             avatar_crop_el
