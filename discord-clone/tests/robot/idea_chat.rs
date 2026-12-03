@@ -859,6 +859,11 @@ fn a_sharer_wears_a_red_live_badge_in_the_voice_list(_app: &mut App) {
     assert!(eventually(20, || browser_a.app.test_id("share-live-badge").count() > 0), "A sees no LIVE badge for B's share");
     assert!(browser_a.app.test_id("voice-tile").count() == 0, "a share must not draw a tile in the sidebar any more");
     shot(&mut browser_a.app, "chat-live-badge");
+    // A click on the person's name (the row) opens the viewer on the share.
+    let handle_b = b.handle.clone();
+    browser_a.app.text(&handle_b).within(Selector::test_id("voice-user")).click();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    shot(&mut browser_a.app, "chat-live-click-opens-viewer");
 }
 
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that

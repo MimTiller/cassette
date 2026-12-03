@@ -966,6 +966,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                         Some(v) => v.clone(),
                                         None => Vec::new(),
                                     };
+                                let hover_uid: Signal<Option<i64>> = signal(None);
                                 let roster_view: Element = if roster.is_empty() {
                                     ui! {
                                         view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {}
@@ -990,11 +991,16 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                     u.screen_share,
                                                 )
                                             }), key = uid {
-                                                view(style = StyleRules {
+                                                view(style = move || StyleRules {
                                                     flex_direction: Some(FlexDirection::Row),
                                                     align_items: Some(AlignItems::Center),
                                                     gap: Some(px(5.0)),
-                                                    ..Default::default()
+                                                    padding_top: Some(px(2.0)),
+                                                    padding_bottom: Some(px(2.0)),
+                                                    padding_left: Some(px(2.0)),
+                                                    padding_right: Some(px(6.0)),
+                                                    background: Some(col(if hover_uid.get() == Some(uid) { theme::BG_HOVER } else { "transparent" })),
+                                                    ..rounded(4.0)
                                                 }, test_id = if talking { "voice-user-speaking" } else { "voice-user" }) {
                                                     // The round avatar (the shared chip) with the row's ring decision
                                                     // applied: a speaking, unmuted person gets the 2 px speaking-tone
@@ -1043,16 +1049,21 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                                 ..Default::default()
                                                             }) { "LIVE".to_string() }
                                                         }
-                                                        .on_touch(move |ev| {
-                                                            // Tapping the badge opens the viewer on this person's share.
-                                                            if ev.phase == TouchPhase::Ended {
-                                                                share_watch.set(vec![uid]);
-                                                                share_viewer_open.set(true);
-                                                            }
-                                                            TouchResponse::CONSUMED
-                                                        })
                                                     }
                                                 }
+                                                // Any click on the person (their name, avatar or the LIVE badge) opens the viewer on
+                                                // their share; the row lights up while the pointer is over it.
+                                                .on_hover(move |on_| hover_uid.set(if on_ { Some(uid) } else { None }))
+                                                .on_touch(move |ev| {
+                                                    // Began, like the tile menu and the old Watch button: the channel row under this one
+                                                    // takes the later phases to open the stage.
+                                                    if live && ev.phase == TouchPhase::Began && !runtime_shared::touch::pointer_button().opens_context_menu() {
+                                                        share_watch.set(vec![uid]);
+                                                        share_viewer_open.set(true);
+                                                        return TouchResponse::CONSUMED;
+                                                    }
+                                                    TouchResponse::IGNORED
+                                                })
                                             }
                                         }
                                     }

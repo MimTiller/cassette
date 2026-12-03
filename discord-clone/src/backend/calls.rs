@@ -145,6 +145,27 @@ pub(crate) fn relay_cert_hash() -> String {
     )
 }
 
+/// Whether to clean the microphone with DeepFilterNet 3 (a neural model, in this page) instead of the browser's own suppressor.
+/// Opt-in while it is tried: open the site once with `?denoise=dfn3` to turn it on (remembered), `?denoise=off` to turn it off.
+#[cfg(target_arch = "wasm32")]
+fn neural_wanted() -> bool {
+    const KEY: &str = "rwnd.denoise";
+    let asked = web_sys::window()
+        .and_then(|w| w.location().search().ok())
+        .and_then(|q| q.trim_start_matches('?').split('&').find_map(|kv| kv.strip_prefix("denoise=").map(str::to_string)));
+    match asked.as_deref() {
+        Some("dfn3") => {
+            let _ = crate::auth::store().set_now(KEY, "dfn3");
+            true
+        }
+        Some(_) => {
+            let _ = crate::auth::store().set_now(KEY, "");
+            false
+        }
+        None => crate::auth::store().get_now(KEY).ok().flatten().as_deref() == Some("dfn3"),
+    }
+}
+
 /// The session's voice settings: the browser's own suppressor on the track,
 /// its defaults elsewhere, and our deafen as the starting gain so the first
 /// words anyone says are already at the level this device keeps for them.
@@ -153,12 +174,13 @@ pub(crate) fn session_settings() -> Settings {
     Settings {
         processing: Processing {
             echo_cancellation: true,
-            suppression: Suppression::Browser,
+            suppression: if neural_wanted() { Suppression::Neural } else { Suppression::Browser },
             auto_gain_control: false,
         },
         voice: VoiceStages::default(),
         model: ModelSettings::default(),
-        model_path: "",
+        // DeepFilterNet 3's weights (8 MB), fetched at the first join that wants them; the deploy puts them here.
+        model_path: "/assets/DeepFilterNet3_onnx.tar.gz",
         // This tab's remembered per-person positions survive a hang-up:
         // the first words a muted or dialed remote says after a rejoin are
         // already at their level. Muted wins over the position (which stays
