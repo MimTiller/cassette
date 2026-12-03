@@ -939,6 +939,19 @@ fn is_signed_out(e: &ServerError) -> bool {
     }
 }
 
+/// The WebSocket origin for an HTTP origin: `https://` becomes `wss://`, `http://` becomes `ws://`. A browser accepts an http(s)
+/// URL for a WebSocket and upgrades it itself; the native client (tungstenite) does not, so the live socket never opened in the
+/// Android app and the server list stayed empty.
+fn ws_url(origin: &str) -> String {
+    if let Some(rest) = origin.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = origin.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        origin.to_string()
+    }
+}
+
 /// The `Error` frame reason that says the session was refused (not a send that failed).
 pub(crate) const SIGNED_OUT: &str = "signed_out";
 
@@ -966,7 +979,7 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
     };
     let mut ticket_args = Vec::new();
     ticket_args.push(client::arg(ticket));
-    let url = client::origin() + "/_srv/_ws/live?args=" + &client::args_hex(to_string(&ticket_args).unwrap_or_default());
+    let url = ws_url(&client::origin()) + "/_srv/_ws/live?args=" + &client::args_hex(to_string(&ticket_args).unwrap_or_default());
     let mut sock = match Socket::<Down, Up>::connect(&url).await {
         Err(_) => {
             status.set_always(SocketStatus::Error);
@@ -1663,5 +1676,18 @@ mod tests {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ws_url_tests {
+    use super::ws_url;
+
+    #[test]
+    fn an_http_origin_becomes_a_websocket_one() {
+        assert_eq!(ws_url("https://rwnd.chat"), "wss://rwnd.chat");
+        assert_eq!(ws_url("http://127.0.0.1:3000"), "ws://127.0.0.1:3000");
+        assert_eq!(ws_url("wss://rwnd.chat"), "wss://rwnd.chat");
+        assert_eq!(ws_url(""), "");
     }
 }
