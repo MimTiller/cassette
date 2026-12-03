@@ -800,7 +800,7 @@ fn the_mute_button_really_mutes_the_call(_app: &mut App) {
     assert!(eventually(20, || mic(&mut browser_a.app) == "live"), "pressing unmute left the call's mic {}", mic(&mut browser_a.app));
 
     // Muted before joining: leave, mute (no call, so only the button changes), join again: the new call starts muted.
-    browser_a.app.text("Leave").click();
+    browser_a.app.test_id("voice-disconnect").click();
     assert!(eventually(20, || mic(&mut browser_a.app) == "no call"), "leaving did not end the call: {}", mic(&mut browser_a.app));
     browser_a.app.test_id("user-mic").click();
     browser_a.app.test_id("live-voice-row").click();
@@ -825,6 +825,7 @@ fn sharing_asks_for_resolution_and_frame_rate_first(_app: &mut App) {
     browser.app.test_id("live-voice-row").click();
     assert!(eventually(30, || browser.app.text("Voice Connected").count() > 0), "the join never finished");
     // The user panel's share button opens the dialog (nothing is shared yet).
+    browser.app.test_id("user-video").click();
     browser.app.test_id("user-share").click();
     assert!(eventually(10, || browser.app.text("Share your screen").count() > 0), "the share button did not ask what to share at");
     for id in ["share-res-720", "share-res-1080", "share-fps-15", "share-fps-30", "share-fps-60", "share-go-live"] {
@@ -909,6 +910,91 @@ fn the_layout_adapts_to_phone_tablet_and_desktop(_app: &mut App) {
     phone.app.test_id("phone-search").click();
     std::thread::sleep(std::time::Duration::from_millis(500));
     shot(&mut phone.app, "layout-phone-search");
+}
+
+/// Not a check: a tour of the main screens with realistic content, screenshotted for a design review (chat with members, the server
+/// menu, the voice stage, the share dialog, direct messages, settings). Every step only waits for what it needs to see.
+#[robot_test(suites = idea_chat)]
+fn ui_tour_for_review(_app: &mut App) {
+    let (a, b) = crew();
+    let mut ba = open_chat_browser_sized("chat-tour-a", 1280, 800);
+    let mut bb = open_chat_browser_sized("chat-tour-b", 1280, 800);
+    a.sign_chat_in(&mut ba.app);
+    b.sign_chat_in(&mut bb.app);
+    let server = fresh_name("Tour Hq ");
+    create_server(&mut ba.app, &server);
+    join_by_code(&mut bb.app, &mint_invite(&mut ba.app));
+    let space = space_of(&server);
+    let role = chat_srv("create_role".to_string(), vec![json!(space), json!("Moderators"), json!(0), json!(0x9b59b6), json!(true)], &a.session)["id"]
+        .as_str().unwrap_or_default().to_string();
+    let b_id = db_row(&format!("select id from users where email = {}", q(&b.email)));
+    if !role.is_empty() {
+        chat_srv("set_roles".to_string(), vec![json!(space), json!(b_id), json!([role])], &a.session);
+    }
+    // The owner-only menu items need the server's roles, which arrive a moment after it is created.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    ba.app.test_id("server-header").click();
+    let _ = eventually(10, || ba.app.test_id("menu-create-channel").count() > 0);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    shot(&mut ba.app, "tour-02-server-menu");
+    ba.app.test_id("menu-create-channel").click();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    shot(&mut ba.app, "tour-02b-create-channel");
+    ba.app.test_id("create-channel-name-input").fill("announcements");
+    ba.app.test_id("create-channel-create").click();
+    ba.app.text("announcements").assert_visible();
+    add_text_channel(&mut ba.app, "memes");
+    ba.app.text("general").click();
+    send(&mut ba.app, "hey everyone, welcome to the server!");
+    send(&mut ba.app, "voice is in the lounge tonight around 8, bring snacks");
+    assert!(eventually(20, || bb.app.text("bring snacks").count() > 0), "B never saw A's messages");
+    send(&mut bb.app, "sounds good, I'll be there");
+    send(&mut bb.app, "this is a longer message to see how wrapping looks when someone writes a whole paragraph about their day, which happens more than you would think in a chat like this one");
+    assert!(eventually(20, || ba.app.text("I'll be there").count() > 0), "A never saw B's reply");
+    if ba.app.test_id("toggle-members").count() > 0 {
+        ba.app.test_id("toggle-members").click();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    shot(&mut ba.app, "tour-01-chat-members");
+
+
+    ba.app.test_id("live-voice-row").click();
+    assert!(eventually(30, || ba.app.text("Voice Connected").count() > 0), "A never joined the lounge");
+    bb.app.test_id("live-voice-row").click();
+    let _ = eventually(30, || bb.app.text("Voice Connected").count() > 0);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    shot(&mut ba.app, "tour-03-in-voice-sidebar");
+    ba.app.test_id("live-voice-row").click();
+    let _ = eventually(15, || ba.app.test_id("stage-leave").count() > 0);
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    shot(&mut ba.app, "tour-04-voice-stage");
+
+    ba.app.test_id("user-video").click();
+    ba.app.test_id("user-share").click();
+    let _ = eventually(10, || ba.app.text("Share your screen").count() > 0);
+    shot(&mut ba.app, "tour-05-share-dialog");
+    ba.app.test_id("share-cancel").click();
+    ba.app.test_id("voice-disconnect").click();
+
+    ba.app.test_id("rail-direct-messages").click();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    shot(&mut ba.app, "tour-06-direct-messages");
+    if ba.app.text("Done").count() > 0 { ba.app.text("Done").click(); }
+    std::thread::sleep(std::time::Duration::from_millis(600));
+
+    ba.app.test_id("user-settings").click();
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    shot(&mut ba.app, "tour-07-settings-account");
+    if ba.app.test_id("settings-nav-appearance").count() > 0 {
+        ba.app.test_id("settings-nav-appearance").click();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        shot(&mut ba.app, "tour-08-settings-appearance");
+    }
+    if ba.app.test_id("settings-nav-voice-video").count() > 0 {
+        ba.app.test_id("settings-nav-voice-video").click();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        shot(&mut ba.app, "tour-09-settings-voice");
+    }
 }
 
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that

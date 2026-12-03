@@ -38,6 +38,8 @@ pub(super) fn user_panel(
     voice_error: Signal<Option<(i64, String)>>,
     status_menu: Signal<bool>,
     share_dialog: Signal<bool>,
+    live_channels: Signal<Vec<crate::servers::ChannelSummary>>,
+    live_servers: Signal<Vec<crate::servers::ServerSummary>>,
     gateway: crate::backend::Gateway,
 ) -> Element {
     switch(
@@ -126,20 +128,8 @@ pub(super) fn user_panel(
             let initial = display_name.chars().next().unwrap_or(' ').to_string();
             let name = display_name;
 
-            // In a voice channel? Replace the name/status pair with the
-            // Discord-style connection line: green "Voice Connected" + the
-            // channel name, and a Leave button.
-            let second_line = if voice_connected {
-                let vc_style = StyleRules {
-                    font_size: Some(px(10.0)),
-                    font_weight: Some(FontWeight::SemiBold),
-                    color: Some(col(theme::SUCCESS)),
-                    ..Default::default()
-                };
-                ui! {
-                    text(style = vc_style) { "Voice Connected".to_string() }
-                }
-            } else {
+            // The name/status pair always shows the presence status; a call gets its own strip above this row.
+            let second_line = {
                     let status_style = StyleRules {
                         font_size: Some(px(12.0)),
                         color: Some(col(TEXT_MUTED)),
@@ -178,9 +168,17 @@ pub(super) fn user_panel(
                     font_weight: Some(FontWeight::SemiBold),
                     ..Default::default()
                 };
+                let _ = (leave_style, leave_text_style);
                 Some(ui! {
-                    view(style = leave_style) {
-                        text(style = leave_text_style) { "Leave".to_string() }
+                    view(style = StyleRules {
+                        width: Some(px(32.0)),
+                        height: Some(px(32.0)),
+                        align_items: Some(AlignItems::Center),
+                        justify_content: Some(JustifyContent::Center),
+                        flex_shrink: Some(grow(0.0)),
+                        ..rounded(6.0)
+                    }, test_id = "voice-disconnect") {
+                        icon(icons_lucide::PHONE_OFF).color(|| theme::live(TEXT)).size(18.0)
                     }
                     .on_touch(move |ev| {
                         if ev.phase == TouchPhase::Ended {
@@ -373,16 +371,35 @@ pub(super) fn user_panel(
             // same error line. The icons light in ACCENT while on and show
             // their off glyph while off.
             let camera_state = camera.clone();
-            let cam_btn = ui! {
-                view(style = icon_btn_style.clone(), test_id = "user-camera") {
+            // Camera and screen share are one button (Discord's video button): it opens a small menu with both, so the bar
+            // carries one icon less. Each row keeps the test id the separate button had.
+            let video_menu: Signal<bool> = signal(false);
+            let video_ref: Ref<ViewHandle> = Ref::<ViewHandle>::new();
+            let menu_row_style = StyleRules {
+                flex_direction: Some(FlexDirection::Row),
+                align_items: Some(AlignItems::Center),
+                gap: Some(px(10.0)),
+                padding_top: Some(px(8.0)),
+                padding_bottom: Some(px(8.0)),
+                padding_left: Some(px(10.0)),
+                padding_right: Some(px(14.0)),
+                ..rounded(4.0)
+            };
+            let menu_text = StyleRules { font_size: Some(px(14.0)), color: Some(col(TEXT)), ..Default::default() };
+            let cam_label = camera_state.clone();
+            let (row_for_cam, text_for_cam) = (menu_row_style.clone(), menu_text.clone());
+            let cam_btn = move || ui! {
+                view(style = row_for_cam.clone(), test_id = "user-camera") {
                     if camera_state.get() {
-                        icon(VIDEO).color(|| theme::live(theme::ACCENT)).size(15.0)
+                        icon(VIDEO).color(|| theme::live(theme::ACCENT)).size(18.0)
                     } else {
-                        icon(VIDEO_OFF).color(|| theme::live(TEXT_MUTED)).size(15.0)
+                        icon(VIDEO_OFF).color(|| theme::live(TEXT_MUTED)).size(18.0)
                     }
+                    text(style = text_for_cam.clone()) { move || if cam_label.get() { "Turn Off Camera".to_string() } else { "Turn On Camera".to_string() } }
                 }
                 .on_touch(move |ev| {
                     if ev.phase == TouchPhase::Ended {
+                        video_menu.set(false);
                         let c2 = !camera_state.get();
                         match joined_for_flags.get() {
                             Some((_, ch)) => {
@@ -414,16 +431,15 @@ pub(super) fn user_panel(
             };
             let share_state = screen_share.clone();
             let cam_for_share = camera.clone();
-            let share_btn = ui! {
-                view(style = icon_btn_style.clone(), test_id = "user-share") {
-                    if share_state.get() {
-                        icon(SCREEN_SHARE).color(|| theme::live(theme::ACCENT)).size(15.0)
-                    } else {
-                        icon(SCREEN_SHARE).color(|| theme::live(theme::TEXT_FAINT)).size(15.0)
-                    }
+            let share_label = share_state.clone();
+            let share_btn = move || ui! {
+                view(style = menu_row_style.clone(), test_id = "user-share") {
+                    icon(SCREEN_SHARE).color(move || theme::live(if share_label.get() { theme::ACCENT } else { TEXT_MUTED })).size(18.0)
+                    text(style = menu_text.clone()) { move || if share_label.get() { "Stop Sharing".to_string() } else { "Share Screen".to_string() } }
                 }
                 .on_touch(move |ev| {
                     if ev.phase == TouchPhase::Ended {
+                        video_menu.set(false);
                         let s2 = !share_state.get();
                         // Starting a share in a call asks what resolution and frame rate first.
                         if s2 && joined_for_flags.get().is_some() {
@@ -486,9 +502,85 @@ pub(super) fn user_panel(
             // left by the growing text column, the three icon buttons at the
             // right; the Leave button (voice only) sits just before them.
             let menu = status_menu_view(status_menu, user_status, profile_mode, gateway.clone());
+            // The voice strip (Discord's "Voice Connected" panel): while in a call, a strip above the profile row with a green
+            // "Voice Connected", the channel and server under it, and the disconnect button.
+            let voice_strip: Element = match (joined, leave_btn) {
+                (Some((server, channel)), Some(disconnect)) => {
+                    let channel_name = live_channels.get().into_iter().find(|c| c.id == *channel as i64).map(|c| c.name).unwrap_or_else(|| "Voice".to_string());
+                    let server_name = live_servers.get().into_iter().find(|s| s.id == *server as i64).map(|s| s.name).unwrap_or_default();
+                    let place = if server_name.is_empty() { channel_name } else { format!("{channel_name} / {server_name}") };
+                    ui! {
+                        view(style = StyleRules {
+                            flex_direction: Some(FlexDirection::Row),
+                            align_items: Some(AlignItems::Center),
+                            gap: Some(px(8.0)),
+                            padding_bottom: Some(px(8.0)),
+                            border_bottom_width: Some(border_width(1.0)),
+                            border_bottom_color: Some(col(BORDER)),
+                            ..Default::default()
+                        }, test_id = "voice-strip") {
+                            icon(icons_lucide::SIGNAL).color(|| theme::live(theme::SUCCESS)).size(18.0)
+                            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), flex_grow: Some(grow(1.0)), min_width: Some(px(0.0)), overflow: Some(Overflow::Hidden), ..Default::default() }) {
+                                text(style = StyleRules { font_size: Some(px(13.0)), font_weight: Some(FontWeight::SemiBold), color: Some(col(theme::SUCCESS)), ..Default::default() }) {
+                                    "Voice Connected".to_string()
+                                }
+                                text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(TEXT_MUTED)), max_lines: Some(1u32), ..Default::default() }) { place }
+                            }
+                            { disconnect }
+                        }
+                    }
+                }
+                _ => ui! { view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {} },
+            };
+            // The video button (camera and screen share) and its menu, which opens above it.
+            let video_lit = (camera.clone(), screen_share.clone());
+            let video_btn = ui! {
+                view(style = icon_btn_style.clone(), test_id = "user-video") {
+                    icon(SCREEN_SHARE).color(move || theme::live(if video_lit.0.get() || video_lit.1.get() { theme::ACCENT } else { TEXT_MUTED })).size(15.0)
+                }
+                .on_touch(move |ev| {
+                    if ev.phase == TouchPhase::Ended {
+                        video_menu.set(!video_menu.get());
+                    }
+                    TouchResponse::CONSUMED
+                })
+                .bind(video_ref)
+            };
+            let video_popover = ui! {
+                switch(
+                    move || video_menu.get(),
+                    move |open: &bool| {
+                        if !*open {
+                            return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
+                        }
+                        ui! {
+                            anchored_overlay(
+                                target = AnchorTarget::from(video_ref),
+                                side = ElementSide::Above,
+                                align = ElementAlign::Center,
+                                offset = 8.0,
+                                backdrop = BackdropMode::None,
+                            ) {
+                                view(style = StyleRules {
+                                    flex_direction: Some(FlexDirection::Column),
+                                    padding_top: Some(px(6.0)),
+                                    padding_bottom: Some(px(6.0)),
+                                    padding_left: Some(px(6.0)),
+                                    padding_right: Some(px(6.0)),
+                                    ..crate::style_helpers::popover_panel()
+                                }, test_id = "video-menu") {
+                                    { share_btn() }
+                                    { cam_btn() }
+                                }
+                            }
+                        }
+                    },
+                )
+            };
             ui! {
                 view(style = panel_style) {
                     menu
+                    voice_strip
                     view(style = row_style) {
                         avatar
                         view(style = text_stack) {
@@ -511,14 +603,11 @@ pub(super) fn user_panel(
                             flex_shrink: Some(grow(0.0)),
                             ..Default::default()
                         }) {
-                            if let Some(btn) = leave_btn {
-                                btn
-                            }
                             mic_btn
-                            cam_btn
-                            share_btn
                             deafen_btn
+                            video_btn
                             settings_btn
+                            video_popover
                         }
                     }
                 }

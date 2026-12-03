@@ -477,6 +477,8 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                     voice_error,
                     status_menu,
                     share_dialog_open,
+                    live_channels,
+                    live_servers,
                     gateway.clone(),
                 );
                 return ui! {
@@ -1359,6 +1361,8 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                         voice_error,
                         status_menu,
                         share_dialog_open,
+                        live_channels,
+                        live_servers,
                         gateway.clone(),
                     );
                     // The header: the server's name and a chevron; a click
