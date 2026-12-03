@@ -77,13 +77,14 @@ const ACCENTS: [&str; 6] = ["#5865f2", "#9b6bff", "#23a559", "#f23f43", "#f0b232
 
 /// The three settings tabs, in order (the tab-bar index keys).
 /// Sidebar entries in order: (group heading, or "" to continue the group; label).
-const SECTIONS: [(&str, &str); 6] = [
+const SECTIONS: [(&str, &str); 7] = [
     ("USER SETTINGS", "My Account"),
     ("", "Profile"),
     ("", "Profile Effects"),
     ("APP SETTINGS", "Appearance"),
     ("", "Notifications"),
     ("", "Keybinds"),
+    ("", "Voice & Video"),
 ];
 
 /// The Profile section's index, for openers that land on it.
@@ -98,6 +99,7 @@ pub(crate) fn nav_id(label: &str) -> &'static str {
         "Appearance" => "settings-nav-appearance",
         "Notifications" => "settings-nav-notifications",
         "Keybinds" => "settings-nav-keybinds",
+        "Voice & Video" => "settings-nav-voice-video",
         "Instance Settings" => "settings-nav-instance-settings",
         "Log Out" => "settings-nav-log-out",
         "Overview" => "settings-nav-overview",
@@ -226,6 +228,41 @@ fn notifications_tab(selected: Signal<u32>) -> Element {
                 ..Default::default()
             }) {
                 "A toast appears for matches while the channel is not open; browser notifications fire once you grant permission."
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// The **Voice & Video** tab: how the microphone is cleaned before it is sent. DeepFilterNet 3 (a neural model, much better on
+/// keyboards, fans and voices in the background; fetched once, 8 MB) is the default; the browser's own suppressor and "off" are the
+/// alternatives. Applies from the next time you join a call.
+fn voice_tab() -> Element {
+    let selected: Signal<u32> = signal(crate::voice_prefs::load());
+    let on_pick = Rc::new(move |idx: u32| {
+        crate::voice_prefs::save(idx);
+        selected.set(idx);
+    });
+    let neural = option_row("DeepFilterNet 3 (recommended)", crate::voice_prefs::DEEPFILTER, selected, on_pick.clone());
+    let browser = option_row("Browser noise suppression", crate::voice_prefs::BROWSER, selected, on_pick.clone());
+    let off = option_row("Off", crate::voice_prefs::OFF, selected, on_pick);
+    ui! {
+        view(style = StyleRules {
+            flex_direction: Some(FlexDirection::Column),
+            gap: Some(px(16.0)),
+            padding_top: Some(px(16.0)),
+            padding_bottom: Some(px(16.0)),
+            padding_left: Some(px(16.0)),
+            padding_right: Some(px(16.0)),
+            ..Default::default()
+        }, test_id = "voice-settings") {
+            { crate::settings_suite::settings_card("Background noise reduction".to_string(), vec![neural, browser, off]) }
+            text(style = StyleRules {
+                font_size: Some(px(12.0)),
+                color: Some(col(theme::TEXT_MUTED)),
+                ..Default::default()
+            }) {
+                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time). The change applies the next time you join a call."
                     .to_string()
             }
         }
@@ -1419,6 +1456,7 @@ pub fn UserSettings(
                 2 => crate::profile_effects::ProfileEffects(),
                 3 => appearance_tab(accent),
                 4 => notifications_tab(notif_mode),
+                6 => voice_tab(),
                 _ => crate::keyboard_shortcuts_overlay::shortcuts_list(),
             };
             let title = SECTIONS.get(*tab).map(|(_, l)| *l).unwrap_or_default().to_string();
@@ -1702,7 +1740,7 @@ mod tests {
 
     #[test]
     fn every_other_label_shows_whatever_the_backend_can_do() {
-        for label in ["My Account", "Profile", "Appearance", "Notifications", "Keybinds"] {
+        for label in ["My Account", "Profile", "Appearance", "Notifications", "Keybinds", "Voice & Video"] {
             assert_eq!(section_shown(label, false), true);
             assert_eq!(section_shown(label, true), true);
         }

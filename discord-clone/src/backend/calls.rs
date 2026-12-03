@@ -145,36 +145,15 @@ pub(crate) fn relay_cert_hash() -> String {
     )
 }
 
-/// Whether to clean the microphone with DeepFilterNet 3 (a neural model, in this page) instead of the browser's own suppressor.
-/// Opt-in while it is tried: open the site once with `?denoise=dfn3` to turn it on (remembered), `?denoise=off` to turn it off.
-#[cfg(target_arch = "wasm32")]
-fn neural_wanted() -> bool {
-    const KEY: &str = "rwnd.denoise";
-    let asked = web_sys::window()
-        .and_then(|w| w.location().search().ok())
-        .and_then(|q| q.trim_start_matches('?').split('&').find_map(|kv| kv.strip_prefix("denoise=").map(str::to_string)));
-    match asked.as_deref() {
-        Some("dfn3") => {
-            let _ = crate::auth::store().set_now(KEY, "dfn3");
-            true
-        }
-        Some(_) => {
-            let _ = crate::auth::store().set_now(KEY, "");
-            false
-        }
-        None => crate::auth::store().get_now(KEY).ok().flatten().as_deref() == Some("dfn3"),
-    }
-}
-
 /// The session's voice settings: the browser's own suppressor on the track,
 /// its defaults elsewhere, and our deafen as the starting gain so the first
 /// words anyone says are already at the level this device keeps for them.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn session_settings() -> Settings {
+pub(crate) fn session_settings(suppression: Suppression) -> Settings {
     Settings {
         processing: Processing {
             echo_cancellation: true,
-            suppression: if neural_wanted() { Suppression::Neural } else { Suppression::Browser },
+            suppression,
             auto_gain_control: false,
         },
         voice: VoiceStages::default(),
@@ -227,13 +206,27 @@ pub(crate) fn renewal_fetch(_channel_id: i64) -> Fetch {
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Result<(), String> {
     hang_up();
-    let access = Access {
+    let access = || Access {
         room: room_of(&grant),
         grant: Some(grant.clone()),
         renew: Some(Renew::With(renewal_fetch(channel_id))),
         key: None,
     };
-    let call = call_session::join(&relay, &relay_cert_hash(), access, session_settings(), on_control).await?;
+    // The microphone is cleaned the way this device chose (DeepFilterNet 3 unless changed in Settings > Voice & Video). If the
+    // neural model cannot be loaded (offline, file missing) the call still happens, with the browser's own suppressor.
+    let suppression = match crate::voice_prefs::load() {
+        crate::voice_prefs::OFF => Suppression::Off,
+        crate::voice_prefs::BROWSER => Suppression::Browser,
+        _ => Suppression::Neural,
+    };
+    let joined = call_session::join(&relay, &relay_cert_hash(), access(), session_settings(suppression), on_control).await;
+    let call = match joined {
+        Err(e) if suppression == Suppression::Neural => {
+            web_sys::console::warn_1(&format!("[voice] noise suppression model unavailable ({e}); joining with the browser's").into());
+            call_session::join(&relay, &relay_cert_hash(), access(), session_settings(Suppression::Browser), on_control).await?
+        }
+        other => other?,
+    };
     let publish = can_publish(&grant);
     LIVE.with(|l| *l.borrow_mut() = Some(call));
     CHANNEL.with(|c| c.replace(channel_id));
