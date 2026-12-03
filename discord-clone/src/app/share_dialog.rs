@@ -43,7 +43,7 @@ pub(super) fn share_dialog(
     screen_share: Signal<bool>,
     err: Signal<Option<(i64, String)>>,
 ) -> Element {
-    let (h0, f0) = crate::backend::screen_options();
+    let (h0, f0) = crate::voice_prefs::share_options();
     let height: Signal<u32> = signal(h0);
     let fps: Signal<u32> = signal(f0);
 

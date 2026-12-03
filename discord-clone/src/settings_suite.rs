@@ -243,6 +243,21 @@ fn voice_tab() -> Element {
         crate::voice_prefs::save(idx);
         selected.set(idx);
     });
+    // Screen share defaults: what the "Share your screen" dialog opens on.
+    let (h0, f0) = crate::voice_prefs::share_options();
+    let height: Signal<u32> = signal(h0);
+    let fps: Signal<u32> = signal(f0);
+    let pick_height = Rc::new(move |v: u32| { crate::voice_prefs::save_share_height(v); height.set(v); });
+    let pick_fps = Rc::new(move |v: u32| { crate::voice_prefs::save_share_fps(v); fps.set(v); });
+    let res_rows = vec![
+        option_row("720p", 720, height, pick_height.clone()),
+        option_row("1080p", 1080, height, pick_height),
+    ];
+    let fps_rows = vec![
+        option_row("15 fps", 15, fps, pick_fps.clone()),
+        option_row("30 fps", 30, fps, pick_fps.clone()),
+        option_row("60 fps", 60, fps, pick_fps),
+    ];
     let neural = option_row("DeepFilterNet 3 (recommended)", crate::voice_prefs::DEEPFILTER, selected, on_pick.clone());
     let browser = option_row("Browser noise suppression", crate::voice_prefs::BROWSER, selected, on_pick.clone());
     let off = option_row("Off", crate::voice_prefs::OFF, selected, on_pick);
@@ -257,12 +272,14 @@ fn voice_tab() -> Element {
             ..Default::default()
         }, test_id = "voice-settings") {
             { crate::settings_suite::settings_card("Background noise reduction".to_string(), vec![neural, browser, off]) }
+            { crate::settings_suite::settings_card("Screen share resolution".to_string(), res_rows) }
+            { crate::settings_suite::settings_card("Screen share frame rate".to_string(), fps_rows) }
             text(style = StyleRules {
                 font_size: Some(px(12.0)),
                 color: Some(col(theme::TEXT_MUTED)),
                 ..Default::default()
             }) {
-                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time). The change applies the next time you join a call."
+                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time); it applies from the next call you join. The screen share choices are what the Share your screen dialog opens on; you can still change them there for one share."
                     .to_string()
             }
         }

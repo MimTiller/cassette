@@ -41,3 +41,23 @@ fn default_choice() -> u32 {
 fn default_choice() -> u32 {
     BROWSER
 }
+
+const KEY_SHARE_HEIGHT: &str = "rwnd.voice.share_height";
+const KEY_SHARE_FPS: &str = "rwnd.voice.share_fps";
+
+/// The screen share this device starts from: picture height (720 or 1080) and frames per second (15, 30 or 60). 720p at 30 until
+/// changed in Settings > Voice & Video; the "Share your screen" dialog opens on it and can change it for one share.
+pub fn share_options() -> (u32, u32) {
+    let get = |key: &str| crate::auth::store().get_now(key).ok().flatten().and_then(|v| v.trim().parse::<u32>().ok());
+    let height = match get(KEY_SHARE_HEIGHT) { Some(1080) => 1080, _ => 720 };
+    let fps = match get(KEY_SHARE_FPS) { Some(15) => 15, Some(60) => 60, _ => 30 };
+    (height, fps)
+}
+
+pub fn save_share_height(height: u32) {
+    let _ = crate::auth::store().set_now(KEY_SHARE_HEIGHT, if height >= 1080 { "1080" } else { "720" });
+}
+
+pub fn save_share_fps(fps: u32) {
+    let _ = crate::auth::store().set_now(KEY_SHARE_FPS, if fps >= 60 { "60" } else if fps >= 30 { "30" } else { "15" });
+}
