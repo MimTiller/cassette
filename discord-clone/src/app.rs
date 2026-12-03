@@ -101,6 +101,7 @@ use shell_state::{ShellState, enter_live_server};
 mod gateway_effects;
 mod rail;
 mod modals;
+mod share_dialog;
 mod user_popups;
 mod popups;
 mod sidebar;
@@ -518,6 +519,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let voice_tile_menu: Signal<Option<i64>> = signal(None);
     // The screen-share viewer (a big layer for watching remote shares): open flag and the picked sharers.
     let share_viewer_open: Signal<bool> = signal(false);
+    // The "Share your screen" dialog (resolution and frame rate), asked before a share starts.
+    let share_dialog_open: Signal<bool> = signal(false);
     // The voice stage (Discord's big voice view): the joined channel whose stage is open, if any.
     let voice_stage: Signal<Option<i64>> = signal(None);
     let share_watch: Signal<Vec<i64>> = signal(Vec::new());
@@ -1496,6 +1499,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         voice_error: voice_error.clone(),
         voice_tile_menu: voice_tile_menu.clone(),
         share_viewer_open: share_viewer_open.clone(),
+        share_dialog_open: share_dialog_open.clone(),
         voice_stage: voice_stage.clone(),
         share_watch: share_watch.clone(),
         live_at_bottom: live_at_bottom.clone(),
@@ -1603,6 +1607,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
                 screen_share = screen_share,
                 err = voice_error,
                 viewer_open = share_viewer_open,
+                share_dialog = share_dialog_open,
                 watch = share_watch,
                 channels = live_channels,
                 roster = live_voice_roster.clone(),

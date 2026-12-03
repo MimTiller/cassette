@@ -179,8 +179,8 @@ net = { version = "=1.9.0", registry = "idealyst", optional = true }
 # datagrams to call-audio/call-video, renew grants). Pinned to the `rwnd-consumable`
 # branch commit, which builds as a git dependency against this app's idealyst
 # 9.x with exactly one copy of media-stream / web-glue / runtime-tls / runtime-core.
-call-session = { git = "https://github.com/MimTiller/idea-chat", rev = "0e308fc01a4d512a833c1a4dfd4c3819c1f4de2d", optional = true }
-call-audio = { git = "https://github.com/MimTiller/idea-chat", rev = "0e308fc01a4d512a833c1a4dfd4c3819c1f4de2d", optional = true }
+call-session = { git = "https://github.com/MimTiller/idea-chat", rev = "31a4e011cd21497dde60ce7caf2ef51863d49ce5", optional = true }
+call-audio = { git = "https://github.com/MimTiller/idea-chat", rev = "31a4e011cd21497dde60ce7caf2ef51863d49ce5", optional = true }
 
 # No backend deps: `register_scene_extensions` is generic over the scene
 # `Host` (this scaffold registers no third-party SDKs), so the app crate

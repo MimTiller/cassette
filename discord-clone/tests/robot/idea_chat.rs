@@ -804,6 +804,63 @@ fn the_mute_button_really_mutes_the_call(_app: &mut App) {
     shot(&mut browser_a.app, "chat-mute-before-join");
 }
 
+/// Pressing share asks what resolution and frame rate first: the dialog offers 720p/1080p and 15/30/60 fps, a choice lights up,
+/// and Cancel closes it without sharing.
+#[robot_test(suites = idea_chat)]
+fn sharing_asks_for_resolution_and_frame_rate_first(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-quality-a");
+    a.sign_chat_in(&mut browser.app);
+    let server = fresh_name("Quality Hq ");
+    create_server(&mut browser.app, &server);
+    let device = || db_row(&format!(
+        "select device_id from connections where user_id = (select id from users where email = {}) and device_id is not null order by connected_at desc limit 1",
+        q(&a.email)));
+    assert!(eventually(20, || !device().is_empty()), "the browser registered no call device");
+    browser.app.test_id("live-voice-row").click();
+    assert!(eventually(30, || browser.app.text("Voice Connected").count() > 0), "the join never finished");
+    // The user panel's share button opens the dialog (nothing is shared yet).
+    browser.app.test_id("user-share").click();
+    assert!(eventually(10, || browser.app.text("Share your screen").count() > 0), "the share button did not ask what to share at");
+    for id in ["share-res-720", "share-res-1080", "share-fps-15", "share-fps-30", "share-fps-60", "share-go-live"] {
+        assert!(browser.app.test_id(id).count() > 0, "the dialog lacks {id}");
+    }
+    browser.app.test_id("share-res-1080").click();
+    browser.app.test_id("share-fps-60").click();
+    shot(&mut browser.app, "chat-share-dialog");
+    browser.app.test_id("share-cancel").click();
+    // The closed dialog collapses to zero size (its text stays in the page), so the screenshot shows the result.
+    shot(&mut browser.app, "chat-share-dialog-cancelled");
+}
+
+/// Someone sharing their screen wears a red LIVE badge next to their name in the sidebar's voice list, and no tile is drawn for it.
+#[robot_test(suites = idea_chat)]
+fn a_sharer_wears_a_red_live_badge_in_the_voice_list(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-live-a");
+    let mut browser_b = open_chat_browser("chat-live-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Live Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    let device_of = |email: &str| db_row(&format!(
+        "select device_id from connections where user_id = (select id from users where email = {}) and device_id is not null order by connected_at desc limit 1", q(email)));
+    assert!(eventually(20, || !device_of(&a.email).is_empty() && !device_of(&b.email).is_empty()), "a browser registered no call device");
+    assert!(eventually(20, || browser_a.app.test_id("live-voice-row").count() > 0), "A never saw the lounge");
+    browser_a.app.test_id("live-voice-row").click();
+    assert!(eventually(30, || browser_a.app.text("Voice Connected").count() > 0), "A never joined");
+    assert!(eventually(20, || browser_b.app.test_id("live-voice-row").count() > 0), "B never saw the lounge");
+    browser_b.app.test_id("live-voice-row").click();
+    assert!(eventually(30, || browser_b.app.text("Voice Connected").count() > 0), "B never joined");
+    assert!(browser_a.app.test_id("share-live-badge").count() == 0, "nobody shares yet, yet a LIVE badge shows");
+    // B starts sharing (the server's flag, as the app's own share path sets it): A sees the badge.
+    chat_srv("update_call".to_string(), vec![json!(false), json!(false), json!(false), json!(true)], &b.session);
+    assert!(eventually(20, || browser_a.app.test_id("share-live-badge").count() > 0), "A sees no LIVE badge for B's share");
+    assert!(browser_a.app.test_id("voice-tile").count() == 0, "a share must not draw a tile in the sidebar any more");
+    shot(&mut browser_a.app, "chat-live-badge");
+}
+
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that
 /// carries one draws a card with its name in both browsers. The upload itself runs from the test process, as the image row's does:
 /// the headless browser cannot reach the object store's presigned slot.

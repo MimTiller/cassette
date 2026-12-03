@@ -37,6 +37,7 @@ pub(super) fn user_panel(
     screen_share: Signal<bool>,
     voice_error: Signal<Option<(i64, String)>>,
     status_menu: Signal<bool>,
+    share_dialog: Signal<bool>,
     gateway: crate::backend::Gateway,
 ) -> Element {
     switch(
@@ -427,6 +428,11 @@ pub(super) fn user_panel(
                 .on_touch(move |ev| {
                     if ev.phase == TouchPhase::Ended {
                         let s2 = !share_state.get();
+                        // Starting a share in a call asks what resolution and frame rate first.
+                        if s2 && joined_for_flags.get().is_some() {
+                            share_dialog.set(true);
+                            return TouchResponse::CONSUMED;
+                        }
                         match joined_for_flags.get() {
                             Some((_, ch)) => {
                                 runtime_core::spawn_then_in(
@@ -666,7 +672,7 @@ fn status_menu_row(
 /// Notice a share the browser ended itself (its "Stop sharing" bar): while
 /// the button shows sharing, ask the seam every 2 s, and when the share is
 /// gone put the flag down so peers drop the tile and the icon goes dark.
-fn watch_screen_share(
+pub(super) fn watch_screen_share(
     ch: i64,
     share: Signal<bool>,
     muted: Signal<bool>,

@@ -66,6 +66,7 @@ pub fn VoiceStage(
     screen_share: Signal<bool>,
     err: Signal<Option<(i64, String)>>,
     viewer_open: Signal<bool>,
+    share_dialog: Signal<bool>,
     watch: Signal<Vec<i64>>,
     channels: Signal<Vec<crate::servers::ChannelSummary>>,
     #[prop(static)] roster: Rc<RefCell<HashMap<i64, Vec<discord_server::voice::VoiceUser>>>>,
@@ -294,6 +295,11 @@ pub fn VoiceStage(
                 let (is_muted, cam_on, share_on) = (state.1, state.2, state.3);
                 // Flag changes go through the same call the user panel's buttons make: post all four flags, then follow the answer.
                 let flip = move |which: u8| {
+                    // Starting a share asks first: what resolution and frame rate.
+                    if which == 2 && !screen_share.get() {
+                        share_dialog.set(true);
+                        return;
+                    }
                     let (m, c, s) = (muted.get(), camera.get(), screen_share.get());
                     let (m2, c2, s2) = match which { 0 => (!m, c, s), 1 => (m, !c, s), _ => (m, c, !s) };
                     runtime_core::spawn_then_in(

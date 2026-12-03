@@ -260,7 +260,7 @@ pub(super) struct SidebarParts {
 pub(super) fn build(s: &ShellState) -> SidebarParts {
     // The microphone and deafen buttons' state (a voice row's own `muted` below is the CHANNEL's notification mute).
     let (mic_muted, mic_deafened) = (s.muted, s.deafened);
-    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_watch, voice_stage, ..} = s.clone();
+    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_dialog_open, share_watch, voice_stage, ..} = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
     // sidebar's right edge resizes it). A rules *closure* so the width
@@ -411,6 +411,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                     screen_share,
                     voice_error,
                     status_menu,
+                    share_dialog_open,
                     gateway.clone(),
                 );
                 return ui! {
@@ -976,7 +977,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                             gap: Some(px(4.0)),
                                             ..Default::default()
                                         }) {
-                                            for (uid, name, talking, ring_role, name_hex) in roster.iter().map(|u| {
+                                            for (uid, name, talking, ring_role, name_hex, live) in roster.iter().map(|u| {
                                                 let talking = crate::backend::is_speaking(u.user_id);
                                                 (
                                                     u.user_id,
@@ -985,6 +986,8 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                     voice_ring_role(talking, u.muted, crate::backend::get_user_muted(cid, u.user_id)),
                                                     // The colour of their highest coloured role, when they have one.
                                                     crate::mentions::name_color(&u.username).filter(|c| !c.is_empty()),
+                                                    // Sharing their screen: a red LIVE badge in place of a share tile.
+                                                    u.screen_share,
                                                 )
                                             }), key = uid {
                                                 view(style = StyleRules {
@@ -1022,6 +1025,33 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                         flex_shrink: Some(grow(1.0)),
                                                         ..Default::default()
                                                     }) { name }
+                                                    if live {
+                                                        view(style = StyleRules {
+                                                            padding_left: Some(px(4.0)),
+                                                            padding_right: Some(px(4.0)),
+                                                            height: Some(px(14.0)),
+                                                            background: Some(col(theme::DANGER)),
+                                                            align_items: Some(AlignItems::Center),
+                                                            justify_content: Some(JustifyContent::Center),
+                                                            flex_shrink: Some(grow(0.0)),
+                                                            ..rounded(3.0)
+                                                        }, test_id = "share-live-badge") {
+                                                            text(style = StyleRules {
+                                                                font_size: Some(px(9.0)),
+                                                                font_weight: Some(FontWeight::Bold),
+                                                                color: Some(col(theme::TEXT_ON_ACCENT)),
+                                                                ..Default::default()
+                                                            }) { "LIVE".to_string() }
+                                                        }
+                                                        .on_touch(move |ev| {
+                                                            // Tapping the badge opens the viewer on this person's share.
+                                                            if ev.phase == TouchPhase::Ended {
+                                                                share_watch.set(vec![uid]);
+                                                                share_viewer_open.set(true);
+                                                            }
+                                                            TouchResponse::CONSUMED
+                                                        })
+                                                    }
                                                 }
                                             }
                                         }
@@ -1057,7 +1087,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                     if joined_here {
                                         roster
                                             .iter()
-                                            .filter(move |u| u.camera || u.screen_share)
+                                            .filter(move |u| u.camera)
                                             .map(move |u| u.clone())
                                             .collect::<Vec<discord_server::voice::VoiceUser>>()
                                     } else {
@@ -1239,6 +1269,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                         screen_share,
                         voice_error,
                         status_menu,
+                        share_dialog_open,
                         gateway.clone(),
                     );
                     // The header: the server's name and a chevron; a click

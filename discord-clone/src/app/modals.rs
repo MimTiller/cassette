@@ -267,6 +267,17 @@ pub(super) fn build(s: &ShellState) -> ModalsParts {
             )
         }
     };
+    // Resolution and frame rate, asked before a screen share starts.
+    let dialog_el = super::share_dialog::share_dialog(
+        s.share_dialog_open.clone(), s.joined_voice.clone(), s.muted.clone(), s.deafened.clone(), s.camera.clone(),
+        s.screen_share.clone(), s.voice_error.clone(),
+    );
+    let viewer_el = ui! {
+        view {
+            { viewer_el }
+            { dialog_el }
+        }
+    };
     let ss_el = ui! {
         view {
             ServerSettingsPanel(

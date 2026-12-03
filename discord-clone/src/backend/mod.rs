@@ -1067,6 +1067,15 @@ pub fn video_feed(channel_id: i64, user_id: i64) -> Option<media_stream::MediaSt
     video_feeds::feed(channel_id, user_id)
 }
 
+/// What the next screen share is sent at (picture height 720 or 1080, frames per second 15, 30 or 60), and a way to change it.
+pub fn screen_options() -> (u32, u32) {
+    calls::screen_options()
+}
+
+pub fn set_screen_options(height: u32, fps: u32) {
+    calls::set_screen_options(height, fps)
+}
+
 /// The live call's microphone: "muted", "live" or "no call" (robot hook).
 pub fn mic_state() -> String {
     call_media::mic_state()

@@ -46,6 +46,7 @@ pub(super) struct ShellState {
     pub(super) voice_error: Signal<Option<(i64, String)>>,
     pub(super) voice_tile_menu: Signal<Option<i64>>,
     pub(super) share_viewer_open: Signal<bool>,
+    pub(super) share_dialog_open: Signal<bool>,
     pub(super) voice_stage: Signal<Option<i64>>,
     pub(super) share_watch: Signal<Vec<i64>>,
     pub(super) live_at_bottom: Signal<bool>,

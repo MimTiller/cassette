@@ -399,11 +399,31 @@ pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), S
     let Some(video) = with_call(|c| c.video.clone()) else {
         return if on { Err("you are not connected to this voice channel".to_string()) } else { Ok(()) };
     };
+    if on {
+        let (height, fps) = screen_options();
+        video.set_screen_options(height, fps);
+    }
     video.set_screen(on).await?;
     if on {
         sync_screen_audio(&live()).await;
     }
     Ok(())
+}
+
+thread_local! {
+    /// What the next screen share is sent at: picture height (720 or 1080) and frames per second (15, 30 or 60), as the
+    /// "Share your screen" dialog chose.
+    static SCREEN_OPTIONS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((720, 30)) };
+}
+
+pub(crate) fn screen_options() -> (u32, u32) {
+    SCREEN_OPTIONS.with(|o| o.get())
+}
+
+pub(crate) fn set_screen_options(height: u32, fps: u32) {
+    let height = if height >= 1080 { 1080 } else { 720 };
+    let fps = if fps >= 60 { 60 } else if fps >= 30 { 30 } else { 15 };
+    SCREEN_OPTIONS.with(|o| o.set((height, fps)));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
