@@ -1,0 +1,34 @@
+# Checks on every push to main and every pull request: the app's unit tests and a compile of the browser build.
+# (The 68 browser tests need a database, a browser and a long build; they run on a schedule on the home build machine, not here.)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: --cfg=web_sys_unstable_apis
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: discord-clone
+      - name: Unit tests
+        working-directory: discord-clone
+        run: cargo test --lib
+      - name: The browser build compiles
+        working-directory: discord-clone
+        run: cargo check --lib --target wasm32-unknown-unknown
