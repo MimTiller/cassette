@@ -14,58 +14,58 @@
 //! Web-only like the media under it: a native build keeps no session, so
 //! every entry point answers there with a plain no-op.
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::future::Future;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::pin::Pin;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use call_session::{Access, Call, Fetch, Renew, Settings, log, set_muted, sync_screen_audio};
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use call_audio::{ModelSettings, Processing, Suppression, VoiceStages, taper};
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use runtime_core::after_ms_detached;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use runtime_shared::app_env::app_env;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use runtime_shared::time::epoch_millis;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use crate::backend::idea_chat::{client, impl_voice};
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::cell::Cell;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::cell::RefCell;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::collections::BTreeMap;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::collections::HashMap;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::rc::Rc;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use crate::backend::video_feeds::VideoFeed;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use crate::errors::friendly;
 
 /// The audio track a remote's datagram rides: main is the microphone.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 const TRACK_MAIN: u8 = 0;
 /// A screen share's tracks (its video, and its audio where the browser gave
 /// one) ride here.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 const TRACK_SCREEN: u8 = 1;
 /// How long past its last live read a remote still counts as playing: the
 /// room's announcements hold a word's gaps, and our own marks refresh every
 /// quarter-second, so a second past either is a stream that stopped.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 const LIVE_WINDOW_MS: i64 = 1_500;
 /// How often the live marks are refreshed between hook reads.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 const WATCH_MS: i32 = 250;
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 thread_local! {
     /// The one live call. Dropping the `Call` hangs up: it closes the link,
     /// releases the mic, and stops every playback output.
@@ -96,14 +96,14 @@ thread_local! {
 /// A handle to the live call for the `call-session` functions that take one
 /// by reference: a fresh `Rc` of the same cell, so a borrow never crosses a
 /// thread_local boundary.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn live() -> Rc<RefCell<Option<Call>>> {
     LIVE.with(|l| l.clone())
 }
 
 /// Run `f` on the live call, if there is one. The borrow ends inside, so
 /// nothing held across an `.await` can keep the call's cell borrowed.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn with_call<T>(f: impl FnOnce(&Call) -> T) -> Option<T> {
     LIVE.with(|l| l.borrow().as_ref().map(f))
 }
@@ -112,15 +112,15 @@ fn with_call<T>(f: impl FnOnce(&Call) -> T) -> Option<T> {
 /// (`g1.<room>.<user>.<send>.…`): the relay refuses a grant whose room is
 /// not the room it is admitted to, so the grant — not a re-derivation —
 /// names the room.
-#[cfg(target_arch = "wasm32")]
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn room_of(grant: &str) -> String {
     grant.split('.').nth(1).unwrap_or("").to_string()
 }
 
 /// The user the grant speaks for (a RWND user id as text): our own mic
 /// line's identity, and the other end of the roster's relay-number mapping.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn user_of(grant: &str) -> String {
     grant.split('.').nth(2).unwrap_or("").to_string()
 }
@@ -128,7 +128,7 @@ pub(crate) fn user_of(grant: &str) -> String {
 /// Whether the grant lets us send audio: its send code carries `a`. A caller
 /// without Speak gets a grant that sends nothing, and starts with the mic
 /// off — the `can_publish` the ticket carries.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn can_publish(grant: &str) -> bool {
     grant.split('.').nth(3).unwrap_or("").contains('a')
 }
@@ -137,7 +137,7 @@ pub(crate) fn can_publish(grant: &str) -> bool {
 /// it carries one (`impl_voice`'s cell), otherwise the run's environment
 /// (empty: a CA-issued certificate, which the browser checks the ordinary
 /// way). The run's environment is the browser's own: the server never sees it.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn relay_cert_hash() -> String {
     impl_voice::cert_hash_of(
         &impl_voice::pinned_cert_hash().unwrap_or_default(),
@@ -146,19 +146,19 @@ pub(crate) fn relay_cert_hash() -> String {
 }
 
 /// The microphones and speakers the browser lists, as (id, label, is_microphone).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn audio_devices() -> Vec<(String, String, bool)> {
     call_audio::list_devices().await.into_iter().map(|d| (d.id, d.label, d.input)).collect()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn audio_devices() -> Vec<(String, String, bool)> {
     Vec::new()
 }
 
 /// Hand the chosen microphone and speaker to the audio layer: the speaker takes effect at once (even mid-call), the microphone
 /// from the next capture (the next join).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn apply_audio_devices() {
     let input = crate::voice_prefs::input_device();
     let output = crate::voice_prefs::output_device();
@@ -166,13 +166,19 @@ pub(crate) fn apply_audio_devices() {
     call_audio::set_preferred_output((!output.is_empty()).then_some(output));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn apply_audio_devices() {}
+
+/// DeepFilterNet 3's weights: from the page's own origin in a browser, from rwnd.chat in a native app (which has no page).
+#[cfg(target_arch = "wasm32")]
+const MODEL_PATH: &str = "/assets/DeepFilterNet3_onnx.tar.gz";
+#[cfg(not(target_arch = "wasm32"))]
+const MODEL_PATH: &str = "https://rwnd.chat/assets/DeepFilterNet3_onnx.tar.gz";
 
 /// The session's voice settings: the browser's own suppressor on the track,
 /// its defaults elsewhere, and our deafen as the starting gain so the first
 /// words anyone says are already at the level this device keeps for them.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn session_settings(suppression: Suppression) -> Settings {
     Settings {
         processing: Processing {
@@ -183,7 +189,7 @@ pub(crate) fn session_settings(suppression: Suppression) -> Settings {
         voice: VoiceStages::default(),
         model: ModelSettings::default(),
         // DeepFilterNet 3's weights (8 MB), fetched at the first join that wants them; the deploy puts them here.
-        model_path: "/assets/DeepFilterNet3_onnx.tar.gz",
+        model_path: MODEL_PATH,
         // This tab's remembered per-person positions survive a hang-up:
         // the first words a muted or dialed remote says after a rejoin are
         // already at their level. Muted wins over the position (which stays
@@ -212,7 +218,7 @@ pub(crate) fn session_settings(suppression: Suppression) -> Settings {
 /// this callback rather than a URL, so the server re-checks permissions on
 /// every renewal and a caller it voided simply stops getting them (the
 /// session then says through the control channel, and `on_control` hangs up).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn renewal_fetch(_channel_id: i64) -> Fetch {
     Rc::new(move || -> Pin<Box<dyn Future<Output = Result<String, String>>>> {
         Box::pin(async move {
@@ -227,7 +233,7 @@ pub(crate) fn renewal_fetch(_channel_id: i64) -> Fetch {
 /// Dial the relay and hold the call. The ticket carries the relay URL and
 /// the signed grant; a refused grant or an unreachable relay answers with
 /// `call-session`'s own sentence, shown under the voice row.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Result<(), String> {
     hang_up();
     apply_audio_devices();
@@ -247,7 +253,7 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     let joined = call_session::join(&relay, &relay_cert_hash(), access(), session_settings(suppression), on_control).await;
     let call = match joined {
         Err(e) if suppression == Suppression::Neural => {
-            web_sys::console::warn_1(&format!("[voice] noise suppression model unavailable ({e}); joining with the browser's").into());
+            log(&format!("[voice] noise suppression model unavailable ({e}); joining with the built-in suppressor"));
             call_session::join(&relay, &relay_cert_hash(), access(), session_settings(Suppression::Browser), on_control).await?
         }
         other => other?,
@@ -265,7 +271,7 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     Ok(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn connect(_channel_id: i64, _relay: String, _grant: String) -> Result<(), String> {
     Ok(())
 }
@@ -276,7 +282,7 @@ pub(crate) async fn connect(_channel_id: i64, _relay: String, _grant: String) ->
 /// else closing it is an ordinary loss. Either way we hang up: the server
 /// no longer lets this caller in, and the call's own state must not keep
 /// pretending they are in it.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn on_control(text: String) {
     if text == "revoked" || text.starts_with("refused") {
         log("call dropped: the relay took it out");
@@ -286,7 +292,7 @@ pub(crate) fn on_control(text: String) {
 
 /// Hang up: dropping the live `Call` closes the link, releases the mic and
 /// stops every playback output. Answers whether a call was live.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn hang_up() -> bool {
     DEAFENED.with(|d| d.set(false));
     JOINED_AT.with(|j| j.replace(0));
@@ -296,7 +302,7 @@ pub(crate) fn hang_up() -> bool {
     LIVE.with(|l| l.borrow_mut().take()).is_some()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn hang_up() -> bool {
     false
 }
@@ -311,7 +317,7 @@ pub(crate) async fn disconnect(_channel_id: i64) -> bool {
 
 /// The channels this tab holds media for: the one live idea-chat call, if
 /// any (the seam's leave and channel-switch use this to pick what to drop).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn live_channels() -> Vec<i64> {
     let ch = CHANNEL.with(|c| *c.borrow());
     if ch != 0 && LIVE.with(|l| l.borrow().is_some()) {
@@ -321,7 +327,7 @@ pub(crate) fn live_channels() -> Vec<i64> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn live_channels() -> Vec<i64> {
     Vec::new()
 }
@@ -330,19 +336,19 @@ pub(crate) fn live_channels() -> Vec<i64> {
 /// LOCAL ONLY: our playback gain goes to 0 for everyone, arriving audio
 /// still comes through the link, we simply hear none of it, and nothing we
 /// send changes.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn apply_flags(_channel_id: i64, muted: bool, deafened: bool) {
     set_muted(&live(), muted);
     DEAFENED.with(|d| d.set(deafened));
     with_call(|c| c.set_default_volume(if deafened { 0.0 } else { 1.0 }));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn apply_flags(_channel_id: i64, _muted: bool, _deafened: bool) {}
 
 /// What this tab's live call is doing with its microphone: "muted" (it sends silence), "live", or "no call".
 /// The browser tests read it to prove a mute button really mutes the call and does not only tell the server.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn mic_state() -> String {
     match with_call(|c| c.muted()) {
         Some(true) => "muted".to_string(),
@@ -351,7 +357,7 @@ pub(crate) fn mic_state() -> String {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn mic_state() -> String {
     "no call".to_string()
 }
@@ -364,7 +370,7 @@ pub(crate) fn mic_state() -> String {
 /// remembered across hangs-up so the next join starts at it (see
 /// `session_settings`). Nothing is sent to the room: the gain lives in this
 /// tab's own `Call`.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn set_user_volume(_channel_id: i64, user_id: i64, position: f32) {
     let user = user_id.to_string();
     VOLUMES.with(|v| v.borrow_mut().insert(user.clone(), position));
@@ -374,12 +380,12 @@ pub(crate) fn set_user_volume(_channel_id: i64, user_id: i64, position: f32) {
     with_call(move |c| c.set_user_volume(user.as_str(), if muted { 0.0 } else { taper(position) }));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn set_user_volume(_channel_id: i64, _user_id: i64, _position: f32) {}
 
 /// LOCAL ONLY: mute or unmute one remote in this tab. Mute keeps the volume
 /// above, so unmuting restores it.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn set_user_mute(_channel_id: i64, user_id: i64, on: bool) {
     let user = user_id.to_string();
     MUTED.with(|m| m.borrow_mut().insert(user.clone(), on));
@@ -387,34 +393,34 @@ pub(crate) fn set_user_mute(_channel_id: i64, user_id: i64, on: bool) {
     with_call(move |c| c.set_user_volume(user.as_str(), if on { 0.0 } else { taper(position) }));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn set_user_mute(_channel_id: i64, _user_id: i64, _on: bool) {}
 
 /// This tab's remembered slider position for `user_id` (1.0 = as sent).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn get_user_volume(_channel_id: i64, user_id: i64) -> f32 {
     VOLUMES.with(|v| v.borrow().get(&user_id.to_string()).copied().unwrap_or(1.0))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn get_user_volume(_channel_id: i64, _user_id: i64) -> f32 {
     1.0
 }
 
 /// Whether this tab has `user_id` locally muted.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn get_user_muted(_channel_id: i64, user_id: i64) -> bool {
     MUTED.with(|m| m.borrow().get(&user_id.to_string()).copied().unwrap_or(false))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn get_user_muted(_channel_id: i64, _user_id: i64) -> bool {
     false
 }
 
 /// This tab's whole local volume table, as one line per user for the robot
 /// hook: `<user id>=<position>,<muted>` ("''" position defaults 1.0).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn volume_state() -> String {
     let mutes: HashMap<String, bool> = MUTED.with(|m| m.borrow().clone());
     VOLUMES.with(|v| {
@@ -426,7 +432,7 @@ pub(crate) fn volume_state() -> String {
     .join("\n")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn volume_state() -> String {
     String::new()
 }
@@ -434,7 +440,7 @@ pub(crate) fn volume_state() -> String {
 /// Start or stop sharing this tab's screen (and its sound where the browser
 /// can): the session's own video path asks the browser and encodes the
 /// share; its audio rides along once `sync_screen_audio` sees the share.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), String> {
     let Some(video) = with_call(|c| c.video.clone()) else {
         return if on { Err("you are not connected to this voice channel".to_string()) } else { Ok(()) };
@@ -466,14 +472,14 @@ pub(crate) fn set_screen_options(height: u32, fps: u32) {
     SCREEN_OPTIONS.with(|o| o.set((height, fps)));
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), String> {
     if on { Err("no call is in progress".to_string()) } else { Ok(()) }
 }
 
 /// Turn this tab's camera on or off (the same video path; the voice tile
 /// shows it through `videos`).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn set_camera(_channel_id: i64, on: bool) -> Result<(), String> {
     let Some(video) = with_call(|c| c.video.clone()) else {
         return if on { Err("you are not connected to this voice channel".to_string()) } else { Ok(()) };
@@ -481,14 +487,14 @@ pub(crate) async fn set_camera(_channel_id: i64, on: bool) -> Result<(), String>
     video.set_camera(on).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn set_camera(_channel_id: i64, on: bool) -> Result<(), String> {
     if on { Err("no call is in progress".to_string()) } else { Ok(()) }
 }
 
 /// Whether this tab is still sharing its screen (the browser's own control
 /// can end a share; then we treat it as off and clean up on the next ask).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
     let Some(video) = with_call(|c| c.video.clone()) else { return false };
     if video.screen_ended() {
@@ -498,19 +504,19 @@ pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
     video.screen_on()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
     false
 }
 
 /// Whether this tab's camera is on (the video handle answers from its own senders).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
     let Some(video) = with_call(|c| c.video.clone()) else { return false };
     video.camera_on()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
     false
 }
@@ -518,7 +524,7 @@ pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
 /// The app's own number for the person a grant or roster line names. idea-chat puts the person's UUID (32 hex digits) in the grant;
 /// the app numbers people through its id table, so the UUID is looked up there. A plain number (an older server) is kept as it is,
 /// and anything else is 0, which nothing matches.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn user_number(user: &str) -> i64 {
     if let Ok(n) = user.parse::<i64>() {
         return n;
@@ -533,6 +539,7 @@ pub(crate) fn user_number(user: &str) -> i64 {
 /// framework `MediaStream`s (`VideoFeed`s), with each relay number's user id
 /// read off the roster (the grant's user field, which the relay announces
 /// back as `#<id> is <user>`). The seam hands these to the voice tiles.
+// Remote video exists only in the browser for now (the native call has no video yet).
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn videos(_channel_id: i64) -> Vec<VideoFeed> {
     let Some((video, roster)) = with_call(|c| (c.video.clone(), c.roster.clone())) else {
@@ -564,7 +571,7 @@ pub(crate) async fn videos(_channel_id: i64) -> Vec<crate::backend::video_feeds:
 /// The user ids speaking right now: the room's announcements (each client
 /// says of itself, held over a word's gaps) plus our own detection — mapped
 /// through the roster to RWND user ids.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn speaking_ids(channel_id: i64) -> Vec<i64> {
     if CHANNEL.with(|c| *c.borrow()) != channel_id {
         return Vec::new();
@@ -591,7 +598,7 @@ pub(crate) async fn speaking_ids(channel_id: i64) -> Vec<i64> {
     out
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) async fn speaking_ids(_channel_id: i64) -> Vec<i64> {
     Vec::new()
 }
@@ -607,7 +614,7 @@ pub(crate) async fn audio_blocked(_channel_id: i64) -> bool {
 /// announcements plus the levels the receive loop updates each time audio of
 /// theirs arrives in this tab. Detached fire-and-forget, and it stops by
 /// itself once the live call is gone (our poll checks the channel).
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn touch_live() {
     let Some((roster, people)) = with_call(|c| (c.roster.clone(), c.people.clone())) else {
         return;
@@ -629,7 +636,7 @@ fn touch_live() {
 
 /// Keep the live marks fresh between hook reads: every quarter-second while
 /// this call is the live one, re-mark what is speaking and what is arriving.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn watch_audio(channel_id: i64) {
     after_ms_detached(WATCH_MS, move || {
         if CHANNEL.with(|c| *c.borrow()) != channel_id {
@@ -646,7 +653,7 @@ pub(crate) fn watch_audio(channel_id: i64) {
 /// it — who, microphone, paused (their stream stopped coming), muted (our
 /// LOCAL deafen), readyState (have we heard any of their audio yet), and a
 /// playing position that advances while they play. "[]" when no live call.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn audio_state(channel_id: i64) -> String {
     if CHANNEL.with(|c| *c.borrow()) != channel_id {
         return "[]".to_string();
@@ -684,7 +691,7 @@ pub(crate) fn audio_state(channel_id: i64) -> String {
     format!("[{}]", lines.join(","))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn audio_state(_channel_id: i64) -> String {
     "[]".to_string()
 }
