@@ -1067,6 +1067,16 @@ pub fn video_feed(channel_id: i64, user_id: i64) -> Option<media_stream::MediaSt
     video_feeds::feed(channel_id, user_id)
 }
 
+/// The microphones and speakers the browser lists: (id, label, is_microphone). Empty where the platform has no device listing yet.
+pub async fn audio_devices() -> Vec<(String, String, bool)> {
+    calls::audio_devices().await
+}
+
+/// Apply the saved microphone and speaker choice to the audio layer (the speaker immediately, the microphone from the next join).
+pub fn apply_audio_devices() {
+    calls::apply_audio_devices()
+}
+
 /// What the next screen share is sent at (picture height 720 or 1080, frames per second 15, 30 or 60), and a way to change it.
 pub fn screen_options() -> (u32, u32) {
     calls::screen_options()

@@ -61,3 +61,23 @@ pub fn save_share_height(height: u32) {
 pub fn save_share_fps(fps: u32) {
     let _ = crate::auth::store().set_now(KEY_SHARE_FPS, if fps >= 60 { "60" } else if fps >= 30 { "30" } else { "15" });
 }
+
+const KEY_INPUT: &str = "rwnd.voice.input";
+const KEY_OUTPUT: &str = "rwnd.voice.output";
+
+/// The chosen microphone and speaker (a device id; "" is the system default).
+pub fn input_device() -> String {
+    crate::auth::store().get_now(KEY_INPUT).ok().flatten().unwrap_or_default()
+}
+
+pub fn output_device() -> String {
+    crate::auth::store().get_now(KEY_OUTPUT).ok().flatten().unwrap_or_default()
+}
+
+pub fn save_input_device(id: &str) {
+    let _ = crate::auth::store().set_now(KEY_INPUT, id);
+}
+
+pub fn save_output_device(id: &str) {
+    let _ = crate::auth::store().set_now(KEY_OUTPUT, id);
+}

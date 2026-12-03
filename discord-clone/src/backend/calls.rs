@@ -145,6 +145,30 @@ pub(crate) fn relay_cert_hash() -> String {
     )
 }
 
+/// The microphones and speakers the browser lists, as (id, label, is_microphone).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn audio_devices() -> Vec<(String, String, bool)> {
+    call_audio::list_devices().await.into_iter().map(|d| (d.id, d.label, d.input)).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn audio_devices() -> Vec<(String, String, bool)> {
+    Vec::new()
+}
+
+/// Hand the chosen microphone and speaker to the audio layer: the speaker takes effect at once (even mid-call), the microphone
+/// from the next capture (the next join).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn apply_audio_devices() {
+    let input = crate::voice_prefs::input_device();
+    let output = crate::voice_prefs::output_device();
+    call_audio::set_preferred_input((!input.is_empty()).then_some(input));
+    call_audio::set_preferred_output((!output.is_empty()).then_some(output));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn apply_audio_devices() {}
+
 /// The session's voice settings: the browser's own suppressor on the track,
 /// its defaults elsewhere, and our deafen as the starting gain so the first
 /// words anyone says are already at the level this device keeps for them.
@@ -206,6 +230,7 @@ pub(crate) fn renewal_fetch(_channel_id: i64) -> Fetch {
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Result<(), String> {
     hang_up();
+    apply_audio_devices();
     let access = || Access {
         room: room_of(&grant),
         grant: Some(grant.clone()),

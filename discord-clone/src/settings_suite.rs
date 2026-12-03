@@ -234,10 +234,62 @@ fn notifications_tab(selected: Signal<u32>) -> Element {
     }
 }
 
+/// A radio list of audio devices: "System default" and then each device the browser reports. `input` picks microphones or speakers;
+/// the saved id is what the choice is kept as. Filled once the browser has listed the devices (blank labels, before microphone
+/// permission is given, show as "Microphone 1", "Speaker 2").
+fn device_card(title: &str, input: bool, devices: Signal<Vec<(String, String, bool)>>) -> Element {
+    let title = title.to_string();
+    ui! {
+        switch(
+            move || devices.get(),
+            move |all: &Vec<(String, String, bool)>| {
+                let list: Vec<(String, String)> = all
+                    .iter()
+                    .filter(|(id, _, is_in)| *is_in == input && id != "default" && id != "communications")
+                    .enumerate()
+                    .map(|(n, (id, label, _))| {
+                        let name = if label.is_empty() {
+                            format!("{} {}", if input { "Microphone" } else { "Speaker" }, n + 1)
+                        } else {
+                            label.clone()
+                        };
+                        (id.clone(), name)
+                    })
+                    .collect();
+                let saved = if input { crate::voice_prefs::input_device() } else { crate::voice_prefs::output_device() };
+                // 0 is the default; device n is n + 1.
+                let at = list.iter().position(|(id, _)| *id == saved).map(|i| i as u32 + 1).unwrap_or(0);
+                let selected: Signal<u32> = signal(at);
+                let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
+                let on_pick = Rc::new(move |idx: u32| {
+                    let id = if idx == 0 { String::new() } else { ids.get(idx as usize - 1).cloned().unwrap_or_default() };
+                    if input {
+                        crate::voice_prefs::save_input_device(&id);
+                    } else {
+                        crate::voice_prefs::save_output_device(&id);
+                    }
+                    crate::backend::apply_audio_devices();
+                    selected.set(idx);
+                });
+                let mut rows = vec![option_row("System default", 0, selected, on_pick.clone())];
+                for (i, (_, name)) in list.iter().enumerate() {
+                    rows.push(option_row(name, i as u32 + 1, selected, on_pick.clone()));
+                }
+                crate::settings_suite::settings_card(title.clone(), rows)
+            },
+        )
+    }
+}
+
 /// The **Voice & Video** tab: how the microphone is cleaned before it is sent. DeepFilterNet 3 (a neural model, much better on
 /// keyboards, fans and voices in the background; fetched once, 8 MB) is the default; the browser's own suppressor and "off" are the
 /// alternatives. Applies from the next time you join a call.
 fn voice_tab() -> Element {
+    // The devices the browser lists, filled in once it has answered.
+    let devices: Signal<Vec<(String, String, bool)>> = signal(Vec::new());
+    runtime_core::spawn_then_in(&crate::app::shell_alive(), crate::backend::audio_devices(), move |list| devices.set(list));
+    let mic_card = device_card("Microphone", true, devices);
+    let speaker_card = device_card("Speaker", false, devices);
     let selected: Signal<u32> = signal(crate::voice_prefs::load());
     let on_pick = Rc::new(move |idx: u32| {
         crate::voice_prefs::save(idx);
@@ -271,6 +323,8 @@ fn voice_tab() -> Element {
             padding_right: Some(px(16.0)),
             ..Default::default()
         }, test_id = "voice-settings") {
+            { mic_card }
+            { speaker_card }
             { crate::settings_suite::settings_card("Background noise reduction".to_string(), vec![neural, browser, off]) }
             { crate::settings_suite::settings_card("Screen share resolution".to_string(), res_rows) }
             { crate::settings_suite::settings_card("Screen share frame rate".to_string(), fps_rows) }
@@ -279,7 +333,7 @@ fn voice_tab() -> Element {
                 color: Some(col(theme::TEXT_MUTED)),
                 ..Default::default()
             }) {
-                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time); it applies from the next call you join. The screen share choices are what the Share your screen dialog opens on; you can still change them there for one share."
+                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time); it applies from the next call you join. The microphone applies from the next call too; the speaker changes at once (Chrome and Edge). The screen share choices are what the Share your screen dialog opens on; you can still change them there for one share."
                     .to_string()
             }
         }
