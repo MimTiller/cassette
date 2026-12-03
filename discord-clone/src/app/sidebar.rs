@@ -1548,8 +1548,10 @@ fn server_dropdown(
     // the key: an open menu redraws when a setting change or a timed mute's
     // deadline moves the mute.
     switch(
-        move || (open.get(), confirm_leave.get(), crate::notif_prefs::revision()),
-        move |(is_open, confirming, _rev): &(bool, bool, u32)| {
+        // The permissions ride in the key: a menu opened before they arrived (the first second on a server) rebuilds with the
+        // owner and manager items once they do, instead of keeping the reduced list until it is reopened.
+        move || (open.get(), confirm_leave.get(), crate::notif_prefs::revision(), crate::mentions::perms_known(), format!("{:?}", crate::mentions::my_rank())),
+        move |(is_open, confirming, _rev, _known, _rank): &(bool, bool, u32, bool, String)| {
             if !*is_open {
                 return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
             }

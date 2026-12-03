@@ -447,6 +447,15 @@ fn deliver_spaced(incoming: Signal<Option<WsServerMsg>>, frames: Vec<WsServerMsg
 /// the app's mention pills and channel links work on `@handle`, `@RoleName` and
 /// `#name`. Tokens it cannot name stay as they are. A custom emoji's token comes
 /// back with this account's own number for it (see `emoji::from_wire`).
+/// What a message row says: its body (mentions named, emoji mapped), or for a "joined the server" entry (no body; the server
+/// notes it with `MessageKind::Joined`) the marker the message list draws as a slim system line instead of an empty message.
+pub(crate) fn content_of(message: &Message, world: &State) -> String {
+    match message.kind {
+        chat_model::MessageKind::Joined => crate::backend::JOINED_MARKER.to_string(),
+        _ => readable_body(&message.body, world),
+    }
+}
+
 pub(crate) fn readable_body(body: &str, world: &State) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -520,7 +529,7 @@ pub(crate) fn mentioned_ids(message: &Message, world: &State) -> Vec<i64> {
 
 pub(crate) fn edited(message: Message) -> WsServerMsg {
     let world = snapshot();
-    let content = readable_body(&message.body, &world);
+    let content = content_of(&message, &world);
     let mentioned = mentioned_ids(&message, &world);
     WsServerMsg::MessageEdited {
         message_id: see(message.id),
@@ -552,7 +561,7 @@ pub(crate) fn reaction(added: bool, channel: Id, message: Id, user: Id, emoji: S
 /// reducer state and the id table.
 pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
     let world = snapshot();
-    let content = readable_body(&message.body, &world);
+    let content = content_of(&message, &world);
     let mentioned = mentioned_ids(&message, &world);
     let viewer = match &world.me {
         Some(me) => me.user.id,

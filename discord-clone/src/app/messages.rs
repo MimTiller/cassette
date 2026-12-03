@@ -465,6 +465,13 @@ pub(super) fn build(s: &ShellState) -> MessagesParts {
             if new_day {
                 out.push(ListRow::Day(format_day_label(*ts)));
             }
+            if body == crate::backend::JOINED_MARKER {
+                out.push(ListRow::Joined { id: *mid, author: author.clone(), when: format_when(*ts, now) });
+                // A system line breaks the group: the next message shows its header again.
+                prev = None;
+                prev_day = Some(day);
+                continue;
+            }
             // An edited message or a reply keeps its own header, so neither
             // joins the group above.
             let grouped = prev.as_ref().is_some_and(|(pa, pts)| same_group(pa, *pts, author.as_str(), *ts))
@@ -747,6 +754,8 @@ enum ListRow {
     Day(String),
     /// A run of messages from blocked users, collapsed.
     Hidden(Vec<i64>),
+    /// "→ name joined the server." (a system line, not a message).
+    Joined { id: i64, author: String, when: String },
     Message(Box<MsgRow>),
 }
 
@@ -829,6 +838,7 @@ impl RowCtx {
             ListRow::Top { channel, .. } => channel_anchor(channel),
             ListRow::Day(label) => date_divider(label.clone()),
             ListRow::Hidden(ids) => crate::blocks::hidden_run_row(ids.clone(), self.revealed_blocked, self.live_revision),
+            ListRow::Joined { author, when, .. } => super::message_view::joined_row(author, when),
             ListRow::Message(m) => self.message(m),
         }
     }

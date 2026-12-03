@@ -410,6 +410,31 @@ pub(super) fn channel_anchor(channel_name: &str) -> Element {
 /// margins, and the same 16px side padding as the message rows so the rule
 /// spans exactly the message area. Pushed before the first message of each
 /// local calendar day (see the live loop in `messages.rs`).
+/// A "joined the server" entry, as Discord draws it: a green arrow, the person's name in bold, and the time. No avatar and no
+/// message body (the server records the join as a message without one).
+pub(super) fn joined_row(author: &str, when: &str) -> Element {
+    let name = crate::auth::shown_name(author);
+    let when = when.to_string();
+    ui! {
+        view(style = StyleRules {
+            flex_direction: Some(FlexDirection::Row),
+            align_items: Some(AlignItems::Center),
+            gap: Some(px(10.0)),
+            padding_top: Some(px(6.0)),
+            padding_bottom: Some(px(6.0)),
+            padding_left: Some(px(30.0)),
+            padding_right: Some(px(16.0)),
+            ..Default::default()
+        }, test_id = "joined-row") {
+            icon(icons_lucide::ARROW_RIGHT).color(|| theme::live(theme::SUCCESS)).size(16.0)
+            text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
+                format!("{name} joined the server.")
+            }
+            text(style = StyleRules { font_size: Some(px(11.0)), color: Some(col(theme::TEXT_FAINT)), ..Default::default() }) { when }
+        }
+    }
+}
+
 pub(super) fn date_divider(label: String) -> Element {
     ui! {
         view(style = crate::styles::DateDivider()) {

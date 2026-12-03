@@ -1067,6 +1067,10 @@ pub fn video_feed(channel_id: i64, user_id: i64) -> Option<media_stream::MediaSt
     video_feeds::feed(channel_id, user_id)
 }
 
+/// The content a "joined the server" entry carries (it has no body of its own): the message list draws it as a system line.
+/// Starts with an invisible separator so no typed message can equal it.
+pub const JOINED_MARKER: &str = "\u{2063}joined";
+
 /// The microphones and speakers the browser lists: (id, label, is_microphone). Empty where the platform has no device listing yet.
 pub async fn audio_devices() -> Vec<(String, String, bool)> {
     calls::audio_devices().await
