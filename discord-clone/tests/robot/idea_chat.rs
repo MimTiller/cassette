@@ -993,8 +993,9 @@ fn ui_tour_for_review(_app: &mut App) {
         std::thread::sleep(std::time::Duration::from_millis(600));
         shot(&mut ba.app, "tour-08-settings-appearance");
     }
-    if ba.app.test_id("settings-nav-voice-video").count() > 0 {
-        ba.app.test_id("settings-nav-voice-video").click();
+    // (By its text: the instance settings panel has a hidden row with the same test id.)
+    if ba.app.text("Voice & Video").count() > 0 {
+        ba.app.text("Voice & Video").click();
         std::thread::sleep(std::time::Duration::from_millis(1200));
         shot(&mut ba.app, "tour-09-settings-voice");
     }
