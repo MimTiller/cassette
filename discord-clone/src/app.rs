@@ -281,6 +281,8 @@ static RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 static SESSION_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub fn app() -> Element {
+    // Android: the status bar takes the app's colour instead of the system's light default (at startup, before the login screen).
+    crate::android_ui::tint_system_bars();
     crate::robot_hooks::register();
     // Minted HERE (the app root's scope, not the shell's): the shell
     // unmounts on every log out, and a signal scoped to a dead shell makes
@@ -1584,7 +1586,12 @@ fn app_shell(authed: Signal<bool>) -> Element {
 
     let gateway_effects::GatewayEffectsParts { gateway_incoming_effect, mention_reset_effect } = gateway_effects::build(&s);
     let rail::RailParts { rail_style, rail_top, rail_list } = rail::build(&s);
-    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el } = modals::build(&s);
+    // Android's Back button and gesture go back inside the app instead of closing it.
+    mobile::install_back(profile_mode, notif_mode, live_dm_mode, s.ss_open, vec![
+        s.server_menu_open, s.share_dialog_open, s.share_viewer_open, s.invite_mode, s.join_open, s.create_open,
+        s.cc_open, s.rc_open, s.dc_open,
+    ]);
+    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el, dialog_el } = modals::build(&s);
     let channel_perms_el = crate::channel_permissions::dialog();
     let notif_menu_el = crate::notif_menu::dialog();
     let avatar_crop_el = crate::avatar_crop::dialog();
@@ -1595,24 +1602,24 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let member_list::MemberListParts { members_switch } = member_list::build(&s);
 
     // On a phone the chat column gives way to the channel list (see `mobile`).
+    // Not inside an extra view: the stage is a full-size absolute layer, and on Android a percentage resolves against the
+    // direct parent, so a zero-size wrapper made it 0x0 there.
     let voice_stage_el = ui! {
-        view {
-            VoiceStage(
-                stage = voice_stage,
-                joined = joined_voice,
-                rev = live_voice_rev,
-                muted = muted,
-                deafened = deafened,
-                camera = camera,
-                screen_share = screen_share,
-                err = voice_error,
-                viewer_open = share_viewer_open,
-                share_dialog = share_dialog_open,
-                watch = share_watch,
-                channels = live_channels,
-                roster = live_voice_roster.clone(),
-            )
-        }
+        VoiceStage(
+            stage = voice_stage,
+            joined = joined_voice,
+            rev = live_voice_rev,
+            muted = muted,
+            deafened = deafened,
+            camera = camera,
+            screen_share = screen_share,
+            err = voice_error,
+            viewer_open = share_viewer_open,
+            share_dialog = share_dialog_open,
+            watch = share_watch,
+            channels = live_channels,
+            roster = live_voice_roster.clone(),
+        )
     };
     let main_style = move || StyleRules {
         flex_grow: Some(grow(if mobile::hidden(mobile::Pane::Chat) { 0.0 } else { 1.0 })),
@@ -1878,6 +1885,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
             ss_el
             invite_el
             viewer_el
+            dialog_el
             channel_perms_el
             notif_menu_el
             avatar_crop_el

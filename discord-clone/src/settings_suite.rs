@@ -1772,8 +1772,11 @@ pub(crate) fn settings_layout(nav: Vec<Element>, panel: Element, close: Option<R
                     }
                 }
                 view(style = StyleRules { flex_grow: Some(runtime_core::Tokenized::Literal(1.0)), ..Default::default() }) {}
-                view(style = StyleRules {
-                    width: Some(px(72.0)),
+                // The ESC column: not on a phone, where the header's back arrow and the system Back close settings and the
+                // 72px column only narrowed every card.
+                view(style = move || StyleRules {
+                    width: Some(px(if crate::app::mobile::is_phone() { 0.0 } else { 72.0 })),
+                    overflow: Some(runtime_core::Overflow::Hidden),
                     flex_grow: Some(runtime_core::Tokenized::Literal(0.0)),
                     flex_shrink: Some(runtime_core::Tokenized::Literal(0.0)),
                     padding_top: Some(px(60.0)),

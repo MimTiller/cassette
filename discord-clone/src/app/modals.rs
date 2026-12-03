@@ -2,6 +2,10 @@
 //! channel create / rename / delete, invite and server
 //! settings panels. Split out of `rail.rs`; reads the shared dialog state
 //! through `ShellState`.
+//!
+//! Each dialog is returned as itself, not inside an extra `view`: a dialog is a full-screen absolute layer sized
+//! 100% of its parent, and on Android a percentage resolves against the direct parent (a browser uses the positioned
+//! ancestor), so inside a zero-size wrapper it came out 0x0 there and never showed.
 
 use super::*;
 
@@ -14,6 +18,7 @@ pub(super) struct ModalsParts {
     pub(super) invite_el: Element,
     pub(super) ss_el: Element,
     pub(super) viewer_el: Element,
+    pub(super) dialog_el: Element,
 }
 
 pub(super) fn build(s: &ShellState) -> ModalsParts {
@@ -33,17 +38,15 @@ pub(super) fn build(s: &ShellState) -> ModalsParts {
         move |sid: i64| { enter_live_server(shell.clone(), sid, shell.live_unread.clone()); }
     });
     let join_el = ui! {
-        view {
-            JoinServerModal(
-                open = join_open,
-                code = join_code,
-                result = join_result,
-                error = join_error,
-                busy = join_busy,
-                servers = live_servers,
-                on_enter = Some(join_enter),
-            )
-        }
+        JoinServerModal(
+            open = join_open,
+            code = join_code,
+            result = join_result,
+            error = join_error,
+            busy = join_busy,
+            servers = live_servers,
+            on_enter = Some(join_enter),
+        )
     };
 
     // --- "Create a Server" modal ------------------------------------------
@@ -200,99 +203,87 @@ pub(super) fn build(s: &ShellState) -> ModalsParts {
     });
     let create_modal_el: Element =
         create_server_modal(create_open, create_name, create_error, create_busy, create_on_create, create_on_join);
-    let create_el = ui! {
-        view {
-            { create_modal_el }
-        }
-    };
+    let create_el = create_modal_el;
 
     let cc_el = ui! {
-        view {
-            CreateChannelModal(
-                open = cc_open,
-                server_id = active_live_server,
-                name = cc_name,
-                kind = cc_kind,
-                busy = cc_busy,
-                error = cc_err,
-                channels = live_channels,
-            )
-        }
+        CreateChannelModal(
+            open = cc_open,
+            server_id = active_live_server,
+            name = cc_name,
+            kind = cc_kind,
+            busy = cc_busy,
+            error = cc_err,
+            channels = live_channels,
+        )
     };
     let rc_el = ui! {
-        view {
-            RenameChannelModal(
-                open = rc_open,
-                server_id = active_live_server,
-                channel_id = rc_cid,
-                name = rc_name,
-                busy = rc_busy,
-                error = rc_err,
-                channels = live_channels,
-            )
-        }
+        RenameChannelModal(
+            open = rc_open,
+            server_id = active_live_server,
+            channel_id = rc_cid,
+            name = rc_name,
+            busy = rc_busy,
+            error = rc_err,
+            channels = live_channels,
+        )
     };
     let dc_el = ui! {
-        view {
-            DeleteChannelModal(
-                open = dc_open,
-                server_id = active_live_server,
-                channel_id = dc_cid,
-                channel_name = dc_name,
-                busy = dc_busy,
-                error = dc_err,
-                channels = live_channels,
-            )
-        }
+        DeleteChannelModal(
+            open = dc_open,
+            server_id = active_live_server,
+            channel_id = dc_cid,
+            channel_name = dc_name,
+            busy = dc_busy,
+            error = dc_err,
+            channels = live_channels,
+        )
     };
     let invite_el = ui! {
-        view {
-            InviteModal(
-                open = invite_mode,
-                server_id = active_live_server,
-                expiry = invite_expiry,
-                created = invite_created,
-                created_err = invite_err,
-            )
-        }
+        InviteModal(
+            open = invite_mode,
+            server_id = active_live_server,
+            expiry = invite_expiry,
+            created = invite_created,
+            created_err = invite_err,
+        )
     };
     let viewer_el = ui! {
-        view {
-            ShareViewer(
-                open = share_viewer_open,
-                watch = share_watch,
-                joined = joined_voice,
-                rev = live_voice_rev,
-                roster = live_voice_roster.clone(),
-            )
-        }
+        ShareViewer(
+            open = share_viewer_open,
+            watch = share_watch,
+            joined = joined_voice,
+            rev = live_voice_rev,
+            roster = live_voice_roster.clone(),
+        )
     };
     // Resolution and frame rate, asked before a screen share starts.
     let dialog_el = super::share_dialog::share_dialog(
         s.share_dialog_open.clone(), s.joined_voice.clone(), s.muted.clone(), s.deafened.clone(), s.camera.clone(),
         s.screen_share.clone(), s.voice_error.clone(),
     );
-    let viewer_el = ui! {
-        view {
-            { viewer_el }
-            { dialog_el }
-        }
-    };
-    let ss_el = ui! {
-        view {
-            ServerSettingsPanel(
-                open = ss_open,
-                server_id = active_live_server,
-                name = ss_name,
-                icon = ss_icon,
-                new_owner_id = ss_owner,
-                busy = ss_busy,
-                error = ss_err,
-                servers = live_servers,
-                members = live_members,
-                add_member_user_id = ss_add_user_id,
-            )
-        }
-    };
-    ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el }
+    // Built when it opens and dropped when it closes (see `overlays::build`'s user settings): built once at a cold start
+    // with a saved session, Android showed it blank.
+    let ss_el = switch(
+        move || ss_open.get(),
+        move |open: &bool| {
+            if !*open {
+                return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
+            }
+            ui! {
+                ServerSettingsPanel(
+                    open = ss_open,
+                    server_id = active_live_server,
+                    name = ss_name,
+                    icon = ss_icon,
+                    new_owner_id = ss_owner,
+                    busy = ss_busy,
+                    error = ss_err,
+                    servers = live_servers,
+                    members = live_members,
+                    add_member_user_id = ss_add_user_id,
+                )
+            }
+        },
+    );
+    ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el, dialog_el }
 }

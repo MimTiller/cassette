@@ -189,6 +189,65 @@ pub(crate) fn back_button(id: &'static str, on_back: fn()) -> Element {
     })
 }
 
+/// Android's Back button and back gesture: back inside the app, not out of it. Closes what is on top (a dialog or the
+/// server menu, server settings, user
+/// settings and on a phone their open section first, the profile, the phone's header search, the DMs), and on a phone goes
+/// from a chat back to the list; only with none of that open does Back leave the app. No-op off Android.
+pub(super) fn install_back(
+    profile: Signal<bool>,
+    settings: Signal<bool>,
+    dms: Signal<bool>,
+    server_settings: Signal<bool>,
+    dialogs: Vec<Signal<bool>>,
+) {
+    use runtime_shared::system_back::{add_handler, BackOutcome};
+    let guard = add_handler(move || {
+        // A dialog or menu over everything closes first.
+        if let Some(open) = dialogs.iter().find(|d| d.get()) {
+            open.set(false);
+            return BackOutcome::Consume;
+        }
+        if server_settings.get() {
+            server_settings.set(false);
+            return BackOutcome::Consume;
+        }
+        if settings.get() {
+            let section_open = SETTINGS_NAV.with(|c| c.get()).map(|s| !s.get()).unwrap_or(false);
+            if is_phone() && section_open {
+                show_settings_nav(true);
+            } else {
+                settings.set(false);
+            }
+            return BackOutcome::Consume;
+        }
+        if profile.get() {
+            profile.set(false);
+            return BackOutcome::Consume;
+        }
+        if search_open() {
+            set_search(false);
+            return BackOutcome::Consume;
+        }
+        if hidden(Pane::List) {
+            show(Pane::List);
+            return BackOutcome::Consume;
+        }
+        if dms.get() {
+            dms.set(false);
+            return BackOutcome::Consume;
+        }
+        BackOutcome::Default
+    });
+    // Until the shell is built again (a cold start with a saved session builds it twice): the newer shell's handler
+    // replaces this one, whose signals would be dead.
+    BACK.with(|b| *b.borrow_mut() = Some(guard));
+}
+
+thread_local! {
+    /// The live shell's Back handler.
+    static BACK: std::cell::RefCell<Option<runtime_shared::system_back::BackHandler>> = const { std::cell::RefCell::new(None) };
+}
+
 /// How far (px) a swipe from the left edge must travel to count as "back".
 const SWIPE_BACK_PX: f32 = 60.0;
 

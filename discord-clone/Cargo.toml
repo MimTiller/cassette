@@ -229,6 +229,11 @@ web-sys = { version = "0.3.99", features = [
 
 # Idealyst project config. The CLI reads this on `idealyst build`,
 # `idealyst run`, `idealyst dev`, etc.
+# Android: the system-bar tint at startup (android_ui.rs), on the JNI the microphone SDK already links.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
 [package.metadata.idealyst.app]
 name      = "RWND"
 bundle_id = "ai.truday.idealyst.discord_clone"

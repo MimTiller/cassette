@@ -1376,6 +1376,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             .map(|s| s.name)
                             .unwrap_or_default()
                     };
+                    let server_header_ref: Ref<ViewHandle> = Ref::<ViewHandle>::new();
                     let server_menu = server_dropdown(
                         server_menu_open,
                         active_live_server,
@@ -1408,6 +1409,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             cc_err.set(String::new());
                             cc_open.set(true);
                         }),
+                        server_header_ref,
                     );
                     let phone_search = ui! {
                         view(style = move || StyleRules {
@@ -1461,6 +1463,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                 })
                                 { server_menu }
                             }
+                            .bind(server_header_ref)
                             // Phones: a search bar under the server name, as Discord has it; it opens the chat with its search.
                             { phone_search }
                             // Channel list fills the available vertical space
@@ -1546,6 +1549,7 @@ fn server_dropdown(
     invite: Rc<dyn Fn()>,
     settings: Rc<dyn Fn()>,
     create: Rc<dyn Fn(&str)>,
+    anchor: Ref<ViewHandle>,
 ) -> Element {
     let confirm_leave = signal(false);
     // The mute row the menu shows reads the prefs, so the revision must be in
@@ -1657,18 +1661,24 @@ fn server_dropdown(
                     }
                 }
             }).collect();
+            // In the framework's overlay layer, anchored under the header: an absolutely placed box below its (short) header
+            // was clipped away on Android, which cuts children to their parent's bounds, so the menu showed nothing there.
             ui! {
-                view(style = StyleRules {
-                    position: Some(Position::Absolute),
-                    left: Some(px(8.0)),
-                    top: Some(px(50.0)),
-                    width: Some(px(220.0)),
-                    z_index: Some(super::popups::POPUP_Z),
-                    padding_top: Some(px(6.0)),
-                    padding_bottom: Some(px(6.0)),
-                    ..crate::style_helpers::popover_panel()
-                }) { rows }
-                .on_touch(|_| TouchResponse::CONSUMED)
+                anchored_overlay(
+                    target = AnchorTarget::from(anchor),
+                    side = ElementSide::Below,
+                    align = ElementAlign::Start,
+                    offset = 2.0,
+                    backdrop = BackdropMode::None,
+                ) {
+                    view(style = StyleRules {
+                        width: Some(px(220.0)),
+                        padding_top: Some(px(6.0)),
+                        padding_bottom: Some(px(6.0)),
+                        ..crate::style_helpers::popover_panel()
+                    }) { rows }
+                    .on_touch(|_| TouchResponse::CONSUMED)
+                }
             }
         },
     )

@@ -81,18 +81,33 @@ pub(super) fn build(s: &ShellState) -> OverlaysParts {
         overflow: Some(Overflow::Hidden),
         ..Default::default()
     };
+    // Built when it opens and dropped when it closes, not once at start: on Android the screen built at a cold start
+    // with a saved session came up blank, with taps landing on the views beneath it.
+    let notif_level_s = notif_level.clone();
+    let inst_action_s = inst_action.clone();
+    let settings_body = switch(
+        move || notif_open_chk.get(),
+        move |open: &bool| {
+            if !*open {
+                return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
+            }
+            ui! {
+                UserSettings(
+                    notif_mode = notif_level_s.clone(),
+                    blocked = blocked_users,
+                    live_rev = live_revision,
+                    active = settings_tab,
+                    on_close = Some(on_close.clone()),
+                    on_logout = Some(on_logout.clone()),
+                    instance_visible = crate::instance_settings_panel::entry_visible_view(),
+                    on_instance_settings = Some(inst_action_s.clone()),
+                )
+            }
+        },
+    );
     let notif_region = ui! {
         view(style = notif_wrap) {
-            UserSettings(
-                notif_mode = notif_level.clone(),
-                blocked = blocked_users,
-                live_rev = live_revision,
-                active = settings_tab,
-                on_close = Some(on_close),
-                on_logout = Some(on_logout),
-                instance_visible = crate::instance_settings_panel::entry_visible_view(),
-                on_instance_settings = Some(inst_action.clone()),
-            )
+            { settings_body }
         }
     };
 

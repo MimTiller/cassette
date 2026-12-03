@@ -138,13 +138,28 @@ pub(crate) fn decode_error(body: serde_json::Value) -> ServerError {
             if detail.get("why").and_then(|w| w.as_str()) == Some("signed_out") {
                 return ServerError::failed(SIGNED_OUT_MESSAGE);
             }
-            // `message` when the server wrote one, else its `why`, else the kind.
-            let message = match detail.as_object().and_then(|fields| fields.get("message").or_else(|| fields.get("why"))) {
-                Some(value) => value.as_str().unwrap_or(kind),
-                None => kind,
-            };
-            ServerError::failed(message.to_string())
+            // `message` when the server wrote one, else the server's own wording for its `why`, else the kind.
+            if let Some(message) = detail.get("message").and_then(|m| m.as_str()) {
+                return ServerError::failed(message.to_string());
+            }
+            let why = detail.get("why").and_then(|w| w.as_str()).unwrap_or(kind);
+            ServerError::failed(reason_text(why, detail))
         }
+    }
+}
+
+/// A refusal that carries only its reason, in the words chat-api's `ApiError` uses for it.
+fn reason_text(why: &str, detail: &serde_json::Value) -> String {
+    match why {
+        "bad_credentials" => "That email and password don't match.".to_string(),
+        "unverified" => "Verify your email to continue.".to_string(),
+        "not_found" => "That isn't there any more.".to_string(),
+        "slow" => match detail.get("retry_secs").and_then(|s| s.as_u64()) {
+            Some(secs) => format!("Too many tries. Try again in {secs} seconds."),
+            None => "Too many tries. Try again in a moment.".to_string(),
+        },
+        "forbidden" => "You don't have permission to do that.".to_string(),
+        other => other.to_string(),
     }
 }
 

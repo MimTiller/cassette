@@ -34,6 +34,7 @@ mod keyboard_shortcuts_overlay;
 // the gateway effect in `app.rs` and the `UserSettings` screen
 // (`settings_suite`).
 mod notify;
+mod android_ui;
 mod voice_prefs;
 mod app_icon;
 // Pairing themes with the cassette icons that share their name (the inline

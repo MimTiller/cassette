@@ -140,7 +140,7 @@ mod envelope_tests {
     #[test]
     fn a_refusal_without_a_message_reads_as_its_reason() {
         let refused = open_envelope(json!({ "Err": { "Failed": { "why": "bad_credentials" } } }));
-        assert_eq!(crate::errors::friendly(&refused.unwrap_err()), "bad_credentials".to_string());
+        assert_eq!(crate::errors::friendly(&refused.unwrap_err()), "That email and password don't match.".to_string());
     }
 
     #[test]
