@@ -138,7 +138,7 @@ pub(crate) fn media_max_width(desktop: f32) -> f32 {
     if is_phone_width(width) { desktop.min(width - 90.0) } else { desktop }
 }
 
-/// A header's "back" button, running `on_back`; renders nothing off a phone.
+/// A header's "back" button (a left arrow, as Discord's), running `on_back`; renders nothing off a phone.
 pub(crate) fn back_button(id: &'static str, on_back: fn()) -> Element {
     switch(is_phone, move |phone: &bool| {
         if !*phone {
@@ -154,7 +154,7 @@ pub(crate) fn back_button(id: &'static str, on_back: fn()) -> Element {
                 flex_shrink: Some(grow(0.0)),
                 ..rounded(6.0)
             }, test_id = id) {
-                icon(MENU).color(|| theme::live(TEXT_MUTED)).size(20.0)
+                icon(icons_lucide::ARROW_LEFT).color(|| theme::live(TEXT_MUTED)).size(22.0)
             }
             .on_touch(move |ev| {
                 if ev.phase == TouchPhase::Ended {
@@ -164,6 +164,40 @@ pub(crate) fn back_button(id: &'static str, on_back: fn()) -> Element {
             })
         }
     })
+}
+
+/// How far (px) a swipe from the left edge must travel to count as "back".
+const SWIPE_BACK_PX: f32 = 60.0;
+
+/// The phone's swipe-back: an invisible strip down the left edge of a pane; a swipe right that starts on it runs `on_back`
+/// (as Discord and iOS do). An edge strip and not the whole pane, because the pan recognizer has no axis lock and a swipe
+/// anywhere would fight the message list's vertical scroll. Zero wide off a phone. Place it as the pane's last child (the pane
+/// must be `Position::Relative`).
+pub(crate) fn swipe_back_edge(id: &'static str, on_back: fn()) -> Element {
+    let moved = std::cell::Cell::new(0.0f32);
+    ui! {
+        view(style = move || StyleRules {
+            position: Some(Position::Absolute),
+            left: Some(px(0.0)),
+            top: Some(px(0.0)),
+            bottom: Some(px(0.0)),
+            width: Some(px(if is_phone() { 18.0 } else { 0.0 })),
+            ..Default::default()
+        }, test_id = id) {}
+            .on_touch({
+                let h = pan(PanRecognizer::default(), move |ev: &PanEvent| match ev {
+                    PanEvent::Began { .. } => moved.set(0.0),
+                    PanEvent::Moved { delta, .. } => moved.set(delta.x),
+                    PanEvent::Ended { .. } => {
+                        if moved.get() >= SWIPE_BACK_PX {
+                            on_back();
+                        }
+                    }
+                    PanEvent::Cancelled => {}
+                });
+                move |ev: &TouchEvent| h(ev)
+            })
+    }
 }
 
 #[cfg(test)]

@@ -1737,6 +1737,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
         }),
     );
 
+    // Phones: a swipe right from the chat's left edge goes back to the channel list.
+    let swipe_back = mobile::swipe_back_edge("chat-swipe-back", || mobile::show(mobile::Pane::List));
     ui! {
         view(style = StyleRules {
             width: Some(pct(100.0)),
@@ -1814,6 +1816,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
                 // staged-attachment chip stacks directly above the composer row.
                 composer_area
                 voice_stage_el
+                // Swipe right from the left edge: back to the channel list (phones only).
+                swipe_back
             }
             // Drag handle on the member panel's left edge: dragging it left
             // resizes `member_panel_width` (left = grow, so sign `-1`).
