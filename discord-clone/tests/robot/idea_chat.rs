@@ -923,6 +923,8 @@ fn ui_tour_for_review(_app: &mut App) {
     b.sign_chat_in(&mut bb.app);
     let server = fresh_name("Tour Hq ");
     create_server(&mut ba.app, &server);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    shot(&mut ba.app, "tour-00-after-create");
     join_by_code(&mut bb.app, &mint_invite(&mut ba.app));
     let space = space_of(&server);
     let role = chat_srv("create_role".to_string(), vec![json!(space), json!("Moderators"), json!(0), json!(0x9b59b6), json!(true)], &a.session)["id"]
@@ -979,7 +981,8 @@ fn ui_tour_for_review(_app: &mut App) {
     ba.app.test_id("rail-direct-messages").click();
     std::thread::sleep(std::time::Duration::from_millis(1000));
     shot(&mut ba.app, "tour-06-direct-messages");
-    if ba.app.text("Done").count() > 0 { ba.app.text("Done").click(); }
+    // Leave the DMs the Discord way: click the server in the rail.
+    ba.app.test_id("rail-server").click();
     std::thread::sleep(std::time::Duration::from_millis(600));
 
     ba.app.test_id("user-settings").click();

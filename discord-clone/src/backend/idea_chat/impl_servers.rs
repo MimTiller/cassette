@@ -43,18 +43,36 @@ impl ServersApi for IdeaChatBackend {
         server_id: i64,
         name: String,
         kind: String,
-        _parent_channel_id: Option<i64>,
+        parent_channel_id: Option<i64>,
         _private: bool,
     ) -> Result<ChannelResult, ServerError> {
+        // A category is the server's own thing (create_category), not a channel of kind "category".
+        if kind == "category" {
+            let category = client::call_as::<chat_model::Category>(
+                "create_category",
+                vec![client::arg(live::wire_of(server_id)), client::arg(&name)],
+            )
+            .await?;
+            return Ok(ChannelResult { channel_id: live::see(category.id), server_id, name: Some(category.name) });
+        }
         let channel_kind = match kind.as_str() {
             "voice" => ChannelKind::Voice,
             _ => ChannelKind::Text,
+        };
+        // The category it goes in: the one asked for, else the server's own for its kind ("Text channels" / "Voice
+        // channels", which a new server starts with), else none.
+        let category = match parent_channel_id {
+            Some(id) => Some(live::wire_of(id)),
+            None => default_category(live::snapshot(), live::wire_of(server_id), &channel_kind),
         };
         let mut args = Vec::new();
         args.push(client::arg(live::wire_of(server_id)));
         args.push(client::arg(channel_kind));
         args.push(client::arg(&name));
-        args.push(serde_json::Value::Null);
+        args.push(match category {
+            Some(c) => client::arg(c),
+            None => serde_json::Value::Null,
+        });
         match client::call_as::<Channel>("create_channel", args).await {
             Err(e) => Err(e),
             Ok(channel) => Ok(ChannelResult {
@@ -257,9 +275,35 @@ fn servers_of(world: chat_model::live::State) -> Vec<ServerSummary> {
     out
 }
 
-/// `space_id`'s channels, in position order, with RWND's kind string.
+/// The category a new channel of `kind` goes in when none is chosen: the space's category named for its kind ("Text channels"
+/// for text, "Voice channels" for voice, as a new server is seeded), if there is one.
+fn default_category(world: chat_model::live::State, space_id: Id, kind: &ChannelKind) -> Option<Id> {
+    let word = match kind {
+        ChannelKind::Voice => "voice",
+        _ => "text",
+    };
+    let space = world.spaces.get(&space_id)?;
+    space.categories.iter().find(|c| c.name.to_lowercase().contains(word)).map(|c| c.id)
+}
+
+/// `space_id`'s channels, in position order, with RWND's kind string, and its categories as rows of kind "category" (the
+/// sidebar draws those as the collapsible headers its channels sit under), in the server's category order.
 fn channels_of(world: chat_model::live::State, space_id: Id) -> Vec<ChannelSummary> {
     let mut rows: Vec<ChannelSummary> = Vec::new();
+    if let Some(space) = world.spaces.get(&space_id) {
+        let mut categories = space.categories.clone();
+        categories.sort_by_key(|c| c.position);
+        for category in categories {
+            rows.push(ChannelSummary {
+                id: live::see(category.id),
+                name: category.name.clone(),
+                kind: "category".to_string(),
+                position: category.position as i64,
+                parent_channel_id: None,
+                private: false,
+            });
+        }
+    }
     for (id, channel) in world.channels.iter() {
         match channel.space {
             None => {},
@@ -281,8 +325,9 @@ pub(crate) fn channel_row(id: Id, channel: Channel) -> ChannelSummary {
         name: channel.name.to_string(),
         kind: channel_kind_word(channel.kind),
         position: channel.position as i64,
-        parent_channel_id: match channel.parent {
-            Some(p) => Some(live::see(p)),
+        // The category the channel sits under (`parent` is a thread's channel, not this).
+        parent_channel_id: match channel.category {
+            Some(c) => Some(live::see(c)),
             None => None,
         },
         private: channel.view != chat_model::perms::EVERYONE,

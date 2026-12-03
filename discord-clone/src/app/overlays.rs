@@ -207,19 +207,26 @@ pub(super) fn build(s: &ShellState) -> OverlaysParts {
         send_failed.clone(),
     );
     let live_dm_close = live_dm_mode.clone();
+    // The "Direct Messages" title bar with its Done button only on a phone, where the DM screen is full screen and needs a way
+    // back. On a desktop the server rail stays beside it, and clicking a server leaves the DMs, as in Discord.
     let live_dm_header = ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::SpaceBetween),
-            padding_top: Some(px(16.0)),
-            padding_bottom: Some(px(16.0)),
-            padding_left: Some(px(16.0)),
-            padding_right: Some(px(16.0)),
-            border_bottom_width: Some(border_width(1.0)),
-            border_bottom_color: Some(col(BORDER)),
-            background: Some(col(BG_MAIN)),
-            ..Default::default()
+        view(style = move || {
+            let phone = crate::app::mobile::is_phone();
+            StyleRules {
+                flex_direction: Some(FlexDirection::Row),
+                align_items: Some(AlignItems::Center),
+                justify_content: Some(JustifyContent::SpaceBetween),
+                padding_top: Some(px(if phone { 16.0 } else { 0.0 })),
+                padding_bottom: Some(px(if phone { 16.0 } else { 0.0 })),
+                padding_left: Some(px(if phone { 16.0 } else { 0.0 })),
+                padding_right: Some(px(if phone { 16.0 } else { 0.0 })),
+                height: (!phone).then(|| px(0.0)),
+                overflow: Some(Overflow::Hidden),
+                border_bottom_width: Some(border_width(if phone { 1.0 } else { 0.0 })),
+                border_bottom_color: Some(col(BORDER)),
+                background: Some(col(BG_MAIN)),
+                ..Default::default()
+            }
         }) {
             text(style = StyleRules {
                 font_size: Some(px(18.0)),

@@ -30,7 +30,7 @@
 //! position.
 use crate::theme;
 use runtime_core::{
-    component, ui, AlignItems, Element, FlexDirection, FontWeight, JustifyContent,
+    component, icon, ui, AlignItems, Tokenized, Element, FlexDirection, FontWeight, JustifyContent,
     Overflow, Position, Signal, StyleRules, TouchPhase, TouchResponse,
 };
 
@@ -223,11 +223,37 @@ pub fn CreateChannelModal(
                     }
                 }
             };
-            // Kind segments: each sets `kind`; the active fill reads `kind`
-            // reactively (the style closure re-runs on toggle).
+            // The channel type, as Discord shows it: two option cards (icon, name, one line on what it is for), the chosen one
+            // lit. Each sets `kind`; the style closures re-run on toggle. Test ids as before.
+            let option_style = move |on: bool| StyleRules {
+                flex_direction: Some(FlexDirection::Row),
+                align_items: Some(AlignItems::Center),
+                gap: Some(px(12.0)),
+                padding_top: Some(px(10.0)),
+                padding_bottom: Some(px(10.0)),
+                padding_left: Some(px(12.0)),
+                padding_right: Some(px(12.0)),
+                background: Some(col(if on { theme::BG_SELECTED } else { theme::BG_SECONDARY })),
+                border_top_width: Some(Tokenized::Literal(1.0)),
+                border_right_width: Some(Tokenized::Literal(1.0)),
+                border_bottom_width: Some(Tokenized::Literal(1.0)),
+                border_left_width: Some(Tokenized::Literal(1.0)),
+                border_top_color: Some(col(if on { theme::ACCENT } else { "transparent" })),
+                border_right_color: Some(col(if on { theme::ACCENT } else { "transparent" })),
+                border_bottom_color: Some(col(if on { theme::ACCENT } else { "transparent" })),
+                border_left_color: Some(col(if on { theme::ACCENT } else { "transparent" })),
+                ..crate::style_helpers::rounded(6.0)
+            };
+            let option_name = StyleRules { font_size: Some(px(15.0)), font_weight: Some(FontWeight::SemiBold), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() };
+            let option_about = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() };
+            let section = StyleRules { font_size: Some(px(12.0)), font_weight: Some(FontWeight::Bold), color: Some(col(theme::TEXT_MUTED)), margin_top: Some(px(14.0)), margin_bottom: Some(px(6.0)), ..Default::default() };
             let text_seg = ui! {
-                view(style = move || seg_style(k.get() == "text"), test_id = "create-channel-kind-text") {
-                    text(style = seg_label_style.clone()) { "Text".to_string() }
+                view(style = move || option_style(k.get() == "text"), test_id = "create-channel-kind-text") {
+                    icon(icons_lucide::HASH).color(|| theme::live(theme::TEXT_MUTED)).size(22.0)
+                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), flex_grow: Some(Tokenized::Literal(1.0)), ..Default::default() }) {
+                        text(style = option_name.clone()) { "Text".to_string() }
+                        text(style = option_about.clone()) { "Send messages, images, GIFs and links".to_string() }
+                    }
                 }
                 .on_touch(move |ev| {
                     if ev.phase == TouchPhase::Ended {
@@ -237,8 +263,12 @@ pub fn CreateChannelModal(
                 })
             };
             let voice_seg = ui! {
-                view(style = move || seg_style(k.get() == "voice"), test_id = "create-channel-kind-voice") {
-                    text(style = seg_label_style.clone()) { "Voice".to_string() }
+                view(style = move || option_style(k.get() == "voice"), test_id = "create-channel-kind-voice") {
+                    icon(icons_lucide::VOLUME_2).color(|| theme::live(theme::TEXT_MUTED)).size(22.0)
+                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), flex_grow: Some(Tokenized::Literal(1.0)), ..Default::default() }) {
+                        text(style = option_name.clone()) { "Voice".to_string() }
+                        text(style = option_about.clone()) { "Hang out together with voice and screen share".to_string() }
+                    }
                 }
                 .on_touch(move |ev| {
                     if ev.phase == TouchPhase::Ended {
@@ -247,83 +277,96 @@ pub fn CreateChannelModal(
                     TouchResponse::CONSUMED
                 })
             };
-            // The Create label is a static `String` computed at element-build
-            // time (the `join_label` idiom in `join_modal.rs`): an inline
-            // `if/else` returning `&str` inside `text { … }` is parsed as a
-            // structural child, not text content, so it is pre-computed.
-            let (title, sub, placeholder) = if is_category {
-                ("New Category", "Group channels under a heading", "Category name")
+            let (title, placeholder, name_label, create_label) = if is_category {
+                ("Create Category", "New Category", "CATEGORY NAME", "Create Category")
             } else {
-                ("New Channel", "Add a channel to this server", "Channel name")
+                ("Create Channel", "new-channel", "CHANNEL NAME", "Create Channel")
             };
-            let kind_row = || -> Element {
+            let kind_block = || -> Element {
                 if is_category {
                     return ui! { view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {} };
                 }
-                ui! { view(style = seg_row_style.clone()) { { text_seg } { voice_seg } } }
+                ui! {
+                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(8.0)), ..Default::default() }) {
+                        text(style = section.clone()) { "CHANNEL TYPE".to_string() }
+                        { text_seg }
+                        { voice_seg }
+                    }
+                }
             };
             let creating = b.clone();
             let create_btn = crate::controls::button_view_live("create-channel-create", crate::controls::ButtonKind::Primary, {
                 let creating = creating.clone();
-                move || if creating.get() { "Creating…".to_string() } else { "Create".to_string() }
+                move || if creating.get() { "Creating…".to_string() } else { create_label.to_string() }
             }, on_create);
             let close2 = close;
             let close_btn = ui! { crate::controls::modal_close_button(move || close2.set(false)) };
-            if !err.is_empty() {
-                ui! {
-                    view(style = card_style.clone()) {
-                        text(style = title_style.clone()) { title.to_string() }
-                        text(style = sub_style.clone()) { sub.to_string() }
-                        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-                            text_input(
-                                value = name.clone(),
-                                on_change = on_name_change.clone(),
-                                placeholder = placeholder.to_string(),
-                                style = input_style.clone(),
-                                test_id = "create-channel-name-input",
-                            )
-                        }
-                        { kind_row() }
-                        { private_row() }
-                        { match err.is_empty() {
-                            // No error text: an empty view (zero-size,
-                            // hidden) keeps the footer strip where it was.
-                            true => ui! { view {} },
-                            false => ui! { text(style = err_style.clone()) { err.clone() } },
-                        } }
-                        view(style = StyleRules {
-                            margin_top: Some(px(8.0)),
-                            ..crate::style_helpers::footer_strip()
-                        }) {
-                            { create_btn }
-                        }
-                        { close_btn }
+            let close3 = close;
+            let cancel_btn = ui! {
+                view(style = StyleRules {
+                    padding_top: Some(px(8.0)),
+                    padding_bottom: Some(px(8.0)),
+                    padding_left: Some(px(14.0)),
+                    padding_right: Some(px(14.0)),
+                    ..crate::style_helpers::rounded(4.0)
+                }, test_id = "create-channel-cancel") {
+                    text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) { "Cancel".to_string() }
+                }
+                .on_touch(move |ev| {
+                    if ev.phase == TouchPhase::Ended {
+                        close3.set(false);
+                    }
+                    TouchResponse::CONSUMED
+                })
+            };
+            let error_line: Element = if err.is_empty() {
+                ui! { view {} }
+            } else {
+                ui! { text(style = err_style.clone()) { err.clone() } }
+            };
+            // The name field with the kind's icon in front of it (Discord's "# new-channel").
+            let kind_icon = move || if k.get() == "voice" { icons_lucide::VOLUME_2 } else { icons_lucide::HASH };
+            let name_field = ui! {
+                view(style = StyleRules {
+                    flex_direction: Some(FlexDirection::Row),
+                    align_items: Some(AlignItems::Center),
+                    gap: Some(px(6.0)),
+                    ..Default::default()
+                }) {
+                    if !is_category {
+                        icon(kind_icon()).color(|| theme::live(theme::TEXT_MUTED)).size(18.0)
+                    }
+                    view(style = StyleRules { flex_grow: Some(Tokenized::Literal(1.0)), ..Default::default() }) {
+                        text_input(
+                            value = name.clone(),
+                            on_change = on_name_change.clone(),
+                            placeholder = placeholder.to_string(),
+                            style = input_style.clone(),
+                            test_id = "create-channel-name-input",
+                        )
                     }
                 }
-            } else {
-                ui! {
-                    view(style = card_style.clone()) {
-                        text(style = title_style.clone()) { title.to_string() }
-                        text(style = sub_style.clone()) { sub.to_string() }
-                        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-                            text_input(
-                                value = name.clone(),
-                                on_change = on_name_change.clone(),
-                                placeholder = placeholder.to_string(),
-                                style = input_style.clone(),
-                                test_id = "create-channel-name-input",
-                            )
-                        }
-                        { kind_row() }
-                        { private_row() }
-                        view(style = StyleRules {
-                            margin_top: Some(px(8.0)),
-                            ..crate::style_helpers::footer_strip()
-                        }) {
-                            { create_btn }
-                        }
-                        { close_btn }
+            };
+            ui! {
+                view(style = card_style.clone()) {
+                    text(style = title_style.clone()) { title.to_string() }
+                    { kind_block() }
+                    text(style = section.clone()) { name_label.to_string() }
+                    { name_field }
+                    { private_row() }
+                    { error_line }
+                    view(style = StyleRules {
+                        flex_direction: Some(FlexDirection::Row),
+                        justify_content: Some(JustifyContent::FlexEnd),
+                        align_items: Some(AlignItems::Center),
+                        gap: Some(px(8.0)),
+                        margin_top: Some(px(18.0)),
+                        ..Default::default()
+                    }) {
+                        { cancel_btn }
+                        { create_btn }
                     }
+                    { close_btn }
                 }
             }
     };
