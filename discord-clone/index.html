@@ -15,6 +15,19 @@
       #app { display: flex; flex-direction: column; }
       #app > * { flex: 1 1 auto; min-height: 0; }
     </style>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#1e1f22" />
+    <link rel="apple-touch-icon" href="/icons/icon-any-192.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <script>
+      // Installable: the service worker (served from the web root) is what lets a browser offer "Install app".
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          navigator.serviceWorker.register("/sw.js").catch(function () {});
+        });
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
