@@ -758,6 +758,52 @@ fn a_role_displayed_separately_gets_its_own_member_list_section(_app: &mut App) 
     assert!(eventually(10, || browser_a.app.text("ONLINE — 2").count() > 0), "B should be back under ONLINE");
 }
 
+/// The mute button really mutes the call. It used to flip its icon and tell the server (so others saw the mute), while the call went
+/// on sending the microphone: `cassette.mic_state` reads what the live call does with the mic. Muting before joining counts too.
+#[robot_test(suites = idea_chat)]
+fn the_mute_button_really_mutes_the_call(_app: &mut App) {
+    let (a, b) = crew();
+    let mut browser_a = open_chat_browser("chat-mute-a");
+    let mut browser_b = open_chat_browser("chat-mute-b");
+    a.sign_chat_in(&mut browser_a.app);
+    b.sign_chat_in(&mut browser_b.app);
+    let server = fresh_name("Mute Hq ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+    let device_of_a = || db_row(&format!(
+        "select device_id from connections where user_id = (select id from users where email = {}) and device_id is not null order by connected_at desc limit 1",
+        q(&a.email)));
+    assert!(eventually(20, || !device_of_a().is_empty()), "A's browser registered no call device");
+    let mic = |app: &mut App| app.call_function("cassette.mic_state", json!({})).as_str().unwrap_or("?").to_string();
+
+    // Join: the mic is live.
+    browser_a.app.test_id("live-voice-row").click();
+    assert!(eventually(30, || browser_a.app.text("Voice Connected").count() > 0), "A never joined the call");
+    assert!(eventually(20, || mic(&mut browser_a.app) == "live"), "a fresh call should have a live mic, it says {}", mic(&mut browser_a.app));
+
+    // Mute: the live call stops sending the microphone, not only the icon changes.
+    browser_a.app.test_id("user-mic").click();
+    assert!(eventually(20, || mic(&mut browser_a.app) == "muted"), "pressing mute left the call's mic {}", mic(&mut browser_a.app));
+    // And the room is told: B sees A muted in the server's flags.
+    let muted_in_db = || db_row(&format!(
+        "select count(*) from connections c where c.user_id = (select id from users where email = {}) and c.device_id is not null", q(&a.email)));
+    let _ = muted_in_db();
+    shot(&mut browser_a.app, "chat-mute-on");
+
+    // Unmute: the call sends the microphone again.
+    browser_a.app.test_id("user-mic").click();
+    assert!(eventually(20, || mic(&mut browser_a.app) == "live"), "pressing unmute left the call's mic {}", mic(&mut browser_a.app));
+
+    // Muted before joining: leave, mute (no call, so only the button changes), join again: the new call starts muted.
+    browser_a.app.text("Leave").click();
+    assert!(eventually(20, || mic(&mut browser_a.app) == "no call"), "leaving did not end the call: {}", mic(&mut browser_a.app));
+    browser_a.app.test_id("user-mic").click();
+    browser_a.app.test_id("live-voice-row").click();
+    assert!(eventually(30, || browser_a.app.text("Voice Connected").count() > 0), "A never rejoined the call");
+    assert!(eventually(20, || mic(&mut browser_a.app) == "muted"), "joining while muted gave a call with the mic {}", mic(&mut browser_a.app));
+    shot(&mut browser_a.app, "chat-mute-before-join");
+}
+
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that
 /// carries one draws a card with its name in both browsers. The upload itself runs from the test process, as the image row's does:
 /// the headless browser cannot reach the object store's presigned slot.

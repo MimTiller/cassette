@@ -258,6 +258,8 @@ pub(super) struct SidebarParts {
 }
 
 pub(super) fn build(s: &ShellState) -> SidebarParts {
+    // The microphone and deafen buttons' state (a voice row's own `muted` below is the CHANNEL's notification mute).
+    let (mic_muted, mic_deafened) = (s.muted, s.deafened);
     let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_watch, voice_stage, ..} = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
@@ -1155,6 +1157,20 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                                 err_row.set(None);
                                                                 voice_stage.set(None);
                                                                 watch_call(cid, joined_row, live_voice_rev, err_row);
+                                                                // Muted or deafened before joining: the button only flipped its icon then, and the new call starts
+                                                                // with an open mic. Tell the call (and the server) what the buttons say.
+                                                                let (m, d) = (mic_muted.get(), mic_deafened.get());
+                                                                if m || d {
+                                                                    runtime_core::spawn_then_in(
+                                                                        &crate::app::shell_alive(),
+                                                                        crate::backend::set_voice_flags(cid, m, d, false, false),
+                                                                        move |result| {
+                                                                            if let Err(msg) = result {
+                                                                                err_row.set(Some((cid, msg)));
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                }
                                                             }
                                                             Err(msg) => err_row.set(Some((cid, msg))),
                                                         };

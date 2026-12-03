@@ -1067,6 +1067,11 @@ pub fn video_feed(channel_id: i64, user_id: i64) -> Option<media_stream::MediaSt
     video_feeds::feed(channel_id, user_id)
 }
 
+/// The live call's microphone: "muted", "live" or "no call" (robot hook).
+pub fn mic_state() -> String {
+    call_media::mic_state()
+}
+
 /// How many <video> elements on the page are painting (robot hook).
 pub fn playing_videos() -> u32 {
     video_feeds::playing_videos()
@@ -1159,6 +1164,9 @@ pub async fn set_voice_flags(
         }
     }
     if answer.is_ok() {
+        // The server's flags only change what others SEE (the tile, the icon). The mic itself has to be muted in the live
+        // call (it then sends silence) and deafen has to silence what comes in; this was lost with LiveKit's removal.
+        call_media::apply_flags(channel_id, muted, deafened).await;
         if !camera && was_camera {
             call_media::set_camera(channel_id, false).await?;
         }

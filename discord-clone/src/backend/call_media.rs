@@ -58,6 +58,10 @@ pub(crate) async fn disconnect(channel_id: i64) -> bool {
 }
 
 /// Apply this tab's mute (the mic) and deafen (local playback) to the call.
+pub(crate) fn mic_state() -> String {
+    calls::mic_state()
+}
+
 pub(crate) async fn apply_flags(channel_id: i64, muted: bool, deafened: bool) {
     if holds(channel_id) {
         calls::apply_flags(channel_id, muted, deafened).await;

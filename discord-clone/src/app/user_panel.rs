@@ -186,7 +186,23 @@ pub(super) fn user_panel(
                     }
                     .on_touch(move |ev| {
                         if ev.phase == TouchPhase::Ended {
-                            leave.set(None);
+                            // Hang up for real (the same call the sidebar row and the stage make): clearing the marker alone
+                            // left the call running, mic and all, while the app said you had left.
+                            match leave.get() {
+                                Some((_, ch)) => {
+                                    let cid = ch as i64;
+                                    runtime_core::spawn_then_in(
+                                        &crate::app::shell_alive(),
+                                        crate::backend::leave_voice(cid),
+                                        move |_| {
+                                            if matches!(leave.get(), Some((_, c)) if c as i64 == cid) {
+                                                leave.set(None);
+                                            }
+                                        },
+                                    );
+                                }
+                                None => leave.set(None),
+                            }
                         }
                         TouchResponse::CONSUMED
                     })

@@ -224,6 +224,12 @@ fn open_voice_tile(user_id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// What this tab's live call does with the microphone: "muted" (sends silence), "live" or "no call".
+#[runtime_core::robot_fn(name = "cassette.mic_state")]
+fn mic_state() -> Result<String, String> {
+    Ok(crate::backend::mic_state())
+}
+
 /// How many <video> elements on the page are painting a frame: a tile that
 /// shows a real camera or screen, not the avatar stand-in.
 #[runtime_core::robot_fn(name = "cassette.video_playing")]
@@ -270,6 +276,7 @@ pub(crate) fn register() {
     runtime_vocabulary::robot_fn::register(call_volume::robot());
     runtime_vocabulary::robot_fn::register(open_voice_tile::robot());
     runtime_vocabulary::robot_fn::register(video_playing::robot());
+    runtime_vocabulary::robot_fn::register(mic_state::robot());
     runtime_vocabulary::robot_fn::register(capabilities::robot());
     runtime_vocabulary::robot_fn::register(force_capabilities::robot());
 }

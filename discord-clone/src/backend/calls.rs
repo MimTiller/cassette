@@ -300,6 +300,22 @@ pub(crate) async fn apply_flags(_channel_id: i64, muted: bool, deafened: bool) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn apply_flags(_channel_id: i64, _muted: bool, _deafened: bool) {}
 
+/// What this tab's live call is doing with its microphone: "muted" (it sends silence), "live", or "no call".
+/// The browser tests read it to prove a mute button really mutes the call and does not only tell the server.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn mic_state() -> String {
+    match with_call(|c| c.muted()) {
+        Some(true) => "muted".to_string(),
+        Some(false) => "live".to_string(),
+        None => "no call".to_string(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mic_state() -> String {
+    "no call".to_string()
+}
+
 /// LOCAL ONLY: our volume on one remote's audio, keyed by their RWND user id
 /// as text (the grant's user field, the roster's other end). `position` is
 /// the slider's own scale — 1.0 is exactly as sent — and rides through
