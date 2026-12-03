@@ -1,3 +1,13 @@
+//! Layout classes (compact / medium / expanded) and the phone layout.
+//!
+//! - **Compact** (a phone, below [`PHONE_MAX`]): one pane at a time.
+//! - **Medium** (a tablet, [`PHONE_MAX`] to [`TABLET_MAX`]): the rail, the channel list and the chat side by side, the channel list
+//!   squeezed toward its floor (see `layout.rs`), and the member list a slide-over from the right (there is no room beside the chat).
+//! - **Expanded** (a laptop or desktop, [`TABLET_MAX`] and up): every column.
+//!
+//! The thresholds are the framework's own breakpoints (Tailwind's md = 768 and lg = 1024); the framework signal itself needs a newer
+//! runtime-core than this app is on, so the width is read from `viewport_size()` until it moves.
+//!
 //! Phone layout. Below [`PHONE_MAX`] the shell shows one pane at a time,
 //! like Discord's mobile app: the server rail with the channel list (or the
 //! DM list), or the open conversation. Opening a channel or a DM shows the
@@ -12,7 +22,42 @@ use super::*;
 use crate::theme;
 
 /// Windows narrower than this (CSS px) get the one-pane phone layout.
-pub(crate) const PHONE_MAX: f32 = 700.0;
+pub(crate) const PHONE_MAX: f32 = 768.0;
+/// Windows narrower than this (and not a phone) are a tablet: the member list slides over the chat.
+pub(crate) const TABLET_MAX: f32 = 1024.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LayoutClass {
+    Compact,
+    Medium,
+    Expanded,
+}
+
+/// The class for a window width; `0` (no size reported yet) is Expanded, so the first paint is not a collapsed one.
+pub(crate) fn layout_class_for(width: f32) -> LayoutClass {
+    if width <= 0.0 || width >= TABLET_MAX {
+        LayoutClass::Expanded
+    } else if width < PHONE_MAX {
+        LayoutClass::Compact
+    } else {
+        LayoutClass::Medium
+    }
+}
+
+/// The current layout class. Reads `viewport_size()`, so a reactive style closure that calls this re-runs on resize.
+pub(crate) fn layout_class() -> LayoutClass {
+    layout_class_for(viewport_size().get().width)
+}
+
+/// True on a tablet-width window (phones and wide windows are not).
+pub(crate) fn is_tablet() -> bool {
+    layout_class() == LayoutClass::Medium
+}
+
+/// Whether the member list is a slide-over (a phone or a tablet) rather than a column beside the chat.
+pub(crate) fn members_overlay() -> bool {
+    layout_class() != LayoutClass::Expanded
+}
 
 /// Which pane a phone shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,8 +175,20 @@ mod tests {
         assert!(is_phone_width(PHONE_MAX - 1.0));
         assert!(!is_phone_width(0.0), "no size reported yet");
         assert!(is_phone_width(390.0));
-        assert!(is_phone_width(699.0));
-        assert!(!is_phone_width(700.0));
+        assert!(is_phone_width(767.0));
+        assert!(!is_phone_width(768.0));
         assert!(!is_phone_width(1280.0));
+    }
+
+    #[test]
+    fn layout_classes_follow_the_framework_breakpoints() {
+        assert_eq!(layout_class_for(0.0), LayoutClass::Expanded, "no size reported yet");
+        assert_eq!(layout_class_for(390.0), LayoutClass::Compact);
+        assert_eq!(layout_class_for(767.0), LayoutClass::Compact);
+        assert_eq!(layout_class_for(768.0), LayoutClass::Medium);
+        assert_eq!(layout_class_for(820.0), LayoutClass::Medium);
+        assert_eq!(layout_class_for(1023.0), LayoutClass::Medium);
+        assert_eq!(layout_class_for(1024.0), LayoutClass::Expanded);
+        assert_eq!(layout_class_for(1280.0), LayoutClass::Expanded);
     }
 }

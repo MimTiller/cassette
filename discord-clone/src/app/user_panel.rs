@@ -75,11 +75,10 @@ pub(super) fn user_panel(
             let row_style = StyleRules {
                 min_height: Some(px(32.0)),
                 gap: Some(px(8.0)),
-                // A phone's panel sits in the narrow 72px rail: stacked as a
-                // column, the avatar, the readable name/status line and the
-                // icon buttons each get their own line; on a desktop sidebar
-                // the row has room for all of them side by side.
-                flex_direction: Some(if crate::app::mobile::is_phone() { FlexDirection::Column } else { FlexDirection::Row }),
+                // One row (avatar, name and status, then the buttons); when the sidebar is too narrow for all of it (a dragged-in
+                // desktop sidebar, a tablet or a phone) the buttons wrap onto a second line instead of squeezing the name.
+                flex_direction: Some(FlexDirection::Row),
+                flex_wrap: Some(FlexWrap::Wrap),
                 align_items: Some(AlignItems::Center),
                 ..Default::default()
             };
@@ -105,12 +104,10 @@ pub(super) fn user_panel(
             let dot = crate::avatar_chip::presence_dot(status.color(), USER_BAR);
             let text_stack = move || StyleRules {
                 flex_direction: Some(FlexDirection::Column),
-                // A phone's panel is the narrow 72px rail: nothing absorbs the
-                // row, so the avatar, the name/status stack and each icon
-                // button wrap onto their own lines inside it. The stack keeps
-                // its natural width — the status line ("Online") stays
-                // readable and the name clamps to one line.
-                flex_grow: Some(grow(if crate::app::mobile::is_phone() { 0.0 } else { 1.0 })),
+                // Takes the room the avatar and the buttons leave, but never less than 40px: below that the buttons wrap to
+                // their own line (the row wraps) rather than crush the name.
+                flex_grow: Some(grow(1.0)),
+                min_width: Some(px(40.0)),
                 overflow: Some(Overflow::Hidden),
                 ..Default::default()
             };
@@ -123,7 +120,7 @@ pub(super) fn user_panel(
                 font_size: Some(px(14.0)),
                 font_weight: Some(FontWeight::SemiBold),
                 color: Some(col(TEXT)),
-                max_lines: crate::app::mobile::is_phone().then_some(1u32),
+                max_lines: Some(1u32),
                 ..Default::default()
             };
             let initial = display_name.chars().next().unwrap_or(' ').to_string();
@@ -504,14 +501,25 @@ pub(super) fn user_panel(
                             }
                             second_line
                         }
-                        if let Some(btn) = leave_btn {
-                            btn
+                        // The buttons stay together: they sit at the right of the row, or wrap as a group onto a second line.
+                        view(style = StyleRules {
+                            flex_direction: Some(FlexDirection::Row),
+                            align_items: Some(AlignItems::Center),
+                            justify_content: Some(JustifyContent::FlexEnd),
+                            gap: Some(px(8.0)),
+                            flex_grow: Some(grow(1.0)),
+                            flex_shrink: Some(grow(0.0)),
+                            ..Default::default()
+                        }) {
+                            if let Some(btn) = leave_btn {
+                                btn
+                            }
+                            mic_btn
+                            cam_btn
+                            share_btn
+                            deafen_btn
+                            settings_btn
                         }
-                        mic_btn
-                        cam_btn
-                        share_btn
-                        deafen_btn
-                        settings_btn
                     }
                 }
             }

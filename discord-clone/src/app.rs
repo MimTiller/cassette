@@ -1823,7 +1823,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
             // a dimmed strip to its left that closes it.
             view(style = move || {
                 let shown = members_visible(members_pref);
-                let phone = mobile::is_phone();
+                // A phone or a tablet: the list slides over the chat (a column beside it only where there is room).
+                let phone = mobile::members_overlay();
                 StyleRules {
                     flex_direction: Some(FlexDirection::Row),
                     width: if !shown { Some(px(0.0)) } else if phone { Some(pct(100.0)) } else { None },
@@ -1838,7 +1839,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
                 }
             }) {
                 view(style = move || StyleRules {
-                    flex_grow: Some(grow(if mobile::is_phone() { 1.0 } else { 0.0 })),
+                    flex_grow: Some(grow(if mobile::members_overlay() { 1.0 } else { 0.0 })),
                     ..Default::default()
                 }, test_id = "members-scrim") {}
                     .on_touch(move |ev| {

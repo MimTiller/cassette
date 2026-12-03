@@ -50,6 +50,11 @@ pub fn open_browser(label: &str) -> Browser {
 /// browser dials ITS relay, so it can speak a chat server that serves
 /// the same bundle from its own origin.
 pub fn open_browser_at(label: &str, base: String, extra_init: String) -> Browser {
+    open_browser_sized(label, base, extra_init, 1280, 800)
+}
+
+/// `open_browser_at` with a window of `width` x `height` px (a phone, a tablet), for the layout rows.
+pub fn open_browser_sized(label: &str, base: String, extra_init: String, width: u32, height: u32) -> Browser {
     let profiles = tempfile::Builder::new().prefix("cassette-robot-").tempdir().expect("profiles dir");
     let relay = robot_relay::start(robot_relay::RelayConfig {
         register: false,
@@ -75,7 +80,6 @@ pub fn open_browser_at(label: &str, base: String, extra_init: String) -> Browser
             "--no-default-browser-check",
             "--hide-scrollbars",
             "--force-device-scale-factor=1",
-            "--window-size=1280,800",
             "--remote-debugging-port=0",
             // Fake mic/camera so getUserMedia publishes a real (synthetic)
             // track: the provider assertions (published audio on the
@@ -83,6 +87,7 @@ pub fn open_browser_at(label: &str, base: String, extra_init: String) -> Browser
             "--use-fake-device-for-media-stream",
             "--use-fake-ui-for-media-stream",
         ])
+        .arg(format!("--window-size={width},{height}"))
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("about:blank")
         .stdout(Stdio::null())

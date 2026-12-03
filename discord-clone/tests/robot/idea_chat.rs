@@ -254,6 +254,11 @@ pub fn open_chat_browser(label: &str) -> Browser {
 /// the server, mints an invite and B joins with the code — the flows script's
 /// setup for (d)–(i), which the two-browser rows all start from. Returns
 /// both browsers plus A's own fresh RWND-side nothing: the pair only.
+/// `open_chat_browser` with a window of `width` x `height` px, for the layout rows.
+pub fn open_chat_browser_sized(label: &str, width: u32, height: u32) -> Browser {
+    crate::users::open_browser_sized(label, chat_base(), String::new(), width, height)
+}
+
 pub fn setup_pair() -> (Browser, Browser) {
     let (a, b) = crew();
     let mut browser_a = open_chat_browser("chat-a");
@@ -864,6 +869,38 @@ fn a_sharer_wears_a_red_live_badge_in_the_voice_list(_app: &mut App) {
     browser_a.app.text(&handle_b).within(Selector::test_id("voice-user")).click();
     std::thread::sleep(std::time::Duration::from_millis(800));
     shot(&mut browser_a.app, "chat-live-click-opens-viewer");
+}
+
+/// The layout adapts to the window: a phone (390 wide) shows one pane at a time, a tablet (820 wide) keeps the channel list beside the chat and
+/// opens the member list over it, a desktop (1280 wide) shows the member list as a column. Screenshots of each, for review; the bottom-left
+/// profile bar must keep its buttons in view at every width.
+#[robot_test(suites = idea_chat)]
+fn the_layout_adapts_to_phone_tablet_and_desktop(_app: &mut App) {
+    let (a, _b) = crew();
+    let mut desktop = open_chat_browser_sized("chat-layout-d", 1280, 800);
+    a.sign_chat_in(&mut desktop.app);
+    let server = fresh_name("Layout Hq ");
+    create_server(&mut desktop.app, &server);
+    assert!(eventually(20, || desktop.app.test_id("live-voice-row").count() > 0), "the channel list never showed");
+    shot(&mut desktop.app, "layout-desktop");
+
+    let mut tablet = open_chat_browser_sized("chat-layout-t", 820, 700);
+    a.sign_chat_in(&mut tablet.app);
+    assert!(eventually(20, || tablet.app.test_id("rail-server").count() > 0), "the tablet shows no server");
+    tablet.app.test_id("rail-server").click();
+    assert!(eventually(20, || tablet.app.test_id("live-voice-row").count() > 0), "the tablet lost the channel list");
+    if tablet.app.test_id("toggle-members").count() > 0 {
+        tablet.app.test_id("toggle-members").click();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    shot(&mut tablet.app, "layout-tablet-members");
+
+    let mut phone = open_chat_browser_sized("chat-layout-p", 390, 844);
+    a.sign_chat_in(&mut phone.app);
+    assert!(eventually(20, || phone.app.test_id("rail-server").count() > 0), "the phone shows no server");
+    phone.app.test_id("rail-server").click();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    shot(&mut phone.app, "layout-phone");
 }
 
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that
