@@ -28,7 +28,7 @@ pub(super) fn note_unread_on_open(channel_id: i64, count: i64) {
 }
 
 pub(super) fn build(s: &ShellState) -> MessagesParts {
-    let ShellState { active_live_channel, active_live_server, blocked_users, gateway, has_more_earlier, live_at_bottom, live_attachments, live_channels, live_delete_confirm, live_edit_text, live_editing, live_invite_mode, live_messages, live_servers, live_presence: _, live_revision, live_scroll_handle, live_typing, live_typing_rev, load_busy, member_panel_width, members_pref, picker, pin_visible, pinned_count, pinned_error, pinned_messages, pinned_panel_open, pinned_revision, reaction_rev, reactions, reply_ctx, reply_target, revealed_blocked, sidebar_width, user_popup, user_profile, .. } = s.clone();
+    let ShellState { active_live_channel, active_live_server, blocked_users, gateway, has_more_earlier, live_at_bottom, live_attachments, live_channels, live_delete_confirm, live_edit_text, live_editing, live_invite_mode, live_messages, live_servers, live_presence, live_presence_rev, live_revision, live_scroll_handle, live_typing, live_typing_rev, load_busy, member_panel_width, members_pref, picker, pin_visible, pinned_count, pinned_error, pinned_messages, pinned_panel_open, pinned_revision, reaction_rev, reactions, reply_ctx, reply_target, revealed_blocked, sidebar_width, user_popup, user_profile, .. } = s.clone();
     // --- main view -------------------------------------------------------
     let header_style = StyleRules {
         padding_top: Some(px(10.0)),
@@ -113,9 +113,11 @@ pub(super) fn build(s: &ShellState) -> MessagesParts {
                 active_live_channel.get(),
                 pinned_count.get(),
                 server_name,
+                mobile::is_phone(),
+                mobile::search_open(),
             )
         },
-        move |(live_cid, pinned_cnt, search_server_name): &(Option<i64>, i64, String)| {
+        move |(live_cid, pinned_cnt, search_server_name, phone, searching): &(Option<i64>, i64, String, bool, bool)| {
             let header_style = header_style.clone();
             let hash_style = hash_style.clone();
             let title_style = title_style.clone();
@@ -150,6 +152,64 @@ pub(super) fn build(s: &ShellState) -> MessagesParts {
                 // The live header early-returns here (before the mock server
                 // lookup at the bottom of this `switch` render, which would
                 // `unwrap()` a non-mock id and panic in live mode).
+                // Phones: Discord's mobile header. Back, the channel name over "N Online", and a search icon that swaps the
+                // title for the search box (and back).
+                if *phone {
+                    let presence = live_presence.clone();
+                    let online = move || {
+                        // From the presence the server streams, not the member list (which a phone loads only with the member
+                        // panel): every status but "offline" counts as online, as the member list groups them.
+                        live_presence_rev.get();
+                        presence.borrow().values().filter(|s| s.as_str() != "offline").count()
+                    };
+                    let searching = *searching;
+                    let middle: Element = if searching {
+                        ui! {
+                            view(style = StyleRules { flex_grow: Some(grow(1.0)), min_width: Some(px(0.0)), ..Default::default() }) {
+                                { super::search::search_box(active_live_server, search_server_name.clone(), on_jump.clone()) }
+                            }
+                        }
+                    } else {
+                        ui! {
+                            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), flex_grow: Some(grow(1.0)), min_width: Some(px(0.0)), ..Default::default() }, test_id = "phone-channel-title") {
+                                view(style = StyleRules { flex_direction: Some(FlexDirection::Row), align_items: Some(AlignItems::Center), gap: Some(px(4.0)), ..Default::default() }) {
+                                    text(style = hash_style.clone()) { "#".to_string() }
+                                    text(style = StyleRules { max_lines: Some(1u32), ..title_style.clone() }) { title.clone() }
+                                }
+                                view(style = StyleRules { flex_direction: Some(FlexDirection::Row), align_items: Some(AlignItems::Center), gap: Some(px(5.0)), ..Default::default() }) {
+                                    view(style = StyleRules { width: Some(px(8.0)), height: Some(px(8.0)), background: Some(col(theme::SUCCESS)), ..rounded(4.0) }) {}
+                                    text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
+                                        move || format!("{} Online", online())
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    return ui! {
+                        view(style = header_style) {
+                            { mobile::back_button("mobile-back", || { mobile::set_search(false); mobile::show(mobile::Pane::List) }) }
+                            { middle }
+                            view(style = moderation_style.clone(), test_id = "phone-search") {
+                                icon(if searching { icons_lucide::X } else { icons_lucide::SEARCH }).color(|| theme::live(TEXT_MUTED)).size(20.0)
+                            }
+                            .on_touch(move |ev| {
+                                if ev.phase == TouchPhase::Ended {
+                                    mobile::set_search(!searching);
+                                }
+                                TouchResponse::CONSUMED
+                            })
+                            view(style = moderation_style.clone(), test_id = "toggle-members") {
+                                icon(USERS).color(|| theme::live(TEXT_MUTED)).size(20.0)
+                            }
+                            .on_touch(move |ev| {
+                                if ev.phase == TouchPhase::Ended {
+                                    members_pref.set(Some(!super::members_visible(members_pref)));
+                                }
+                                TouchResponse::CONSUMED
+                            })
+                        }
+                    };
+                }
                 return ui! {
                     view(style = header_style) {
                         { mobile::back_button("mobile-back", || mobile::show(mobile::Pane::List)) }

@@ -73,12 +73,35 @@ thread_local! {
     static PANE: Cell<Option<Signal<Pane>>> = const { Cell::new(None) };
     /// Settings screens on a phone: true while the section list shows.
     static SETTINGS_NAV: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+    /// On a phone: whether the chat header shows the search box in place of the channel title.
+    static SEARCH: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
 }
 
 /// Install the shell's pane signals (done once by `app_shell`).
-pub(super) fn install(pane: Signal<Pane>, settings_nav: Signal<bool>) {
+pub(super) fn install(pane: Signal<Pane>, settings_nav: Signal<bool>, search: Signal<bool>) {
     PANE.with(|p| p.set(Some(pane)));
     SETTINGS_NAV.with(|p| p.set(Some(settings_nav)));
+    SEARCH.with(|p| p.set(Some(search)));
+}
+
+/// On a phone: whether the chat header is showing the search box. Reactive.
+pub(crate) fn search_open() -> bool {
+    SEARCH.with(|c| c.get()).map(|s| s.get()).unwrap_or(false)
+}
+
+/// Show or hide the phone's header search; opening it also shows the chat pane, where the box and its results live.
+pub(crate) fn set_search(on: bool) {
+    if let Some(s) = SEARCH.with(|c| c.get()) {
+        s.set(on);
+    }
+    if on {
+        show(Pane::Chat);
+    }
+}
+
+/// The height of a channel or voice row: taller on a phone, for a thumb.
+pub(crate) fn row_height() -> f32 {
+    if is_phone() { 44.0 } else { 34.0 }
 }
 
 /// True on a phone-width window. Reads `viewport_size()`, so a reactive

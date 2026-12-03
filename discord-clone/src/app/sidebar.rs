@@ -535,7 +535,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                 // ones. `row_style` is a `Fn` closure, so it can be captured
                 // by the per-row `ui!` below without being moved.
                 let live_row_style = move || StyleRules {
-                    height: Some(px(34.0)),
+                    height: Some(px(super::mobile::row_height())),
                     margin_left: Some(px(8.0)),
                     margin_right: Some(px(8.0)),
                     padding_left: Some(px(12.0)),
@@ -1204,13 +1204,13 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                     view(style = move || StyleRules {
                                         // A column: the channel line on top, the people (and their video) under it, like Discord.
                                         height: None,
-                                        min_height: Some(px(34.0)),
+                                        min_height: Some(px(super::mobile::row_height())),
                                         flex_direction: Some(FlexDirection::Column),
                                         align_items: Some(AlignItems::Stretch),
                                         ..row_style()
                                     }, test_id = "live-voice-row") {
                                         view(style = StyleRules {
-                                            height: Some(px(34.0)),
+                                            height: Some(px(super::mobile::row_height())),
                                             flex_direction: Some(FlexDirection::Row),
                                             align_items: Some(AlignItems::Center),
                                             gap: Some(px(6.0)),
@@ -1405,6 +1405,31 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                             cc_open.set(true);
                         }),
                     );
+                    let phone_search = ui! {
+                        view(style = move || StyleRules {
+                            height: Some(px(if super::mobile::is_phone() { 38.0 } else { 0.0 })),
+                            margin_left: Some(px(if super::mobile::is_phone() { 10.0 } else { 0.0 })),
+                            margin_right: Some(px(if super::mobile::is_phone() { 10.0 } else { 0.0 })),
+                            margin_bottom: Some(px(if super::mobile::is_phone() { 8.0 } else { 0.0 })),
+                            background: Some(col(theme::BG_TERTIARY)),
+                            flex_direction: Some(FlexDirection::Row),
+                            align_items: Some(AlignItems::Center),
+                            justify_content: Some(JustifyContent::Center),
+                            gap: Some(px(6.0)),
+                            overflow: Some(Overflow::Hidden),
+                            flex_shrink: Some(grow(0.0)),
+                            ..rounded(8.0)
+                        }, test_id = "phone-search-open") {
+                            icon(icons_lucide::SEARCH).color(|| theme::live(TEXT_MUTED)).size(16.0)
+                            text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(TEXT_MUTED)), ..Default::default() }) { "Search".to_string() }
+                        }
+                        .on_touch(move |ev| {
+                            if ev.phase == TouchPhase::Ended {
+                                super::mobile::set_search(true);
+                            }
+                            TouchResponse::CONSUMED
+                        })
+                    };
                     ui! {
                         view(style = sidebar_style.clone(), test_id = "live-sidebar") {
                             view(style = StyleRules { position: Some(Position::Relative), ..sidebar_header_style.clone() }) {
@@ -1432,6 +1457,8 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                 })
                                 { server_menu }
                             }
+                            // Phones: a search bar under the server name, as Discord has it; it opens the chat with its search.
+                            { phone_search }
                             // Channel list fills the available vertical space
                             // (flex_grow:1), pinning the user profile bar to
                             // the bottom of the sidebar — Discord convention,

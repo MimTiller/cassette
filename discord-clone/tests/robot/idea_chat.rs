@@ -901,6 +901,14 @@ fn the_layout_adapts_to_phone_tablet_and_desktop(_app: &mut App) {
     phone.app.test_id("rail-server").click();
     std::thread::sleep(std::time::Duration::from_millis(1500));
     shot(&mut phone.app, "layout-phone");
+    // The phone opens a channel full screen: Discord's header (back, the name over "N Online", search).
+    phone.app.text("general").click();
+    assert!(eventually(10, || phone.app.test_id("phone-channel-title").count() > 0), "the phone chat header has no channel title");
+    assert!(phone.app.text("Online").count() > 0, "the phone chat header shows no online count");
+    shot(&mut phone.app, "layout-phone-chat");
+    phone.app.test_id("phone-search").click();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    shot(&mut phone.app, "layout-phone-search");
 }
 
 /// A text file: staged on the composer strip it shows as a file card (the picker callback's encode path), and a message that

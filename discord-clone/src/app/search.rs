@@ -245,10 +245,11 @@ pub(super) fn search_box(server: Signal<Option<i64>>, server_name: String, on_ju
     );
 
     ui! {
-        // Narrower on a phone, where it shares the header with the title.
         view(style = move || StyleRules {
             position: Some(Position::Relative),
-            width: Some(px(if super::mobile::is_phone() { 120.0 } else { 220.0 })),
+            // A phone shows it alone in the header (in place of the channel title), so it takes the whole row there.
+            width: (!super::mobile::is_phone()).then(|| px(220.0)),
+            flex_grow: super::mobile::is_phone().then(|| grow(1.0)),
             flex_shrink: Some(grow(0.0)),
             ..Default::default()
         }) {

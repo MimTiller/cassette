@@ -452,7 +452,7 @@ pub(crate) fn open_voice_tile(user_id: i64) {
 
 fn app_shell(authed: Signal<bool>) -> Element {
     SHELL_ALIVE.with(|s| *s.borrow_mut() = Some(runtime_core::ScopeAlive::current()));
-    mobile::install(signal(mobile::Pane::default()), signal(true));
+    mobile::install(signal(mobile::Pane::default()), signal(true), signal(false));
     crate::channel_permissions::install();
     crate::notif_prefs::install();
     crate::notif_menu::install();
