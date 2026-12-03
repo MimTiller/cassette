@@ -217,10 +217,23 @@ fn page_origin() -> Option<String> {
 /// slot is normal — the browser attaches the httpOnly `session` cookie
 /// automatically to every same-origin request (the backend accepts either),
 /// which is what keeps the token out of any client-readable storage.
+/// Where an app with no page to ask (a native Android or desktop build) finds its server: rwnd.chat, or RWND_SERVER set at build
+/// time (a test build against another server). A browser always has a page origin, so this only matters off the web.
+fn default_server() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        "http://127.0.0.1:3000".to_string()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        option_env!("RWND_SERVER").unwrap_or("https://rwnd.chat").to_string()
+    }
+}
+
 pub fn configure_server() {
     let base = server::dev_base_url()
         .or_else(page_origin)
-        .unwrap_or_else(|| "http://127.0.0.1:3000".into());
+        .unwrap_or_else(default_server);
     // The host the session map is keyed by: the persisted session lives
     // under this base URL's entry, and `current_token`/`current_username`
     // answer for it.
