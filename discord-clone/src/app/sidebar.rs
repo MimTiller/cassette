@@ -16,6 +16,69 @@ pub fn voice_ring_role(speaking: bool, muted: bool, local_muted: bool) -> Option
     }
 }
 
+/// The per-person volume menu for a row in the voice list (right-click a person): a slider (0-200%, 100% = as sent) and a
+/// local mute. LOCAL ONLY, like the video tile's menu: both write into this device's own call and nothing is sent to the room.
+/// Muting keeps the slider position, so unmuting restores it.
+fn person_volume_menu(channel_id: i64, user_id: i64, open: Signal<Option<i64>>, anchor: Ref<ViewHandle>) -> Element {
+    ui! {
+        switch(
+            move || open.get() == Some(user_id),
+            move |on: &bool| {
+                if !*on {
+                    return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
+                }
+                let vol = signal(crate::backend::get_user_volume(channel_id, user_id));
+                let mute_local = signal(crate::backend::get_user_muted(channel_id, user_id));
+                ui! {
+                    anchored_overlay(
+                        target = AnchorTarget::from(anchor),
+                        side = ElementSide::Below,
+                        align = ElementAlign::Start,
+                        offset = 4.0,
+                        backdrop = BackdropMode::None,
+                    ) {
+                        view(style = StyleRules {
+                            flex_direction: Some(FlexDirection::Column),
+                            gap: Some(px(6.0)),
+                            padding_left: Some(px(8.0)),
+                            padding_right: Some(px(8.0)),
+                            ..crate::style_helpers::popover_panel()
+                        }, test_id = "voice-user-menu") {
+                            text(style = StyleRules { font_size: Some(px(11.0)), font_weight: Some(FontWeight::Bold), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
+                                "USER VOLUME".to_string()
+                            }
+                            slider(
+                                value = vol,
+                                min = 0.0,
+                                max = 2.0,
+                                step = 0.05,
+                                on_change = move |v: f32| {
+                                    vol.set(v);
+                                    crate::backend::set_user_volume(channel_id, user_id, v).ok();
+                                },
+                                test_id = "voice-user-volume",
+                            ) {}
+                            view(style = StyleRules { flex_direction: Some(FlexDirection::Row), align_items: Some(AlignItems::Center), gap: Some(px(8.0)), ..Default::default() }) {
+                                toggle(
+                                    value = mute_local,
+                                    on_change = move |on2: bool| {
+                                        mute_local.set(on2);
+                                        crate::backend::set_user_mute(channel_id, user_id, on2).ok();
+                                    },
+                                    test_id = "voice-user-mute",
+                                ) {}
+                                text(style = StyleRules { font_size: Some(px(11.0)), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
+                                    move || if mute_local.get() { "Muted for you".to_string() } else { format!("{:.0}%", vol.get() * 100.0) }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+}
+
 /// One video tile in a voice row's grid: Discord's camera/screen-share
 /// panel — the person's live video (or their avatar chip until a frame
 /// arrives) with their name, ringed in the speaking tone when their mic is
@@ -260,6 +323,8 @@ pub(super) struct SidebarParts {
 pub(super) fn build(s: &ShellState) -> SidebarParts {
     // The microphone and deafen buttons' state (a voice row's own `muted` below is the CHANNEL's notification mute).
     let (mic_muted, mic_deafened) = (s.muted, s.deafened);
+    // Which voice-list row's volume menu is open (by user id): one at a time, kept outside the rows (they rebuild as people speak).
+    let voice_row_menu: Signal<Option<i64>> = signal(None);
     let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_dialog_open, share_watch, voice_stage, ..} = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
@@ -978,7 +1043,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                             gap: Some(px(4.0)),
                                             ..Default::default()
                                         }) {
-                                            for (uid, name, talking, ring_role, name_hex, live) in roster.iter().map(|u| {
+                                            for (uid, name, talking, ring_role, name_hex, live, row_ref, me) in roster.iter().map(|u| {
                                                 let talking = crate::backend::is_speaking(u.user_id);
                                                 (
                                                     u.user_id,
@@ -989,6 +1054,9 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                     crate::mentions::name_color(&u.username).filter(|c| !c.is_empty()),
                                                     // Sharing their screen: a red LIVE badge in place of a share tile.
                                                     u.screen_share,
+                                                    // What the volume menu anchors to, and whether the row is me (no volume for myself).
+                                                    Ref::<ViewHandle>::new(),
+                                                    u.username.eq_ignore_ascii_case(&crate::auth::current_username()),
                                                 )
                                             }), key = uid {
                                                 view(style = move || StyleRules {
@@ -1050,11 +1118,20 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                             }) { "LIVE".to_string() }
                                                         }
                                                     }
+                                                    { person_volume_menu(cid, uid, voice_row_menu, row_ref) }
                                                 }
                                                 // Any click on the person (their name, avatar or the LIVE badge) opens the viewer on
                                                 // their share; the row lights up while the pointer is over it.
                                                 .on_hover(move |on_| hover_uid.set(if on_ { Some(uid) } else { None }))
                                                 .on_touch(move |ev| {
+                                                    // A right-click on someone else opens their volume menu (and closes it again).
+                                                    if ev.phase == TouchPhase::Began
+                                                        && runtime_shared::touch::pointer_button().opens_context_menu()
+                                                        && !me
+                                                    {
+                                                        voice_row_menu.set(if voice_row_menu.get() == Some(uid) { None } else { Some(uid) });
+                                                        return TouchResponse::CONSUMED;
+                                                    }
                                                     // Began, like the tile menu and the old Watch button: the channel row under this one
                                                     // takes the later phases to open the stage.
                                                     if live && ev.phase == TouchPhase::Began && !runtime_shared::touch::pointer_button().opens_context_menu() {
@@ -1064,6 +1141,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                                     }
                                                     TouchResponse::IGNORED
                                                 })
+                                                .bind(row_ref)
                                             }
                                         }
                                     }

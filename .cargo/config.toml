@@ -3,3 +3,11 @@
 index = "sparse+https://crates.idealyst.io/index/"
 
 
+
+# One copy of the media-stream family for the idea-chat call crates: call-audio (through denoise) and call-session pull the
+# registry copies, the app pulls the git ones, and two copies fail to unify. Same pin as idea-chat's own [patch]. Here rather
+# than in discord-clone/Cargo.toml so the Android wrapper project (generated under target/, below this directory) gets it too.
+[patch."sparse+https://crates.idealyst.io/index/"]
+media-stream = { git = "https://github.com/IdealystIO/idealyst-native", rev = "036bf4e5dfc4c3261d921ff9f82db3aaf3d8e5f3" }
+web-glue     = { git = "https://github.com/IdealystIO/idealyst-native", rev = "036bf4e5dfc4c3261d921ff9f82db3aaf3d8e5f3" }
+runtime-tls  = { git = "https://github.com/IdealystIO/idealyst-native", rev = "036bf4e5dfc4c3261d921ff9f82db3aaf3d8e5f3" }
