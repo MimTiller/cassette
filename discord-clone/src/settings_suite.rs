@@ -36,7 +36,7 @@ use crate::cassette_pair::{CassetteOfferView, ThemeOfferView};
 use crate::style_helpers::{col, pct, px, rounded, section_label};
 use std::rc::Rc;
 use runtime_core::{
-    component, signal, switch, ui, AlignItems, Element, FlexDirection, JustifyContent, Position,
+    component, icon, signal, switch, ui, AlignItems, Element, FlexDirection, JustifyContent, Position,
     Signal, StyleRules, TouchPhase, TouchResponse,
 };
 
@@ -239,10 +239,12 @@ fn notifications_tab(selected: Signal<u32>) -> Element {
 /// permission is given, show as "Microphone 1", "Speaker 2").
 fn device_card(title: &str, input: bool, devices: Signal<Vec<(String, String, bool)>>) -> Element {
     let title = title.to_string();
+    // A dropdown, as Discord's: the chosen device on one row with a chevron; a click opens the list under it, a pick closes it.
+    let open = signal(false);
     ui! {
         switch(
-            move || devices.get(),
-            move |all: &Vec<(String, String, bool)>| {
+            move || (devices.get(), open.get()),
+            move |(all, is_open): &(Vec<(String, String, bool)>, bool)| {
                 let list: Vec<(String, String)> = all
                     .iter()
                     .filter(|(id, _, is_in)| *is_in == input && id != "default" && id != "communications")
@@ -259,6 +261,7 @@ fn device_card(title: &str, input: bool, devices: Signal<Vec<(String, String, bo
                 let saved = if input { crate::voice_prefs::input_device() } else { crate::voice_prefs::output_device() };
                 // 0 is the default; device n is n + 1.
                 let at = list.iter().position(|(id, _)| *id == saved).map(|i| i as u32 + 1).unwrap_or(0);
+                let chosen = if at == 0 { "System default".to_string() } else { list[at as usize - 1].1.clone() };
                 let selected: Signal<u32> = signal(at);
                 let ids: Vec<String> = list.iter().map(|(id, _)| id.clone()).collect();
                 let on_pick = Rc::new(move |idx: u32| {
@@ -270,10 +273,35 @@ fn device_card(title: &str, input: bool, devices: Signal<Vec<(String, String, bo
                     }
                     crate::backend::apply_audio_devices();
                     selected.set(idx);
+                    open.set(false);
                 });
-                let mut rows = vec![option_row("System default", 0, selected, on_pick.clone())];
-                for (i, (_, name)) in list.iter().enumerate() {
-                    rows.push(option_row(name, i as u32 + 1, selected, on_pick.clone()));
+                let header = ui! {
+                    view(style = StyleRules {
+                        flex_direction: Some(FlexDirection::Row),
+                        align_items: Some(AlignItems::Center),
+                        padding_top: Some(px(10.0)),
+                        padding_bottom: Some(px(10.0)),
+                        padding_left: Some(px(12.0)),
+                        padding_right: Some(px(12.0)),
+                        background: Some(col(theme::BG_INPUT)),
+                        ..rounded(6.0)
+                    }, test_id = if input { "mic-picker" } else { "speaker-picker" }) {
+                        text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), flex_grow: Some(runtime_core::Tokenized::Literal(1.0)), max_lines: Some(1u32), ..Default::default() }) { chosen }
+                        icon(if *is_open { icons_lucide::CHEVRON_UP } else { icons_lucide::CHEVRON_DOWN }).color(|| theme::live(theme::TEXT_MUTED)).size(16.0)
+                    }
+                    .on_touch(move |ev| {
+                        if ev.phase == TouchPhase::Ended {
+                            open.set(!open.get());
+                        }
+                        TouchResponse::CONSUMED
+                    })
+                };
+                let mut rows = vec![header];
+                if *is_open {
+                    rows.push(option_row("System default", 0, selected, on_pick.clone()));
+                    for (i, (_, name)) in list.iter().enumerate() {
+                        rows.push(option_row(name, i as u32 + 1, selected, on_pick.clone()));
+                    }
                 }
                 crate::settings_suite::settings_card(title.clone(), rows)
             },
@@ -555,10 +583,36 @@ fn account_tab(blocked: Signal<Vec<crate::blocks::BlockedUser>>, live_rev: Signa
             ..Default::default()
         }) { "Signs this account out everywhere it is logged in, including here.".to_string() }
     };
-    let name_card = settings_card("Display name".to_string(), vec![name_field, name_save]);
-    let pw_card = settings_card("Change password".to_string(), vec![pw_cur_field, pw_new_field, pw_save]);
+    // Buttons sit at the right at their own width (as Discord's), not stretched across the card.
+    let right = |b: Element| -> Element {
+        ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), justify_content: Some(JustifyContent::FlexEnd), ..Default::default() }) { { b } } }
+    };
+    // The profile card at the top: the avatar, the display name and the @handle.
+    let me = crate::auth::current_username();
+    let shown = crate::auth::shown_name(&me);
+    let profile_card = ui! {
+        view(style = StyleRules {
+            flex_direction: Some(FlexDirection::Row),
+            align_items: Some(AlignItems::Center),
+            gap: Some(px(16.0)),
+            padding_top: Some(px(16.0)),
+            padding_bottom: Some(px(16.0)),
+            padding_left: Some(px(16.0)),
+            padding_right: Some(px(16.0)),
+            background: Some(col(theme::BG_TERTIARY)),
+            ..rounded(8.0)
+        }, test_id = "account-profile-card") {
+            { crate::avatar_chip::avatar_chip(shown.as_str(), theme::ACCENT, 72.0) }
+            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(2.0)), ..Default::default() }) {
+                text(style = StyleRules { font_size: Some(px(20.0)), font_weight: Some(runtime_core::FontWeight::Bold), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) { shown.clone() }
+                text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { format!("@{me}") }
+            }
+        }
+    };
+    let name_card = settings_card("Display name".to_string(), vec![name_field, right(name_save)]);
+    let pw_card = settings_card("Change password".to_string(), vec![pw_cur_field, pw_new_field, right(pw_save)]);
     let blocked_card = settings_card("Blocked users".to_string(), vec![blocked_list]);
-    let sessions_card = settings_card("Sessions".to_string(), vec![sessions_note, logout_btn]);
+    let sessions_card = settings_card("Sessions".to_string(), vec![sessions_note, right(logout_btn)]);
 
     ui! {
         view(style = StyleRules {
@@ -570,6 +624,7 @@ fn account_tab(blocked: Signal<Vec<crate::blocks::BlockedUser>>, live_rev: Signa
             padding_right: Some(px(16.0)),
             ..Default::default()
         }) {
+            { profile_card }
             { name_card }
             { pw_card }
             // ── Shared result line ── (reactive: reads `msg`/`msg_kind`)
@@ -736,8 +791,20 @@ fn theme_card(name: theme::ThemeName, active: Signal<theme::ThemeName>, custom_a
             text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) {
                 name.label().to_string()
             }
-            { copy_chip }
-            { customise_chip }
+            // Copy and Customise only under the chosen theme: on every card they crowded the grid.
+            view(style = move || {
+                let on = active.get() == name && custom_active.get().is_none();
+                StyleRules {
+                    flex_direction: Some(FlexDirection::Row),
+                    gap: Some(px(6.0)),
+                    height: (!on).then(|| px(0.0)),
+                    overflow: Some(runtime_core::Overflow::Hidden),
+                    ..Default::default()
+                }
+            }) {
+                { copy_chip }
+                { customise_chip }
+            }
         }
         .on_touch(move |ev| {
             if ev.phase == TouchPhase::Ended {
