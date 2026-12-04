@@ -55,16 +55,16 @@ impl MenuHandle {
 
 /// A popup or dialog: whether it is open, and how to close it.
 #[derive(Clone)]
-struct Entry {
-    open: Rc<dyn Fn() -> bool>,
-    close: Rc<dyn Fn()>,
+pub(super) struct Entry {
+    pub(super) open: Rc<dyn Fn() -> bool>,
+    pub(super) close: Rc<dyn Fn()>,
 }
 
-fn flag(s: Signal<bool>) -> Entry {
+pub(super) fn flag(s: Signal<bool>) -> Entry {
     Entry { open: Rc::new(move || s.get()), close: Rc::new(move || s.set(false)) }
 }
 
-fn opt<T: Clone + PartialEq + 'static>(s: Signal<Option<T>>) -> Entry {
+pub(super) fn opt<T: Clone + PartialEq + 'static>(s: Signal<Option<T>>) -> Entry {
     Entry { open: Rc::new(move || s.get().is_some()), close: Rc::new(move || s.set(None)) }
 }
 

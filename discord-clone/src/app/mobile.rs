@@ -198,13 +198,13 @@ pub(super) fn install_back(
     settings: Signal<bool>,
     dms: Signal<bool>,
     server_settings: Signal<bool>,
-    dialogs: Vec<Signal<bool>>,
+    dialogs: Vec<popups::Entry>,
 ) {
     use runtime_shared::system_back::{add_handler, BackOutcome};
     let guard = add_handler(move || {
         // A dialog or menu over everything closes first.
-        if let Some(open) = dialogs.iter().find(|d| d.get()) {
-            open.set(false);
+        if let Some(entry) = dialogs.iter().find(|e| (e.open)()) {
+            (entry.close)();
             return BackOutcome::Consume;
         }
         if server_settings.get() {

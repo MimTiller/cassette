@@ -122,7 +122,7 @@ async fn load(_bytes: Vec<u8>, _mime: &str) -> Result<Picked, String> {
     Err("positioning a picture needs the web app".to_string())
 }
 
-fn close() {
+pub(crate) fn close() {
     let st = state();
     if let Some(p) = st.open.get() {
         #[cfg(target_arch = "wasm32")]
