@@ -504,6 +504,7 @@ fn live_dm_list(
     presence: Rc<RefCell<HashMap<i64, String>>>,
     presence_rev: Signal<u32>,
     friends_open: Signal<bool>,
+    profile_entry: Rc<dyn Fn() -> Element>,
 ) -> Element {
     // Fills the window on a phone, where it is the whole list pane.
     let column_style = move || StyleRules {
@@ -603,6 +604,9 @@ fn live_dm_list(
                             ..Default::default()
                         }) { rows }
                     }
+                    // The profile bar at the bottom of the list column, as the
+                    // server sidebar has it (Discord convention).
+                    { (profile_entry)() }
                 }
             }
         };
@@ -1300,6 +1304,7 @@ pub fn live_dm_screen(
     presence_rev: Signal<u32>,
     blocked: Signal<Vec<crate::blocks::BlockedUser>>,
     send_failed: Signal<bool>,
+    profile_entry: Rc<dyn Fn() -> Element>,
 ) -> Element {
     let effect = dm_incoming_effect(frame_seq, live_dms, active.clone(), msgs.clone(), rev.clone());
     let picker: Signal<Option<crate::group_dm::Picker>> = signal(None);
@@ -1350,7 +1355,7 @@ pub fn live_dm_screen(
                 overflow: Some(Overflow::Hidden),
                 ..Default::default()
             }) {
-                live_dm_list(live_dms.clone(), active.clone(), msgs.clone(), rev.clone(), new_id, friends, members, friends_entry, picker, presence.clone(), presence_rev.clone(), friends_open.clone())
+                live_dm_list(live_dms.clone(), active.clone(), msgs.clone(), rev.clone(), new_id, friends, members, friends_entry, picker, presence.clone(), presence_rev.clone(), friends_open.clone(), profile_entry.clone())
             }
             view(style = move || StyleRules {
                 flex_direction: Some(FlexDirection::Row),

@@ -17,7 +17,30 @@ pub(super) fn build(s: &ShellState) -> OverlaysParts {
     // (Instance Settings installs its own area state above; see the
     // `crate::instance_settings_panel::install()` block before the tabs.)
     let ShellState { active_live_server, authed, blocked_users, send_failed,
-        friends_add_error, friends_add_username, friends_entry, friends_open, friends_snap, friends_tab, gateway, live_dm_active, live_dm_messages, live_dm_mode, live_dm_new_id, live_dm_revision, live_dms, live_invite_code, live_invite_error, live_invite_mode, live_members, live_presence, live_presence_rev, live_revision, notif_level, notif_mode, on_dm_message, profile_mode, shortcuts_mode, .. } = s.clone();
+        deafened, camera, screen_share, voice_error, joined_voice,
+        friends_add_error, friends_add_username, friends_entry, friends_open, friends_snap, friends_tab, gateway, live_dm_active, live_dm_messages, live_dm_mode, live_dm_new_id, live_dm_revision, live_dms, live_invite_code, live_invite_error, live_invite_mode, live_members, live_presence, live_presence_rev, live_revision, muted, notif_level, notif_mode, on_dm_message, profile_mode, shortcuts_mode, share_dialog_open, live_channels, live_servers, status_menu, user_status, .. } = s.clone();
+
+    // The DM screen's left column ends with the same profile bar the server
+    // sidebar shows (Discord convention). Built here because `user_panel`
+    // needs the shell's signals; `live_dm_screen` places it.
+    let live_dm_profile: Rc<dyn Fn() -> Element> = Rc::new(move || {
+        user_panel(
+            user_status.clone(),
+            joined_voice.clone(),
+            profile_mode.clone(),
+            notif_mode.clone(),
+            muted.clone(),
+            deafened.clone(),
+            camera.clone(),
+            screen_share.clone(),
+            voice_error.clone(),
+            status_menu.clone(),
+            share_dialog_open.clone(),
+            live_channels.clone(),
+            live_servers.clone(),
+            gateway.clone(),
+        )
+    });
 
     // User Settings: one full-window screen (see `settings_suite`), shown
     // while `notif_mode` is on. "Profile" (`profile_mode`) opens it at the
@@ -220,6 +243,7 @@ pub(super) fn build(s: &ShellState) -> OverlaysParts {
         live_presence_rev.clone(),
         blocked_users,
         send_failed.clone(),
+        live_dm_profile,
     );
     let live_dm_close = live_dm_mode.clone();
     // The "Direct Messages" title bar with its Done button only on a phone, where the DM screen is full screen and needs a way
