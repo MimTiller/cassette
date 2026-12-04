@@ -1406,6 +1406,10 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                         live_servers,
                         live_channels,
                         active_live_channel,
+                        live_unread.clone(),
+                        live_unread_rev,
+                        live_mentioned.clone(),
+                        live_mention_rev,
                         Rc::new(move || {
                             invite_expiry.set(0);
                             invite_created.set(None);
@@ -1636,6 +1640,10 @@ fn server_dropdown(
     servers: Signal<Vec<crate::servers::ServerSummary>>,
     channels: Signal<Vec<crate::servers::ChannelSummary>>,
     channel: Signal<Option<i64>>,
+    unread: Rc<RefCell<HashMap<i64, (i64, i64)>>>,
+    unread_rev: Signal<u32>,
+    mentioned: Rc<RefCell<HashMap<i64, i64>>>,
+    mention_rev: Signal<u32>,
     invite: Rc<dyn Fn()>,
     settings: Rc<dyn Fn()>,
     create: Rc<dyn Fn(&str)>,
@@ -1648,8 +1656,11 @@ fn server_dropdown(
     switch(
         // The permissions ride in the key: a menu opened before they arrived (the first second on a server) rebuilds with the
         // owner and manager items once they do, instead of keeping the reduced list until it is reopened.
-        move || (open.get(), confirm_leave.get(), crate::notif_prefs::revision(), crate::mentions::perms_known(), format!("{:?}", crate::mentions::my_rank())),
-        move |(is_open, confirming, _rev, _known, _rank): &(bool, bool, u32, bool, String)| {
+        // The active server and both unread revisions ride in the key too: the "Mark Server As Read"
+        // item is gated on the active server's channels carrying unread state, so it must appear and
+        // disappear as that state moves while the menu is open.
+        move || (open.get(), server.get(), confirm_leave.get(), crate::notif_prefs::revision(), crate::mentions::perms_known(), format!("{:?}", crate::mentions::my_rank()), unread_rev.get(), mention_rev.get()),
+        move |(is_open, _server, confirming, _rev, _known, _rank, _u_rev, _m_rev): &(bool, Option<i64>, bool, u32, bool, String, u32, u32)| {
             if !*is_open {
                 return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
             }
@@ -1657,6 +1668,34 @@ fn server_dropdown(
             let is_owner = crate::mentions::my_rank() == discord_server::permissions::Rank::Owner;
             // (label, test_id, red, close after, action); `None` is a divider.
             let mut items: Vec<Option<(String, &'static str, bool, bool, Rc<dyn Fn()>)>> = Vec::new();
+            // Everyone: "Mark Server As Read" when some channel of the active
+            // server still carries unread state, marked through the same shared
+            // helper the channel item uses. The server's channel ids are what
+            // the sidebar already renders for it, so the set is exactly the
+            // rows whose badges the item clears.
+            let sid = server.get();
+            let to_mark = super::unread::channels_to_mark(
+                &unread.borrow(),
+                &channels.get().iter().map(|c| c.id).collect::<Vec<i64>>(),
+            );
+            if sid.is_some() && !to_mark.is_empty() {
+                let ids = to_mark;
+                let u = unread.clone();
+                let ur = unread_rev;
+                let m = mentioned.clone();
+                let mr = mention_rev;
+                items.push(Some((
+                    "Mark Server As Read".to_string(),
+                    "menu-mark-server-read",
+                    false,
+                    true,
+                    Rc::new(move || {
+                        for id in &ids {
+                            super::unread::mark_channel_read(&u, ur, &m, mr, *id);
+                        }
+                    }),
+                )));
+            }
             if crate::mentions::can(P::CREATE_INVITE) {
                 items.push(Some(("Invite People".to_string(), "menu-invite", false, true, invite.clone())));
             }
