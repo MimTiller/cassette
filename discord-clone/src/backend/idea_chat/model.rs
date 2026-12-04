@@ -224,6 +224,61 @@ mod tests {
         assert_eq!(crate::errors::friendly(&decode_error(empty)) == "the server refused the request".to_string(), true);
     }
 
+    fn refusal(kind: &str, inner: &str) -> ServerError {
+        let body: Value = serde_json::from_str(&format!("{{\"e\":{{\"{kind}\":{inner}}}}}"))
+            .unwrap_or(Value::Null);
+        decode_error(body)
+    }
+
+    fn seen(e: &ServerError) -> String {
+        crate::errors::friendly(e)
+    }
+
+    #[test]
+    fn a_mapped_refusal_code_becomes_its_plain_wording() {
+        assert_eq!(seen(&refusal("sign_in", "{\"why\":\"bad_credentials\"}")),
+                   "That email and password don't match.");
+        assert_eq!(seen(&refusal("sign_in", "{\"why\":\"unverified\"}")),
+                   "Verify your email to continue.");
+        assert_eq!(seen(&refusal("fetch_history", "{\"why\":\"not_found\"}")),
+                   "That isn't there any more.");
+        assert_eq!(seen(&refusal("ban", "{\"why\":\"forbidden\"}")),
+                   "You don't have permission to do that.");
+    }
+
+    #[test]
+    fn a_slow_refusal_mentions_the_wait() {
+        assert_eq!(seen(&refusal("send", "{\"why\":\"slow\",\"retry_secs\":30}")),
+                   "Too many tries. Try again in 30 seconds.");
+        assert_eq!(seen(&refusal("send", "{\"why\":\"slow\"}")),
+                   "Too many tries. Try again in a moment.");
+    }
+
+    #[test]
+    fn a_server_message_wins_over_its_code() {
+        // The server's own sentence is shown instead of the code's wording.
+        assert_eq!(seen(&refusal("ban", "{\"why\":\"forbidden\",\"message\":\"only the owner can ban\"}")),
+                   "only the owner can ban");
+        assert_eq!(seen(&refusal("sign_in", "{\"why\":\"bad_credentials\",\"message\":\"nope\"}")),
+                   "nope");
+    }
+
+    #[test]
+    fn an_unmapped_why_passes_through_unchanged() {
+        assert_eq!(seen(&refusal("rename", "{\"why\":\"name_taken\"}")), "name_taken");
+        // Without `why`, the kind itself is the text.
+        assert_eq!(seen(&refusal("quota_exceeded", "{}")), "quota_exceeded");
+    }
+
+    #[test]
+    fn a_signed_out_refusal_is_named_regardless_of_message() {
+        // `signed_out` is checked before `message`: the live connection reads
+        // it to send the user back to login.
+        assert_eq!(seen(&refusal("anything", "{\"why\":\"signed_out\"}")), SIGNED_OUT_MESSAGE);
+        assert_eq!(seen(&refusal("anything", "{\"why\":\"signed_out\",\"message\":\"gone\"}")),
+                   SIGNED_OUT_MESSAGE);
+    }
+
     #[test]
     fn a_version_mismatch_names_itself() {
         let body: Value = serde_json::from_str(
