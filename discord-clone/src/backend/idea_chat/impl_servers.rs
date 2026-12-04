@@ -122,6 +122,32 @@ impl ServersApi for IdeaChatBackend {
         }
     }
 
+    // `rename_category(space, category, name)` answers unit; the fresh name
+    // arrives on the live connection as `CategoriesChanged`.
+    async fn rename_category(
+        server_id: i64,
+        category_id: i64,
+        new_name: String,
+    ) -> Result<(), ServerError> {
+        let mut args = Vec::new();
+        args.push(client::arg(live::wire_of(server_id)));
+        args.push(client::arg(live::wire_of(category_id)));
+        args.push(client::arg(&new_name));
+        client::post("rename_category", args).await.map(|_| ())
+    }
+
+    // `delete_category(space, category)` answers unit; the category leaves
+    // the state on `SpaceUpserted` and its channels move to the top.
+    async fn delete_category(
+        server_id: i64,
+        category_id: i64,
+    ) -> Result<(), ServerError> {
+        let mut args = Vec::new();
+        args.push(client::arg(live::wire_of(server_id)));
+        args.push(client::arg(live::wire_of(category_id)));
+        client::post("delete_category", args).await.map(|_| ())
+    }
+
     // `rename_space(space, name)`: read the fresh name/icon/owner off the
     // snapshot the `SpaceRenamed` event updates.
     async fn rename_server(

@@ -125,6 +125,18 @@ pub trait ServersApi {
         channel_id: i64,
     ) -> Result<ChannelResult, ServerError>;
 
+    // Categories belong to the server; both answer unit and their facts
+    // arrive as live events (`CategoriesChanged` / `SpaceUpserted`).
+    async fn rename_category(
+        server_id: i64,
+        category_id: i64,
+        new_name: String,
+    ) -> Result<(), ServerError>;
+    async fn delete_category(
+        server_id: i64,
+        category_id: i64,
+    ) -> Result<(), ServerError>;
+
     async fn rename_server(
         server_id: i64,
         new_name: String,
@@ -550,6 +562,23 @@ pub async fn delete_channel(
     channel_id: i64,
 ) -> Result<ChannelResult, String> {
     IdeaChatBackend::delete_channel(server_id, channel_id).await
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
+pub async fn rename_category(
+    server_id: i64,
+    category_id: i64,
+    new_name: String,
+) -> Result<(), String> {
+    IdeaChatBackend::rename_category(server_id, category_id, new_name).await
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
+pub async fn delete_category(
+    server_id: i64,
+    category_id: i64,
+) -> Result<(), String> {
+    IdeaChatBackend::delete_category(server_id, category_id).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
