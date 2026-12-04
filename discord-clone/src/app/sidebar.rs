@@ -823,7 +823,22 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                         .into_iter()
                         .map(|c| {
                             if c.kind == "category" {
-                                return live_category_header(c.id, c.name.clone(), live_collapsed);
+                                return live_category_header(
+                                    c.id,
+                                    c.name.clone(),
+                                    live_collapsed,
+                                    chan_menu,
+                                    rc_cid,
+                                    rc_name,
+                                    rc_busy,
+                                    rc_err,
+                                    rc_open,
+                                    dc_cid,
+                                    dc_name,
+                                    dc_busy,
+                                    dc_err,
+                                    dc_open,
+                                );
                             }
                             // '#' for text channels, a speaker icon for voice —
                             // the same icons the mock rows use below.
@@ -1492,9 +1507,63 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
 
 /// A live channel category: a small uppercase name with a chevron. Clicking
 /// it collapses or expands the category's channels (its id joins or leaves
-/// `collapsed`, which the sidebar's key reads).
-fn live_category_header(id: i64, name: String, collapsed: Signal<Vec<i64>>) -> Element {
+/// `collapsed`, which the sidebar's key reads). Users who may manage
+/// channels (the same gate as the "Create Category" item) also get a
+/// right-click/long-press Rename/Delete menu, wired to the same `rc_*` /
+/// `dc_*` dialog signals the channel rows arm.
+fn live_category_header(
+    id: i64,
+    name: String,
+    collapsed: Signal<Vec<i64>>,
+    chan_menu: Signal<Option<i64>>,
+    rc_cid: Signal<Option<i64>>,
+    rc_name: Signal<String>,
+    rc_busy: Signal<bool>,
+    rc_err: Signal<String>,
+    rc_open: Signal<bool>,
+    dc_cid: Signal<Option<i64>>,
+    dc_name: Signal<String>,
+    dc_busy: Signal<bool>,
+    dc_err: Signal<String>,
+    dc_open: Signal<bool>,
+) -> Element {
+    use discord_server::permissions::Permissions as P;
     let is_collapsed = collapsed.get().contains(&id);
+    let manage = crate::mentions::can(P::MANAGE_CHANNELS);
+    // The header's anchor doubles as the menu's target; one `Ref` per header
+    // (the row-loop idiom below), `Copy` so binding and the menu share it.
+    let row_ref: Ref<ViewHandle> = Ref::<ViewHandle>::new();
+    let menu_items: Vec<(String, bool, Rc<dyn Fn()>)> = if manage {
+        let nm_rename = name.clone();
+        let nm_delete = name.clone();
+        vec![
+            (
+                "Rename".to_string(),
+                false,
+                Rc::new(move || {
+                    rc_cid.set(Some(id));
+                    rc_name.set(nm_rename.clone());
+                    rc_busy.set(false);
+                    rc_err.set(String::new());
+                    rc_open.set(true);
+                }),
+            ),
+            (
+                "Delete".to_string(),
+                true,
+                Rc::new(move || {
+                    dc_cid.set(Some(id));
+                    dc_name.set(nm_delete.clone());
+                    dc_busy.set(false);
+                    dc_err.set(String::new());
+                    dc_open.set(true);
+                }),
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+    let menu = action_menu(chan_menu, id, row_ref, menu_items);
     ui! {
         view(style = StyleRules {
             flex_direction: Some(FlexDirection::Row),
@@ -1504,6 +1573,7 @@ fn live_category_header(id: i64, name: String, collapsed: Signal<Vec<i64>>) -> E
             padding_bottom: Some(px(4.0)),
             padding_left: Some(px(8.0)),
             padding_right: Some(px(16.0)),
+            position: Some(Position::Relative),
             ..Default::default()
         }, test_id = "live-category") {
             icon(if is_collapsed { CHEVRON_RIGHT } else { CHEVRON_DOWN })
@@ -1517,8 +1587,20 @@ fn live_category_header(id: i64, name: String, collapsed: Signal<Vec<i64>>) -> E
                 text_transform: Some(TextTransform::Uppercase),
                 ..Default::default()
             }) { name }
+            { menu }
         }
+        .bind(row_ref)
         .on_touch(move |ev| {
+            if ev.phase == TouchPhase::Began
+                && runtime_shared::touch::pointer_button().opens_context_menu()
+            {
+                // Same gesture the channel rows use: a secondary press opens
+                // the menu (a plain tap still toggles collapse below).
+                if manage {
+                    chan_menu.set(Some(id));
+                }
+                return TouchResponse::CONSUMED;
+            }
             if ev.phase == TouchPhase::Ended {
                 let mut ids = collapsed.get();
                 match ids.iter().position(|c| *c == id) {
