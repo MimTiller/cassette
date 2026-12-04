@@ -325,7 +325,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
     let (mic_muted, mic_deafened) = (s.muted, s.deafened);
     // Which voice-list row's volume menu is open (by user id): one at a time, kept outside the rows (they rebuild as people speak).
     let voice_row_menu: Signal<Option<i64>> = signal(None);
-    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_dialog_open, share_watch, voice_stage, ..} = s.clone();
+    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mentioned, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_dialog_open, share_watch, voice_stage, ..} = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
     // sidebar's right edge resizes it). A rules *closure* so the width
@@ -658,26 +658,34 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                         let menu_items: Vec<(String, bool, Rc<dyn Fn()>)> = {
                             let mut items: Vec<(String, bool, Rc<dyn Fn()>)> =
                                 Vec::<(String, bool, Rc<dyn Fn()>)>::new();
-                            // Everyone: mark the whole channel read (message id
-                            // 0 means up to its newest message: the seam
-                            // resolves it from the live state, so it works for
-                            // a channel whose messages were never loaded) and
-                            // copy its id. The badge clears optimistically.
+                            // Everyone: show "Mark As Read" only for a channel
+                            // that actually carries unread state, and clear it
+                            // through the shared helper — zeroes the unread and
+                            // mention entries, bumps both revisions, and
+                            // fire-and-forgets the backend mark (message id 0
+                            // means "up to the newest message", so it works for
+                            // a channel whose messages were never loaded). The
+                            // sidebar switch keys on both revisions, so the row
+                            // rebuilds when the badge state changes.
                             let unread = live_unread_map.clone();
-                            items.push((
-                                "Mark As Read".to_string(),
-                                false,
-                                Rc::new(move || {
-                                    unread.borrow_mut().insert(cid, (0, 0));
-                                    live_unread_rev.set(live_unread_rev.get() + 1);
-                                    // Fire-and-forget: the badge clears above; the
-                                    // server-side read-mark isn't read by the screen.
-                                    // Detached so the RPC finishes after this handler.
-                                    runtime_core::driver::spawn_detached(async move {
-                                        let _ = crate::backend::mark_read(cid, 0).await;
-                                    });
-                                }),
-                            ));
+                            let mentioned = live_mentioned.clone();
+                            let has_unread =
+                                !super::unread::channels_to_mark(&unread.borrow(), &[cid]).is_empty();
+                            if has_unread {
+                                items.push((
+                                    "Mark As Read".to_string(),
+                                    false,
+                                    Rc::new(move || {
+                                        super::unread::mark_channel_read(
+                                            &unread,
+                                            live_unread_rev,
+                                            &mentioned,
+                                            live_mention_rev,
+                                            cid,
+                                        );
+                                    }),
+                                ));
+                            }
                             items.push((
                                 "Copy Channel ID".to_string(),
                                 false,
