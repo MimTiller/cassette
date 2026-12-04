@@ -15,3 +15,43 @@ pub use discord_server::servers::{ChannelSummary, ServerSummary};
 pub fn is_category(channels: &[ChannelSummary], id: i64) -> bool {
     channels.iter().any(|c| c.id == id && c.kind == "category")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{is_category, ChannelSummary};
+
+    fn row(id: i64, kind: &str) -> ChannelSummary {
+        ChannelSummary {
+            id,
+            name: format!("row {id}"),
+            kind: kind.to_string(),
+            position: 0,
+            parent_channel_id: None,
+            private: false,
+        }
+    }
+
+    #[test]
+    fn a_category_id_in_the_list_is_a_category() {
+        let list = vec![row(1, "text"), row(2, "category")];
+        assert!(is_category(&list, 2));
+        assert!(!is_category(&list, 1), "a text channel is not a category");
+    }
+
+    #[test]
+    fn an_unknown_id_is_not_a_category() {
+        let list = vec![row(2, "category")];
+        assert!(!is_category(&list, 99));
+    }
+
+    #[test]
+    fn an_empty_list_has_no_categories() {
+        assert!(!is_category(&[], 1));
+    }
+
+    #[test]
+    fn a_voice_channel_is_not_a_category() {
+        let list = vec![row(1, "voice")];
+        assert!(!is_category(&list, 1));
+    }
+}
