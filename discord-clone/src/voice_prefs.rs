@@ -11,7 +11,7 @@ const KEY: &str = "rwnd.voice.noise";
 
 /// The chosen noise suppression: [`OFF`], [`BROWSER`] or [`DEEPFILTER`].
 pub fn load() -> u32 {
-    match crate::auth::store().get_now(KEY).ok().flatten().as_deref() {
+    match store().get_now(KEY).ok().flatten().as_deref() {
         Some("off") => OFF,
         Some("browser") => BROWSER,
         Some("dfn3") => DEEPFILTER,
@@ -25,8 +25,25 @@ pub fn save(choice: u32) {
         BROWSER => "browser",
         _ => "dfn3",
     };
-    let _ = crate::auth::store().set_now(KEY, v);
+    let _ = store().set_now(KEY, v);
 }
+
+/// The store this module persists through: `crate::auth::store()` normally,
+/// but under `cargo test` a shared in-memory one instead, so the tests never
+/// touch the real platform store (the same pattern as
+/// `backend::idea_chat::idmap`).
+fn store() -> std::sync::Arc<dyn storage::Storage> {
+    #[cfg(test)]
+    return TEST_STORE
+        .get_or_init(|| std::sync::Arc::new(storage::MemoryStorage::new()))
+        .clone();
+    #[cfg(not(test))]
+    crate::auth::store()
+}
+
+#[cfg(test)]
+static TEST_STORE: std::sync::OnceLock<std::sync::Arc<dyn storage::Storage>> =
+    std::sync::OnceLock::new();
 
 #[cfg(target_arch = "wasm32")]
 fn default_choice() -> u32 {
@@ -48,18 +65,18 @@ const KEY_SHARE_FPS: &str = "rwnd.voice.share_fps";
 /// The screen share this device starts from: picture height (720 or 1080) and frames per second (15, 30 or 60). 720p at 30 until
 /// changed in Settings > Voice & Video; the "Share your screen" dialog opens on it and can change it for one share.
 pub fn share_options() -> (u32, u32) {
-    let get = |key: &str| crate::auth::store().get_now(key).ok().flatten().and_then(|v| v.trim().parse::<u32>().ok());
+    let get = |key: &str| store().get_now(key).ok().flatten().and_then(|v| v.trim().parse::<u32>().ok());
     let height = match get(KEY_SHARE_HEIGHT) { Some(1080) => 1080, _ => 720 };
     let fps = match get(KEY_SHARE_FPS) { Some(15) => 15, Some(60) => 60, _ => 30 };
     (height, fps)
 }
 
 pub fn save_share_height(height: u32) {
-    let _ = crate::auth::store().set_now(KEY_SHARE_HEIGHT, if height >= 1080 { "1080" } else { "720" });
+    let _ = store().set_now(KEY_SHARE_HEIGHT, if height >= 1080 { "1080" } else { "720" });
 }
 
 pub fn save_share_fps(fps: u32) {
-    let _ = crate::auth::store().set_now(KEY_SHARE_FPS, if fps >= 60 { "60" } else if fps >= 30 { "30" } else { "15" });
+    let _ = store().set_now(KEY_SHARE_FPS, if fps >= 60 { "60" } else if fps >= 30 { "30" } else { "15" });
 }
 
 const KEY_INPUT: &str = "rwnd.voice.input";
@@ -67,17 +84,124 @@ const KEY_OUTPUT: &str = "rwnd.voice.output";
 
 /// The chosen microphone and speaker (a device id; "" is the system default).
 pub fn input_device() -> String {
-    crate::auth::store().get_now(KEY_INPUT).ok().flatten().unwrap_or_default()
+    store().get_now(KEY_INPUT).ok().flatten().unwrap_or_default()
 }
 
 pub fn output_device() -> String {
-    crate::auth::store().get_now(KEY_OUTPUT).ok().flatten().unwrap_or_default()
+    store().get_now(KEY_OUTPUT).ok().flatten().unwrap_or_default()
 }
 
 pub fn save_input_device(id: &str) {
-    let _ = crate::auth::store().set_now(KEY_INPUT, id);
+    let _ = store().set_now(KEY_INPUT, id);
 }
 
 pub fn save_output_device(id: &str) {
-    let _ = crate::auth::store().set_now(KEY_OUTPUT, id);
+    let _ = store().set_now(KEY_OUTPUT, id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The tests share one in-memory store (as one process), so they run one
+    /// at a time and each starts from a store with none of these keys set —
+    /// the stand for "a device that never saved a preference".
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn isolated(f: impl FnOnce()) {
+        let _guard = LOCK.lock().unwrap();
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_INPUT, KEY_OUTPUT] {
+            let _ = store().remove_now(key);
+        }
+        f();
+    }
+
+    #[test]
+    fn a_device_that_never_saved_a_preference_gets_the_defaults() {
+        isolated(|| {
+            assert_eq!(load(), default_choice());
+            assert_eq!(share_options(), (720, 30));
+            assert_eq!(input_device(), "");
+            assert_eq!(output_device(), "");
+        });
+    }
+
+    #[test]
+    fn the_noise_choice_round_trips() {
+        isolated(|| {
+            for choice in [OFF, BROWSER, DEEPFILTER] {
+                save(choice);
+                assert_eq!(load(), choice);
+            }
+        });
+    }
+
+    #[test]
+    fn an_unknown_choice_saves_as_dfn3() {
+        isolated(|| {
+            save(99);
+            assert_eq!(load(), DEEPFILTER);
+        });
+    }
+
+    #[test]
+    fn garbage_in_storage_falls_back_to_the_default_choice() {
+        isolated(|| {
+            for junk in ["", "dfn4", "off ", "OFF", "browser "] {
+                let _ = store().set_now(KEY, junk);
+                assert_eq!(load(), default_choice(), "junk {junk:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn share_options_round_trip_and_snap_to_their_choices() {
+        isolated(|| {
+            save_share_height(1080);
+            save_share_fps(60);
+            assert_eq!(share_options(), (1080, 60));
+            save_share_height(720);
+            save_share_fps(15);
+            assert_eq!(share_options(), (720, 15));
+            // Anything else snaps to the nearest offered step.
+            save_share_height(400);
+            save_share_fps(24);
+            assert_eq!(share_options(), (720, 15));
+            save_share_height(30);
+            save_share_fps(30);
+            assert_eq!(share_options(), (720, 30));
+            save_share_height(1080);
+            save_share_fps(45);
+            assert_eq!(share_options(), (1080, 30));
+        });
+    }
+
+    #[test]
+    fn garbage_in_storage_falls_back_to_the_default_share_options() {
+        isolated(|| {
+            let _ = store().set_now(KEY_SHARE_HEIGHT, "tall");
+            let _ = store().set_now(KEY_SHARE_FPS, "x");
+            assert_eq!(share_options(), (720, 30));
+            // A number that parses but is not an offered choice: the default.
+            let _ = store().set_now(KEY_SHARE_HEIGHT, "900");
+            let _ = store().set_now(KEY_SHARE_FPS, "24");
+            assert_eq!(share_options(), (720, 30));
+        });
+    }
+
+    #[test]
+    fn the_device_ids_round_trip() {
+        isolated(|| {
+            save_input_device("mic-1");
+            save_output_device("spk-1");
+            assert_eq!(input_device(), "mic-1");
+            assert_eq!(output_device(), "spk-1");
+            // An empty id (the system default) also comes back as "".
+            save_input_device("");
+            save_output_device("");
+            assert_eq!(input_device(), "");
+            assert_eq!(output_device(), "");
+        });
+    }
 }
