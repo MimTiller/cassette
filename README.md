@@ -9,8 +9,8 @@
 RWND (once called Cassette) is a group chat you host yourself. If you've used
 Discord you already know your way around: servers down the left, channels next
 to them, the conversation in the middle, and everyone who's online on the right.
-The difference is where it runs. The whole thing is one server process and one
-SQLite file, on a machine you own, and the only admin is you.
+The difference is where it runs. It talks only to an idea-chat server — one
+process and one database — on a machine you own, and the only admin is you.
 
 It's Rust from end to end. The browser client is compiled to WebAssembly with
 the [idealyst](https://github.com/IdealystIO/idealyst-native) UI framework, so
@@ -30,10 +30,10 @@ it's becoming the front end for [idea-chat](https://github.com/IdealystIO/idea-c
 a chat and calling backend built on the same idealyst framework.
 
 - **idea-chat brings the backend:** accounts, spaces, channels and messages over
-  one live connection, and end-to-end encryption. App state (messages, role
-  changes and the like) is a ledger of encrypted commits that every client
-  checks against the server's rules, and voice and video are encrypted so the
-  relay forwards media it can't read.
+  one live connection. Chat itself is not end-to-end encrypted — whoever runs
+  the server can read the messages, which is a deliberate choice. Voice and
+  video are: they ride idea-chat's relay end-to-end encrypted, which forwards
+  media it can't read.
 - **RWND brings the app people use:** the screens, the settings, the theming and
   the robot test suite. Every screen already talks to one backend interface
   (`discord-clone/src/backend`), so moving from this repo's own server to
@@ -44,6 +44,11 @@ a chat and calling backend built on the same idealyst framework.
   standalone server lives only in the git tag
   [`standalone-server-2026-11-05`](../../tree/standalone-server-2026-11-05)
   for history.
+
+**Platforms:** the web app, an installable web app (PWA — manifest and service
+worker, so it installs like a desktop app), and a native Android app (see
+[`docs/ANDROID.md`](docs/ANDROID.md)). iOS is parked; Linux and Windows desktop
+apps are being planned.
 
 ## Track Listing: what it does
 
@@ -86,10 +91,13 @@ a chat and calling backend built on the same idealyst framework.
   speaking, mute your mic, and deafen (which only silences things on your end;
   nobody else is affected)
 - Turn your camera on, or share your screen with its sound, and everyone in the
-  channel gets a live video tile
-- All of it goes through one call-provider interface (`backend/call_media.rs`).
-  The provider is moving to idea-chat's encrypted relay, so voice is switched
-  off by default until that lands, and voice channels say so
+  channel gets a live video tile. Screen share asks for a resolution (720p or
+  1080p) and a frame rate (15, 30 or 60 fps) before it starts
+- All of it goes through one call-provider interface (`backend/call_media.rs`),
+  and the provider is idea-chat's encrypted relay. Voice is still off by
+  default until an admin turns it on, and voice channels say so
+- Noise suppression lives in Settings > Voice & Video: DeepFilterNet (a neural
+  model) by default, or the browser's own suppressor, or off
 
 ## Liner Notes: what's inside
 
@@ -135,8 +143,7 @@ From the repository root:
 idealyst dev --web --local discord-clone
 ```
 
-This builds the client and the server, applies the migrations, and serves
-everything at <http://127.0.0.1:8080/> with hot reload. Sign up to create the
+This serves the app on a free port with hot reload. Sign up to create the
 first account, then create a server.
 
 Useful options: `--port <n>` changes the port, and `HOST=0.0.0.0` makes it
@@ -168,13 +175,19 @@ All settings are read by the server:
 | `PUBLIC_URL` | The address people use to reach the site, e.g. `https://chat.example.com`. Password reset links start with it. Default: `http://localhost:<PORT>`. |
 | `TRUSTED_PROXIES` | Comma-separated IP addresses of reverse proxies in front of the server, e.g. `127.0.0.1,::1` for Caddy on the same host. Requests from them are attributed to the client named in `X-Forwarded-For`, so per-IP rate limits still apply. Leave unset when the server is reached directly. |
 | `INSTANCE_ADMINS` | Comma-separated usernames who run this instance (its instance-wide settings). |
-| `CALL_PROVIDER` | Voice and video. Unset (the default) means voice is off. |
+| `CALL_PROVIDER` | Voice and video. Unset (the default) means voice is off; set it to `idea-chat` to use the relay. See [`docs/self-hosting.md`](docs/self-hosting.md). |
 | `GIPHY_API_KEY` | Enables GIF search. Alternatively, put the key in a `giphy.key` file next to the database. |
+| `CHAT_BACKEND` | Which chat backend to use. Default: `rwnd` (this repo's own server). |
+| `IDEA_CHAT_URL` | The address of the idea-chat server, when `CHAT_BACKEND=idea-chat`. |
+| `IDEA_CHAT_RELAY_URL` / `_CERT_HASH` / `_SECRET` | The idea-chat call relay's address, certificate hash and shared secret. Provisional names — see [`docs/self-hosting.md`](docs/self-hosting.md). |
 | `DISCORD_ALLOW_USER_ID_HEADER=1` | Accepts the legacy `x-user-id` header. Only for local test tooling; never enable it in production. |
 
 The database, session secret, media folder and `giphy.key` are all gitignored.
 
 ## Lost Your Password? (the reset link)
+
+This describes the standalone server (the "legacy" server under
+`discord-server/`), not an idea-chat deployment.
 
 There's no email, so whoever runs the server makes a reset link and passes it
 on. With the same settings as the running server:
@@ -188,6 +201,9 @@ choosing a new password; using it logs the account out everywhere and lifts any
 failed-login lockout. Making a new link cancels the previous one.
 
 ## Copy Protection: security
+
+This describes the standalone server (the "legacy" server under
+`discord-server/`), not an idea-chat deployment.
 
 It's your server, so it should be hard to break into.
 
@@ -218,6 +234,9 @@ does, with several real browsers signed in as different people for anything
 involving more than one user. Voice tests that need a live call provider skip
 themselves unless one is configured. [`e2e/README.md`](e2e/README.md) explains
 how to run it.
+
+GitHub Actions runs the unit tests and a compile of the browser build on every
+push to main and every pull request (`.github/workflows/ci.yml`).
 
 ## The Fine Print: license
 
