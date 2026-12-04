@@ -45,11 +45,11 @@ use runtime_core::primitives::portal::{AnchorTarget, ElementAlign, ElementSide};
 // The file-picker SDK (also a `profile_settings` dep): the composer's attach
 // button opens the platform's native multi-image picker and stages each
 // picked file through `stage_attachment` (the same encode as avatars).
-use file_picker::{FilePicker, PickRequest, PickOutcome, MediaKind};
+use file_picker::{FilePicker, PickRequest, PickOutcome};
 use icons_lucide::{
     CHEVRON_DOWN, CHEVRON_RIGHT, HASH, HEADPHONES,
     MIC, MIC_OFF, PIN, PLUS, SETTINGS, SMILE_PLUS,
-    USER_PLUS, USERS, VOLUME_2, MENU, LOCK, BELL_OFF,
+    USER_PLUS, USERS, VOLUME_2, LOCK, BELL_OFF,
     VIDEO, VIDEO_OFF, SCREEN_SHARE,
 };
 use crate::server_settings_panel::ServerSettingsPanel;

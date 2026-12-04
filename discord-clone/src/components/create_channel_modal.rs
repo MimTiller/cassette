@@ -34,7 +34,7 @@ use runtime_core::{
     Overflow, Position, Signal, StyleRules, TouchPhase, TouchResponse,
 };
 
-use crate::style_helpers::{col, pct, px, rounded};
+use crate::style_helpers::{col, pct, px};
 
 // Discord dark palette (kept local so the component is self-contained).
 
@@ -79,37 +79,9 @@ pub fn CreateChannelModal(
         color: Some(col(theme::TEXT_STRONG)),
         ..Default::default()
     };
-    let sub_style = StyleRules {
-        font_size: Some(px(13.0)),
-        color: Some(col(theme::TEXT_MUTED)),
-        margin_top: Some(px(4.0)),
-        ..Default::default()
-    };
     let input_style = StyleRules {
         margin_top: Some(px(16.0)),
         ..crate::style_helpers::text_field_style()
-    };
-    let seg_row_style = StyleRules {
-        margin_top: Some(px(12.0)),
-        flex_direction: Some(FlexDirection::Row),
-        gap: Some(px(8.0)),
-        ..Default::default()
-    };
-    // The kind segment buttons: one `StyleRules` per button, driven by whether
-    // the current `kind` signal matches (re-runs reactively on toggle).
-    let seg_style = move |selected: bool| StyleRules {
-        height: Some(px(32.0)),
-        flex_grow: Some(runtime_core::Tokenized::Literal(1.0)),
-        background: Some(col(if selected { theme::ACCENT } else { theme::BUTTON_SECONDARY })),
-        align_items: Some(AlignItems::Center),
-        justify_content: Some(JustifyContent::Center),
-        ..rounded(8.0)
-    };
-    let seg_label_style = StyleRules {
-        font_size: Some(px(14.0)),
-        font_weight: Some(FontWeight::SemiBold),
-        color: Some(col(theme::TEXT_STRONG)),
-        ..Default::default()
     };
     let err_style = StyleRules {
         font_size: Some(px(13.0)),
@@ -198,9 +170,8 @@ pub fn CreateChannelModal(
     // fresh from each arm: Elements aren't `Copy`, and each call builds new
     // ones (a pre-built one splatted into an `Fn` render closure is moved out
     // on the first rebuild — E0507). The two kind segments + the Create
-    // button are built inside it, per rebuild, which is also why every
-    // closure they reference (`seg_style`, `on_create`) captures only `Copy`
-    // signals.
+    // button are built inside it, per rebuild, which is also why the
+    // closure they reference (`on_create`) captures only `Copy` signals.
     let card = move |err: String, is_category: bool, is_private: bool| -> Element {
             let private_row = || -> Element {
                 if !crate::backend::capabilities().private_channels {

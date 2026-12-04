@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use discord_server::permissions::{self, Overwrite, Permissions, Rank, Target};
+use discord_server::permissions::{Overwrite, Permissions, Rank, Target};
 use runtime_core::{
     signal, ui, AlignItems, Element, FlexDirection, FlexWrap, FontWeight,
     JustifyContent, Overflow, Position, Signal, StyleRules, Tokenized, TouchPhase, TouchResponse,

@@ -410,7 +410,7 @@ pub fn InstanceSettingsPanel() -> Element {
                      dirty_s.get(), b.get(), e.get(), sv.get(), tested.get(),
                      s.chat_test.get(), s.confirm.get()),
             move |key: &(bool, bool, bool, u32, u32, bool, bool, String, Option<InstanceSettingsResult>, Option<CallTestResult>, Option<ChatTestResult>, bool)| {
-                let (is_open, is_admin, is_setup, p, _c, is_dirty, _is_busy, err, saved_v, test_v, chat_v, is_confirm) =
+                let (is_open, is_admin, is_setup, _p, _c, is_dirty, _is_busy, err, saved_v, test_v, chat_v, is_confirm) =
                     (key.0, key.1, key.2, key.3, key.4, key.5, key.6, &key.7, &key.8, &key.9, &key.10, key.11);
                 if !is_open {
                     return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
