@@ -147,7 +147,14 @@ pub fn DeleteChannelModal(
         runtime_core::spawn_then_in(
             &crate::app::shell_alive(),
             async move {
-                let done = crate::backend::delete_channel(sid0, cid0).await;
+                // Categories share the channel list's ids but have their own
+                // seam verbs.
+                let is_cat = crate::servers::is_category(&ch.get(), cid0);
+                let done = if is_cat {
+                    crate::backend::delete_category(sid0, cid0).await
+                } else {
+                    crate::backend::delete_channel(sid0, cid0).await.map(|_| ())
+                };
                 let list = match done {
                     Ok(_) => crate::backend::list_channels(sid0).await.ok(),
                     Err(_) => None,
@@ -188,6 +195,16 @@ pub fn DeleteChannelModal(
     // Both cards share the prelude, so it lives in a closure called fresh
     // from each arm (Elements aren't `Copy`).
     let card = move |err: String, name: String| -> Element {
+            // A category delete keeps its channels: say so instead of warning
+            // that messages will be removed.
+            let is_cat = crate::servers::is_category(&ch.get(), cid.get().unwrap_or_default());
+            let title = if is_cat { "Delete Category" } else { "Delete Channel" }.to_string();
+            // The prompt names what is deleted; a category keeps its channels.
+            let prompt = if is_cat {
+                format!("Delete the category {}? The channels inside are not deleted; they move to the top of the list.", name)
+            } else {
+                format!("Delete {}?", name)
+            };
             let cancel_btn = ui! {
                 view(style = cancel_btn_style.clone(), test_id = "delete-channel-cancel") {
                     text(style = btn_label_style.clone()) { "Cancel".to_string() }
@@ -216,10 +233,8 @@ pub fn DeleteChannelModal(
                 let close_c = ui! { crate::controls::modal_close_button(move || close.set(false)) };
                 ui! {
                     view(style = card_style.clone()) {
-                        text(style = title_style.clone()) { "Delete Channel".to_string() }
-                        text(style = prompt_style.clone()) {
-                            format!("Delete {}?", name)
-                        }
+                        text(style = title_style.clone()) { title.clone() }
+                        text(style = prompt_style.clone()) { prompt.clone() }
                         text(style = err_style.clone()) { err.clone() }
                         view(style = btn_row_style.clone()) {
                             { cancel_btn }
@@ -232,13 +247,13 @@ pub fn DeleteChannelModal(
                 let close_c = ui! { crate::controls::modal_close_button(move || close.set(false)) };
                 ui! {
                     view(style = card_style.clone()) {
-                        text(style = title_style.clone()) { "Delete Channel".to_string() }
-                        text(style = prompt_style.clone()) {
-                            format!("Delete {}?", name)
-                        }
-                        text(style = warn_style.clone()) {
-                            "This can't be undone. Messages in the channel will be removed."
-                                .to_string()
+                        text(style = title_style.clone()) { title.clone() }
+                        text(style = prompt_style.clone()) { prompt.clone() }
+                        if !is_cat {
+                            text(style = warn_style.clone()) {
+                                "This can't be undone. Messages in the channel will be removed."
+                                    .to_string()
+                            }
                         }
                         view(style = btn_row_style.clone()) {
                             { cancel_btn }

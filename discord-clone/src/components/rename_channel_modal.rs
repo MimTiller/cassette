@@ -140,7 +140,14 @@ pub fn RenameChannelModal(
         runtime_core::spawn_then_in(
             &crate::app::shell_alive(),
             async move {
-                let done = crate::backend::rename_channel(sid0, cid0, trimmed).await;
+                // Categories live in the same list and id space, but their
+                // rename verb is its own seam call.
+                let is_cat = crate::servers::is_category(&ch2.get(), cid0);
+                let done = if is_cat {
+                    crate::backend::rename_category(sid0, cid0, trimmed).await
+                } else {
+                    crate::backend::rename_channel(sid0, cid0, trimmed).await.map(|_| ())
+                };
                 let list = match done {
                     Ok(_) => crate::backend::list_channels(sid0).await.ok(),
                     Err(_) => None,
