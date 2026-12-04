@@ -107,6 +107,7 @@ mod popups;
 mod sidebar;
 mod messages;
 mod jump;
+mod unread;
 
 /// The message a jump is highlighting, for the robot suite's hooks (only a
 /// robot build calls it, see `robot_hooks`).
