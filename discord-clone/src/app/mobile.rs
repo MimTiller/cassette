@@ -288,23 +288,27 @@ mod tests {
 
     #[test]
     fn phone_width_threshold() {
-        assert!(is_phone_width(PHONE_MAX - 1.0));
-        assert!(!is_phone_width(0.0), "no size reported yet");
+        assert!(is_phone_width(1.0), "smallest positive width");
         assert!(is_phone_width(390.0));
         assert!(is_phone_width(767.0));
-        assert!(!is_phone_width(768.0));
+        assert!(is_phone_width(767.9), "just under the phone breakpoint");
+        assert!(!is_phone_width(PHONE_MAX), "the breakpoint itself is not a phone");
+        assert!(!is_phone_width(768.9));
         assert!(!is_phone_width(1280.0));
+        assert!(!is_phone_width(0.0), "no size reported yet");
     }
 
     #[test]
     fn layout_classes_follow_the_framework_breakpoints() {
         assert_eq!(layout_class_for(0.0), LayoutClass::Expanded, "no size reported yet");
+        assert_eq!(layout_class_for(1.0), LayoutClass::Compact);
         assert_eq!(layout_class_for(390.0), LayoutClass::Compact);
-        assert_eq!(layout_class_for(767.0), LayoutClass::Compact);
-        assert_eq!(layout_class_for(768.0), LayoutClass::Medium);
+        assert_eq!(layout_class_for(767.9), LayoutClass::Compact, "just under the phone breakpoint");
+        assert_eq!(layout_class_for(768.0), LayoutClass::Medium, "the phone breakpoint itself");
         assert_eq!(layout_class_for(820.0), LayoutClass::Medium);
-        assert_eq!(layout_class_for(1023.0), LayoutClass::Medium);
-        assert_eq!(layout_class_for(1024.0), LayoutClass::Expanded);
+        assert_eq!(layout_class_for(1023.9), LayoutClass::Medium, "just under the tablet breakpoint");
+        assert_eq!(layout_class_for(1024.0), LayoutClass::Expanded, "the tablet breakpoint itself");
         assert_eq!(layout_class_for(1280.0), LayoutClass::Expanded);
+        assert_eq!(layout_class_for(3840.0), LayoutClass::Expanded);
     }
 }
