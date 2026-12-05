@@ -1591,26 +1591,10 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let gateway_effects::GatewayEffectsParts { gateway_incoming_effect, mention_reset_effect } = gateway_effects::build(&s);
     let rail::RailParts { rail_style, rail_top, rail_list } = rail::build(&s);
     // Android's Back button and gesture go back inside the app instead of closing it.
-    // The listed dialogs close first, exactly as their own close buttons do.
-    mobile::install_back(profile_mode, notif_mode, live_dm_mode, s.ss_open, vec![
-        popups::opt(crate::channel_permissions::open_signal()),
-        popups::opt(crate::notif_menu::open_signal()),
-        // The crop dialog's close also releases its object URL.
-        popups::Entry {
-            open: Rc::new(|| crate::avatar_crop::open_signal().get().is_some()),
-            close: Rc::new(crate::avatar_crop::close),
-        },
-        popups::flag(s.status_menu),
-        popups::flag(s.server_menu_open),
-        popups::flag(s.share_dialog_open),
-        popups::flag(s.share_viewer_open),
-        popups::flag(s.invite_mode),
-        popups::flag(s.join_open),
-        popups::flag(s.create_open),
-        popups::flag(s.cc_open),
-        popups::flag(s.rc_open),
-        popups::flag(s.dc_open),
-    ]);
+    // The popups and dialogs it closes first are the ONE list Escape closes
+    // (`popups::entries`), so Back never closes a smaller set; the share layers
+    // and the phone's settings nav / DM screen stay Back-only.
+    mobile::install_back(&s);
     let modals::ModalsParts { join_el, create_el, cc_el, rc_el, dc_el, invite_el, ss_el, viewer_el, dialog_el } = modals::build(&s);
     let channel_perms_el = crate::channel_permissions::dialog();
     let notif_menu_el = crate::notif_menu::dialog();

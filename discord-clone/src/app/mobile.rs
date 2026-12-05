@@ -189,39 +189,44 @@ pub(crate) fn back_button(id: &'static str, on_back: fn()) -> Element {
     })
 }
 
-/// Android's Back button and back gesture: back inside the app, not out of it. Closes what is on top (a dialog or the
-/// server menu, server settings, user
-/// settings and on a phone their open section first, the profile, the phone's header search, the DMs), and on a phone goes
-/// from a chat back to the list; only with none of that open does Back leave the app. No-op off Android.
-pub(super) fn install_back(
-    profile: Signal<bool>,
-    settings: Signal<bool>,
-    dms: Signal<bool>,
-    server_settings: Signal<bool>,
-    dialogs: Vec<popups::Entry>,
-) {
+/// Android's Back button and back gesture: back inside the app, not out of it.
+/// Closes what is on top — the shared popup/dialog list Escape closes (the one
+/// list in `popups::entries`, so Back never closes a smaller set), then the
+/// share layers and screens Back-only handles (the share dialog and viewer, the
+/// phone's header search, the DM screen), and on a phone goes from a chat back
+/// to the list; only with none of that open does Back leave the app. No-op off
+/// Android.
+pub(super) fn install_back(s: &ShellState) {
     use runtime_shared::system_back::{add_handler, BackOutcome};
+    let entries = popups::entries(s);
+    let (share_dialog, share_viewer) = (s.share_dialog_open, s.share_viewer_open);
+    let (settings, dms) = (s.notif_mode, s.live_dm_mode);
     let guard = add_handler(move || {
-        // A dialog or menu over everything closes first.
-        if let Some(entry) = dialogs.iter().find(|e| (e.open)()) {
+        // User Settings on a phone with a section open: Back goes back to the
+        // section list first (the step the settings screen's own back button
+        // takes). Checked BEFORE the shared list, which would otherwise close
+        // the whole screen; the list's `notif_mode` entry is the no-section
+        // case below.
+        if settings.get() && is_phone() {
+            let section_open = SETTINGS_NAV.with(|c| c.get()).map(|nav| !nav.get()).unwrap_or(false);
+            if section_open {
+                show_settings_nav(true);
+                return BackOutcome::Consume;
+            }
+        }
+        // The one list Escape closes: the open popup, else the open dialog
+        // (more-specific popup first).
+        if let Some(entry) = entries.iter().find(|e| (e.open)()) {
             (entry.close)();
             return BackOutcome::Consume;
         }
-        if server_settings.get() {
-            server_settings.set(false);
+        // The share layers Back closes but the shared list (and Escape) do not.
+        if share_viewer.get() {
+            share_viewer.set(false);
             return BackOutcome::Consume;
         }
-        if settings.get() {
-            let section_open = SETTINGS_NAV.with(|c| c.get()).map(|s| !s.get()).unwrap_or(false);
-            if is_phone() && section_open {
-                show_settings_nav(true);
-            } else {
-                settings.set(false);
-            }
-            return BackOutcome::Consume;
-        }
-        if profile.get() {
-            profile.set(false);
+        if share_dialog.get() {
+            share_dialog.set(false);
             return BackOutcome::Consume;
         }
         if search_open() {
