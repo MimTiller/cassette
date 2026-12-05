@@ -196,7 +196,8 @@ pub(crate) fn dm_message_of(message: Message, world: &State) -> DmMessage {
         author_id: live::see(message.author),
         author_username: author_name,
         author_avatar: author_avatar,
-        author_decoration: None,
+        // The client registers what the frame says; "none" here would erase the decoration the roster gave.
+        author_decoration: world.users.get(&message.author).and_then(|found| found.avatar_decoration.clone()),
         content: live::readable_body(&message.body, &world),
         created_at: live::millis_at(message.at),
         edited_at: match message.edited_at {

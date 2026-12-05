@@ -559,6 +559,18 @@ pub(crate) fn reaction(added: bool, channel: Id, message: Id, user: Id, emoji: S
 /// A full message frame from a live `MessageCreated` event or a history page
 /// (`new: false` for history). Author name and reactions cross through the
 /// reducer state and the id table.
+///
+/// Who wrote a message, as the client's registries want to hear it: the handle, the avatar and the decoration, read from
+/// the reducer's users. An author the state does not know yet is named by id and has neither. The avatar and the
+/// decoration must ride the frame: the client registers whatever a message frame says about its author, and a frame that
+/// says "none" erases the picture the roster had already given (the chat rows then fall back to the initial circle).
+pub(crate) fn author_of(world: &State, author: Id) -> (String, Option<String>, Option<String>) {
+    match world.users.get(&author) {
+        Some(user) => (user.handle.clone(), user.avatar.clone(), user.avatar_decoration.clone()),
+        None => (uuid_to_string(author), None, None),
+    }
+}
+
 pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
     let world = snapshot();
     let content = content_of(&message, &world);
@@ -567,10 +579,7 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
         Some(me) => me.user.id,
         None => message.author,
     };
-    let author_username = match world.users.get(&message.author) {
-        Some(user) => user.handle.clone(),
-        None => uuid_to_string(message.author),
-    };
+    let (author_username, author_avatar, author_decoration) = author_of(&world, message.author);
     let mut reactions: Vec<(String, u32, bool)> = Vec::new();
     for entry in message.reactions.iter() {
         reactions.push((entry.emoji.clone(), entry.users.len() as u32, entry.users.iter().any(move |u| *u == viewer)));
@@ -597,8 +606,8 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
         },
         author_id: see(message.author),
         author_username: author_username.to_string(),
-        author_avatar: None,
-        author_decoration: None,
+        author_avatar,
+        author_decoration,
         content,
         created_at: millis_at(message.at),
         edited_at: match message.edited_at {
@@ -1361,6 +1370,22 @@ mod tests {
         // `mark_read`'s fact lands in the reducer (unread counts read it)
         // without a frame: RWND's own unread badge comes from the state.
         assert_eq!(frames_for(Event::Read { channel: uid(10), last_read: uid(100) }).len(), 0);
+    }
+
+    #[test]
+    fn a_message_author_carries_their_avatar_and_decoration() {
+        // A message frame is registered by the client as the truth about its author: with no avatar on it the picture the
+        // roster gave would be erased and the chat rows would draw the initial circle.
+        let mut world = State::default();
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: Some("/media/al.png".to_string()), bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None });
+        world.users.insert(uid(8), User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        assert_eq!(author_of(&world, uid(7)), ("al".to_string(), Some("/media/al.png".to_string()), Some("halo".to_string())));
+        // Someone with no picture and no decoration stays without.
+        assert_eq!(author_of(&world, uid(8)), ("bo".to_string(), None, None));
+        // An author the state does not know is named by id, with nothing to show.
+        let (name, avatar, decoration) = author_of(&world, uid(9));
+        assert_eq!(name, uuid_to_string(uid(9)));
+        assert_eq!((avatar, decoration), (None, None));
     }
 
     #[test]
