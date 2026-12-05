@@ -1542,6 +1542,10 @@ fn live_category_header(
     use discord_server::permissions::Permissions as P;
     let is_collapsed = collapsed.get().contains(&id);
     let manage = crate::mentions::can(P::MANAGE_CHANNELS);
+    // Whether the pointer is over this header. The manage gear shows only
+    // while hovered (the channel rows' rule), and only for a viewer who may
+    // manage the category.
+    let hovered = signal(false);
     // The header's anchor doubles as the menu's target; one `Ref` per header
     // (the row-loop idiom below), `Copy` so binding and the menu share it.
     let row_ref: Ref<ViewHandle> = Ref::<ViewHandle>::new();
@@ -1576,6 +1580,46 @@ fn live_category_header(
         Vec::new()
     };
     let menu = action_menu(chan_menu, id, row_ref, menu_items);
+    // The manage gear: the channel rows' rule (mounted only while the row is
+    // hovered) plus `manage` — a viewer who may manage the category gets it,
+    // everyone else never sees it. A tap opens this category's Rename/Delete
+    // menu; the gear consumes the press, so the row's own collapse toggle
+    // (its `Ended` handler) does not also fire.
+    let gear: Element = ui! {
+        switch(
+            move || hovered.get() && manage,
+            move |on: &bool| {
+                if !*on {
+                    ui! {
+                        view(style = StyleRules {
+                            width: Some(px(0.0)),
+                            height: Some(px(0.0)),
+                            ..Default::default()
+                        }) {}
+                    }
+                } else {
+                    ui! {
+                        view(style = StyleRules {
+                            width: Some(px(22.0)),
+                            height: Some(px(22.0)),
+                            align_items: Some(AlignItems::Center),
+                            justify_content: Some(JustifyContent::Center),
+                            flex_shrink: Some(grow(0.0)),
+                            ..rounded(6.0)
+                        }, test_id = "live-category-gear") {
+                            icon(SETTINGS).color(|| theme::live(TEXT_MUTED)).size(14.0)
+                        }
+                        .on_touch(move |ev| {
+                            if ev.phase == TouchPhase::Ended {
+                                chan_menu.set(Some(id));
+                            }
+                            TouchResponse::CONSUMED
+                        })
+                    }
+                }
+            },
+        )
+    };
     ui! {
         view(style = StyleRules {
             flex_direction: Some(FlexDirection::Row),
@@ -1597,11 +1641,16 @@ fn live_category_header(
                 color: Some(col(TEXT_MUTED)),
                 letter_spacing: Some(Tokenized::Literal(0.3)),
                 text_transform: Some(TextTransform::Uppercase),
+                // The name takes the row's slack, so the gear sits at the
+                // row's right end.
+                flex_grow: Some(grow(1.0)),
                 ..Default::default()
             }) { name }
+            { gear }
             { menu }
         }
         .bind(row_ref)
+        .on_hover(move |on| hovered.set(on))
         .on_touch(move |ev| {
             if ev.phase == TouchPhase::Began
                 && runtime_shared::touch::pointer_button().opens_context_menu()
