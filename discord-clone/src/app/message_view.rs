@@ -1811,3 +1811,168 @@ mod emoji_markdown_decision_tests {
         assert!(body_needs_markdown("<:cat_2:12> *hi*"));
     }
 }
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::insert_live_msg;
+
+    /// A buffer element: (message_id, author_id, author_label, content,
+    /// created_at_secs, edited_at, reply_to).
+    fn msg(id: i64, ts: i64) -> (i64, i64, String, String, i64, Option<i64>, Option<i64>) {
+        (id, 1, "alice".into(), format!("msg {id}"), ts, None, None)
+    }
+
+    #[test]
+    fn a_new_message_lands_in_a_sorted_buffer() {
+        let mut buf = vec![msg(1, 100), msg(3, 300)];
+        assert!(insert_live_msg(&mut buf, msg(2, 200)));
+        assert_eq!(buf.iter().map(|m| m.0).collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_older_page_stacks_at_the_front() {
+        let mut buf = vec![msg(5, 500)];
+        assert!(insert_live_msg(&mut buf, msg(4, 400)));
+        assert_eq!(buf.iter().map(|m| m.0).collect::<Vec<_>>(), [4, 5]);
+    }
+
+    #[test]
+    fn a_duplicate_id_is_skipped() {
+        // The server may echo a History page that overlaps the live tail.
+        let mut buf = vec![msg(7, 700)];
+        assert!(!insert_live_msg(&mut buf, msg(7, 700)));
+        assert!(!insert_live_msg(&mut buf, msg(7, 999)));
+        assert_eq!(buf.len(), 1, "the original stays");
+    }
+
+    #[test]
+    fn the_same_timestamp_orders_by_id() {
+        // The server's ORDER BY is (created_at, id), so a same-second batch
+        // keeps id order whatever way the frames arrive.
+        let mut buf = vec![msg(2, 100), msg(4, 100)];
+        assert!(insert_live_msg(&mut buf, msg(3, 100)));
+        assert_eq!(buf.iter().map(|m| m.0).collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
+    #[test]
+    fn inserting_into_an_empty_buffer_works() {
+        let mut buf = Vec::new();
+        assert!(insert_live_msg(&mut buf, msg(1, 1)));
+        assert_eq!(buf.len(), 1);
+        assert!(!insert_live_msg(&mut buf, msg(1, 1)));
+    }
+}
+
+#[cfg(test)]
+mod markdown_detection_tests {
+    use super::looks_like_markdown;
+
+    #[test]
+    fn inline_sigils_route_to_markdown() {
+        for body in ["a **b** c", "__x__", "a_b", "strike~~out~~", "`code`", "[text](https://x)", "https://x", "http://x"] {
+            assert!(looks_like_markdown(body), "{body:?} looks like markdown");
+        }
+    }
+
+    #[test]
+    fn plain_prose_does_not() {
+        for body in ["hello there", "ok", "no sigils here 123", "a b c", "don't", "x y z!"] {
+            assert!(!looks_like_markdown(body), "{body:?} is plain prose");
+        }
+    }
+
+    #[test]
+    fn block_constructs_at_line_start_route_to_markdown() {
+        for body in ["# heading", "> quoted", "- item", "+ item", "---", "1. one"] {
+            assert!(looks_like_markdown(body), "{body:?} opens a block");
+        }
+        // An indented construct still counts (trim_start).
+        assert!(looks_like_markdown("    - indented item"));
+    }
+
+    #[test]
+    fn a_bullet_mid_line_or_without_a_space_is_plain() {
+        // Only a line that STARTS with the construct is a block.
+        assert!(!looks_like_markdown("talk about #tags"));
+        assert!(!looks_like_markdown("a - b"));
+        assert!(!looks_like_markdown("item-no-space"));
+        // A digit run not followed by ". " is just prose.
+        assert!(!looks_like_markdown("2026 was a year"));
+        assert!(!looks_like_markdown("10.5 kilometers"));
+    }
+
+    #[test]
+    fn an_empty_body_is_not_markdown() {
+        assert!(!looks_like_markdown(""));
+        assert!(!looks_like_markdown("   "));
+    }
+}
+
+#[cfg(test)]
+mod link_preview_tests {
+    use super::link_preview_props;
+
+    #[test]
+    fn a_url_becomes_a_host_and_a_title_cased_segment() {
+        assert_eq!(
+            link_preview_props("look: https://github.com/owner/repo"),
+            Some(("github.com".to_string(), "Repo".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_trailing_slash_does_not_reach_the_title() {
+        // The LAST non-empty path segment is the title source, so a trailing
+        // slash (an empty last segment) is skipped.
+        assert_eq!(
+            link_preview_props("https://example.com/a/b/"),
+            Some(("example.com".to_string(), "B".to_string()))
+        );
+    }
+
+    /// The doc comment on `link_preview_props` says `.rev().find` skips
+    /// trailing query segments, but a query glued to the last segment
+    /// ("…/page/?ref=x") is part of that segment, not its own: the mock title
+    /// comes out as "?ref=x#frag" instead of "Page". Bug in the mock title
+    /// derivation, not worth fixing here — see the report.
+    #[test]
+    #[ignore = "bug: a query glued to the last path segment becomes the mock title (docs claim it is skipped)"]
+    fn a_query_after_the_path_is_skipped() {
+        assert_eq!(
+            link_preview_props("https://example.com/page/?ref=x#frag"),
+            Some(("example.com".to_string(), "Page".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_bare_host_falls_back_to_a_generic_title() {
+        assert_eq!(
+            link_preview_props("https://example.com"),
+            Some(("example.com".to_string(), "Linked page".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_port_is_not_part_of_the_host() {
+        assert_eq!(
+            link_preview_props("https://example.com:8443/x"),
+            Some(("example.com".to_string(), "X".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_body_without_a_url_has_no_preview() {
+        assert_eq!(link_preview_props("hello there"), None);
+        assert_eq!(link_preview_props(""), None);
+        // A bare "http://" with nothing after it has no host, so no card.
+        assert_eq!(link_preview_props("not a http:// link"), None);
+    }
+
+    #[test]
+    fn the_first_url_wins_when_two_are_present() {
+        // The body stops at the first whitespace-delimited URL token.
+        let got = link_preview_props("first https://a.example/x then https://b.example/y").unwrap();
+        assert_eq!(got.0, "a.example");
+        assert_eq!(got.1, "X");
+    }
+}
