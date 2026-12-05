@@ -7,26 +7,48 @@ the client/server line. House rules for making changes are in
 ## The big picture
 
 ```
- browser (WASM)                                   server binary (native)
+ the app (WASM / Android)                        idea-chat server (native)
 ┌──────────────────────────┐   POST /_srv/<fn>   ┌───────────────────────────────┐
-│ discord-clone            │ ──────────────────▶ │ #[server] fn                  │
-│  app_shell + sections    │ ◀────────────────── │   └─ XService (permissions)   │
-│  signals (ShellState)    │      JSON reply     │        └─ Db (SQLite)         │
+│ discord-clone            │ ──────────────────▶ │ idea-chat's /_srv verbs:      │
+│  app_shell + sections    │ ◀────────────────── │ accounts, messages, roles,    │
+│  backend seam            │      JSON reply     │ presence, uploads, invites    │
+│  signals (ShellState)    │                     │                               │
 │                          │                     │                               │
-│  gateway_effects  ◀──────┼──── WebSocket ──────┼── realtime::hub().publish()   │
-└──────────────────────────┘   WsServerMsg frames└───────────────────────────────┘
+│  gateway_effects  ◀──────┼──── WebSocket ──────┼── /_srv/_ws/live: reducer     │
+└──────────────────────────┘   reducer frames    └───────────────────────────────┘
 ```
 
-- **One process serves everything:** the server binary
-  (`discord-server/src/bin/server.rs`) hosts the API at `/_srv/*`, the
-  WebSocket gateway, uploaded media at `/media`, and the client bundle at `/`.
-- **One source for the wire types:** `discord-clone` depends on
-  `discord-server` without the `server` feature. In that build each
-  `#[server]` function compiles to a typed RPC call; with
-  `--features server` it is the real handler. Input and output structs are
-  shared, so the client and server can't disagree about a request's shape.
+- **The client reaches its backend only through one seam**
+  (`discord-clone/src/backend/`): a trait per area, one implementation
+  (`IdeaChatBackend`, in `backend/idea_chat/`) that speaks idea-chat's routes,
+  and the realtime handle whose frames the UI watches.
+  `sh tools/check-backend-boundary.sh` enforces it: UI files outside `backend/`
+  never call a `#[server]` function or open the socket.
+- **Chat is not end-to-end encrypted; calls are.** The idea-chat server stores
+  readable messages — whoever runs the server can read them, which is a
+  deliberate choice. Voice and video ride idea-chat's QUIC/WebTransport relay
+  encrypted end to end (SFrame, signed grants), which forwards datagrams it
+  cannot read.
+- **The standalone server (`discord-server/`) is the legacy path.** The app no
+  longer talks to it at runtime; it stays in the repo for the wire types the
+  client still imports, and the pre-move backend is tagged
+  `standalone-server-2026-11-05` for history. Its own instance settings still
+  carry a `CHAT_BACKEND` switch (`rwnd` by default,
+  `discord-server/src/instance.rs`), but nothing in the client reads it — the
+  seam is fixed to idea-chat.
+- **One source for the wire types:** `discord-clone` still depends on
+  `discord-server` without the `server` feature, and imports its wire
+  vocabulary — the `WsServerMsg` frames, the auth, server and permission
+  shapes. The idea-chat implementation folds its reducer's events into those
+  same `WsServerMsg` frames, so the frame watcher in `gateway_effects.rs`
+  speaks one frame language. That dependency goes away with the legacy server.
 
-## Server (`discord-server`)
+## Server (`discord-server`) — the legacy path
+
+The client does not talk to this server at runtime any more (the section above).
+It stays in the repo because the client still imports its wire types, and it
+still compiles and tests as a self-contained backend. What follows describes
+what is in `discord-server/`, not what the app connects to.
 
 ### Layers
 
@@ -69,7 +91,9 @@ Services load a server once with `ServerContext::load` (or the
 that shows or sends a channel's messages must use the channel's permissions,
 not the server's: history, broadcasts (`realtime::channel_audience`),
 mentions, unread counts and the channel list all filter on `VIEW_CHANNEL`.
-The `server_memberships.role` column only still marks the owner.
+The `server_memberships.role` column is a membership label ('owner', 'admin',
+'moderator', 'member') used for ordering and membership checks; ownership for
+permissions comes from `servers.owner_id`.
 
 ### Database and migrations
 
@@ -83,14 +107,14 @@ The `server_memberships.role` column only still marks the owner.
 
 ### Realtime
 
-`src/realtime.rs` runs the gateway. Each connected browser is registered in
+`src/realtime/` runs the gateway. Each connected browser is registered in
 `hub()` under its user id.
 
 - **Client to server:** `WsClientMsg` covers sending a message, typing,
   asking for history, and so on.
 - **Server to client:** `WsServerMsg` covers new, edited and deleted
   messages, reactions, presence, `RolesChanged`, and so on. Both enums live
-  in `server_settings.rs`.
+  in `server_settings/gateway.rs`.
 - **Sending a frame:**
   `hub().publish(&audience, &WsServerMsg::X { .. })`, where the audience is
   usually `server_audience(db, server_id)` or a DM's two members.
@@ -116,10 +140,12 @@ database stores only the path.
 ### Startup
 
 `app()` (in `src/app.rs`):
-1. Installs the theme.
-2. Restores a saved session.
-3. Shows `login_screen` until `authed` is true.
-4. Then builds `app_shell`.
+1. Installs the theme (a saved custom choice, else the saved theme + accent).
+2. Points the backend seam at its base URL (`auth::configure_server`) and
+   seeds the idea-chat schema config; from there the seam is fixed to idea-chat.
+3. Restores a saved session.
+4. Shows `login_screen` until `authed` is true.
+5. Then builds `app_shell`.
 
 ### `app_shell` and its sections
 
@@ -132,12 +158,15 @@ database stores only the path.
 | Gateway | `gateway_effects.rs` | Applying incoming `WsServerMsg` frames to state |
 | Server rail | `rail.rs` | The left column of server icons |
 | Channel sidebar | `sidebar.rs` | Channels, categories, the server menu |
+| Unread | `unread.rs` | Which channels still carry unread messages or mentions, and the one path that clears them (`mark_channel_read`, shared by the channel and server "Mark As Read" items) |
 | Messages | `messages.rs`, `message_view.rs` | Header, message list, one message row |
+| Search | `search.rs`, `jump.rs` | The header search box, and jumping to a search result |
 | Composer | `composer.rs` | The input, `@` autocomplete, attachments |
 | Members | `member_list.rs`, `member_panels.rs` | The member list and moderation menus |
 | Dialogs | `modals.rs` | Create/join server, channel dialogs, Server Settings |
 | Full-screen overlays | `overlays.rs` | User Settings, DMs, friends |
-| Popups | `popups.rs`, `user_popups.rs` | Menus, profile cards, Escape handling |
+| Popups | `popups.rs`, `user_popups.rs` | Menus, profile cards, Escape handling; the one-at-a-time and click-outside behaviour |
+| Responsive layout | `mobile.rs`, `layout.rs` | The compact/tablet/expanded classes and the phone one-pane layout; Android's Back button and gesture go back inside the app (`install_back`), not out of it |
 
 Each builder starts with `let ShellState { a, b, .. } = s.clone();` and
 returns a `XParts` struct of elements, which `app_shell` places into the
@@ -151,12 +180,16 @@ layout.
 ### Feature modules
 
 Logic that isn't a screen section lives in `src/*.rs`:
-- `auth` (session storage)
-- `servers`, `dms`, `friends`, `blocks`, `pins`, `reactions`, `invite` (wrappers around server calls)
-- `notify` (browser notifications)
+- `auth` (session storage), `identity` (the pluggable sign-in seam)
+- `servers`, `dms`, `friends_view`, `blocks`, `pins`, `reactions`, `invite`,
+  `moderation` (client-side fronts that route every call through the backend
+  seam, `crate::backend`)
+- `notify` (in-app toasts and browser notifications)
 - `mentions` (the active server's members and roles, for mention rendering)
-- `theme`
+- `theme`, `theme_editor`, `theme_io`
 - `errors`
+- `android_ui` (the Android-only system-bar tint), `open_url` (the one entry
+  point every link tap goes through)
 
 Reusable widgets live in `src/components/`.
 
@@ -169,13 +202,18 @@ Reusable widgets live in `src/components/`.
 - **Dialogs and overlays are built once and hidden**, by collapsing to zero
   size, rather than created on open. Anything that must be fresh when they
   open goes in a `switch` keyed on the open flag.
-- **Server calls from UI** run in `runtime_core::driver::spawn_async(async move { … })`.
+- **Server calls from UI** run in `runtime_core::spawn_then_in(&alive, …)`:
+  the call goes in the future and every signal write in the callback, which is
+  skipped if its scope has gone. `spawn_async` is deprecated (and `idealyst lint`
+  flags the unsafe form); use `spawn_detached` only for fire-and-forget work
+  that writes no signals.
 - **Errors:** show failures with `crate::errors::friendly(&e)`.
 
 ### Theme
 
 `src/theme.rs` defines 30 colour roles (`BG_PRIMARY`, `TEXT_MUTED`,
-`ACCENT`, …) and three palettes (Dark, Light, Purple) over those roles.
+`ACCENT`, …) and eleven palettes (Dark, Light, Dark Purple, Sunset, Miami,
+Memphis, Bubblegum, Game Boy, Windows 95, VHS, Blockbuster) over those roles.
 
 - **Themed colours:** `col(theme::ROLE)`, which follows the active theme.
 - **Icon colours:** `theme::live(theme::ROLE)`.
@@ -187,11 +225,13 @@ Reusable widgets live in `src/components/`.
   unit tests on services and pure functions, `db_tests` against a
   temporary database, and a real WebSocket round-trip against a booted
   router.
-- **Client:** `cargo test` in `discord-clone/`, which covers pure logic only.
+- **Client:** `cargo test --lib` in `discord-clone/`, which covers pure logic
+  only. The end-to-end robot suite (`discord-clone/tests/robot/`) runs
+  separately against a live idea-chat server — `idealyst test --web
+  discord-clone`, or `sh /root/bin/robot-test` on this host (see AGENTS.md).
 - **UI:** checked in a real browser against a dev server (see AGENTS.md).
 
 ## Running it
 
-See the [README](README.md#getting-started). The live instance runs
-`idealyst dev` under systemd. The section on deploying in AGENTS.md has
-the restart routine.
+See the [README](README.md#press-play-getting-started). The live instance runs
+`idealyst dev` under systemd.
