@@ -1,8 +1,14 @@
 # Self-hosting RWND
 
 One server process, one SQLite file, one web bundle. Everything below is what
-the repo actually does today; the in-app configuration screens (Instance
-Settings and the first-run wizard) are landing in parallel.
+the repo actually does today; the in-app Instance Settings area (with its
+first-run setup flow) is wired in, so most of the env below can also be set
+from the admin UI.
+
+This guide installs and runs the bundled `discord-server` — the legacy path,
+kept in the repo for the client's wire types and as a dev-time backend. The
+app itself talks only to an idea-chat server; see the README for what a real
+deployment looks like and [idea-chat-wire.md](idea-chat-wire.md) for the wire.
 
 ## Quick install
 
@@ -22,14 +28,16 @@ it asks where to install, for the public URL, and the port (or takes
 generates the session secret, writes the env file, and installs
 `rwnd.service` as a `systemd --user` unit — no root needed. Voice and video run
 on idea-chat's call relay, a separate QUIC/WebTransport service you start
-alongside the server; the installer does not set it up yet, so follow the
-"Voice and video" section below for it. Read on for what everything means, and
-see [deploy/README.md](../deploy/README.md) for the flag table.
+alongside the server; the installer writes its settings (`--relay-url`,
+`--relay-secret`, `--relay-cert-hash`) into the env file but does not install
+or run the relay itself, so follow the "Voice and video" section below for it.
+Read on for what everything means, and see [deploy/README.md](../deploy/README.md)
+for the flag table.
 
 ## Requirements
 
 - Rust (stable) with the WASM target: `rustup target add wasm32-unknown-unknown`
-- The idealyst CLI (1.20 or newer) — see the
+- The idealyst CLI (2.0 or newer) — see the
   [idealyst README](https://github.com/IdealystIO/idealyst-native#installing-the-cli)
 - `wasm-bindgen-cli` 0.2.122, matching the pin in `discord-clone/Cargo.toml`:
   `cargo install wasm-bindgen-cli --version 0.2.122`
@@ -74,6 +82,12 @@ Every variable the server reads (verified against `discord-server/src`):
 | `PUBLIC_URL` | `http://localhost:<PORT>` | The address people use to reach the site, e.g. `https://chat.example.com`. Password-reset links start with it. |
 | `TRUSTED_PROXIES` | unset | Comma-separated IPs of reverse proxies whose `X-Forwarded-For` you trust (e.g. `127.0.0.1,::1` for Caddy on the same host), so per-IP rate limits still apply. Leave unset when the server is reached directly. |
 | `GIPHY_API_KEY` | — | Enables GIF search. Alternative: a `giphy.key` file next to the database. |
+| `INSTANCE_ADMINS` | unset | Comma-separated usernames who run this instance (its instance-wide settings). Bootstrapped at startup; an instance with no admin is set up by the setup flow. |
+| `CALL_PROVIDER` | `none` | Voice and video. Unset (the default) means voice is off; set it to `idea-chat` to use the relay. See the "Voice and video" section below. |
+| `CHAT_BACKEND` | `rwnd` | Which chat backend this instance uses. Default: `rwnd` (this repo's own server). |
+| `IDEA_CHAT_URL` | unset | The address of the idea-chat server, when `CHAT_BACKEND=idea-chat`. |
+| `IDEA_CHAT_RELAY_URL` / `_CERT_HASH` / `_SECRET` | unset | The idea-chat call relay's address, certificate hash and shared secret, for `CALL_PROVIDER=idea-chat`. See the "Voice and video" section. |
+| `INSTANCE_NAME` | `RWND instance` | The instance's display name. |
 | `DISCORD_ALLOW_USER_ID_HEADER` | off | `=1` accepts the legacy `x-user-id` header. Local test tooling only — never in production. |
 | `WEB_DIST` | unset | Directory of the built web bundle; when set, the binary serves the client at `/`. Set by `idealyst dev --web` / `idealyst run server`. |
 | `DISCORD_MIGRATIONS` | crate's `migrations/` | Override for the migrations directory; for local tooling. |
@@ -132,10 +146,13 @@ reachable *directly* — the client dials its public `https://host:port/` URL.
 There is no TURN fallback any more, and no Cloud option: the relay you run is
 the relay you use.
 
-The RWND app's env for this provider is still being implemented and is not
-read by `discord-server` yet; expect `CALL_PROVIDER` and `IDEA_CHAT_RELAY_*`
-(the relay's `https://` URL and its secret file) once the voice layer lands.
-Until then, treat the names above as provisional.
+The server reads these today: `discord-server/src/instance.rs` pulls
+`CALL_PROVIDER` and `IDEA_CHAT_RELAY_URL` / `_CERT_HASH` / `_SECRET` from the
+environment (or the instance store, which wins over env), and a join under
+`CALL_PROVIDER=idea-chat` mints a `call-auth` grant for the relay
+(`discord-server/src/voice.rs`). The names are still provisional — the voice
+layer is new — so expect them to settle, but they are read and wired now, not
+merely planned.
 
 ## HTTPS
 
@@ -228,19 +245,23 @@ relay on the machine itself, `https://<ip>:4433/`).
 ## Picking the provider
 
 - **Voice and video:** the idea-chat call relay, started and pinned per the
-  section above. It is not wired into this repo's server yet — env names are
-  provisional, see the note there.
-- **Later:** the same choice from inside the app — Voice & Video and Chat
-  Backend pages plus a first-run setup wizard, coming in the Instance
-  Settings area. Until those land, env is the only way to configure.
+  section above. Set `CALL_PROVIDER=idea-chat` and the relay's
+  `IDEA_CHAT_RELAY_*` env (or use the Instance Settings area); the server mints
+  the relay grant on join. Voice is off until an admin turns it on.
+- **In the app:** the Instance Settings area (a User Settings row, for
+  instance admins) is already wired in: its Voice & Video section configures
+  the call provider and the chat backend, every value row labels whether the
+  effective value comes from the store or the env, and a save applies live with
+  no restart. While the instance has no admin yet, the area opens on a "Claim
+  instance" card — the first-run setup flow.
 
-## Chat backend: idea-chat (experimental)
+## Chat backend: idea-chat
 
 [idea-chat](https://github.com/IdealystIO/idea-chat) is a chat + calling
 backend on the same idealyst framework: accounts, spaces, channels and
-messages over one live connection, with end-to-end encrypted calls. RWND is
-becoming its front end. The chat backend can point at an idea-chat server
-instead of the bundled one; the wire protocol — routes, auth, frame shapes,
-the schema gate — is worked out in [idea-chat-wire.md](idea-chat-wire.md).
-This is experimental and still in progress; treat the bundled `discord-server`
-as the stable choice today.
+messages over one live connection, with end-to-end encrypted calls. The app
+speaks only to an idea-chat server — the client's backend is the
+`IdeaChatBackend` in `discord-clone/src/backend/idea_chat/`, and the bundled
+`discord-server` is the legacy path this guide installs. The wire protocol —
+routes, auth, frame shapes, the schema gate — is worked out in
+[idea-chat-wire.md](idea-chat-wire.md).
