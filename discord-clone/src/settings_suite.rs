@@ -1887,3 +1887,47 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod nav_id_tests {
+    use super::nav_id;
+
+    #[test]
+    fn every_known_label_has_its_own_anchor() {
+        // The robot suite addresses each row by these ids, so a typo in one
+        // would silently break a test; pin the whole mapping.
+        for (label, id) in [
+            ("My Account", "settings-nav-my-account"),
+            ("Profile", "settings-nav-profile"),
+            ("Profile Effects", "settings-nav-profile-effects"),
+            ("Appearance", "settings-nav-appearance"),
+            ("Notifications", "settings-nav-notifications"),
+            ("Keybinds", "settings-nav-keybinds"),
+            ("Voice & Video", "settings-nav-voice-video"),
+            ("Instance Settings", "settings-nav-instance-settings"),
+            ("Log Out", "settings-nav-log-out"),
+            ("Overview", "settings-nav-overview"),
+            ("Roles", "settings-nav-roles"),
+            ("Members", "settings-nav-members"),
+            ("Manage Members", "settings-nav-members"),
+            ("Emoji", "settings-nav-emoji"),
+            ("Stickers", "settings-nav-stickers"),
+        ] {
+            assert_eq!(nav_id(label), id, "label {label:?}");
+        }
+    }
+
+    #[test]
+    fn members_and_manage_members_share_one_anchor() {
+        // The same row under two labels: one anchor, on purpose.
+        assert_eq!(nav_id("Members"), nav_id("Manage Members"));
+    }
+
+    #[test]
+    fn an_unknown_label_falls_back_to_a_shared_anchor() {
+        // A new label nobody wired up yet gets a stable fallback, never a
+        // panic or an empty id.
+        assert_eq!(nav_id("Something New"), "settings-nav-other");
+        assert_eq!(nav_id(""), "settings-nav-other");
+    }
+}
