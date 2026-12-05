@@ -209,6 +209,10 @@ pub trait AccountApi {
     async fn change_password(current_password: String, new_password: String) -> Result<ChangePasswordResult, ServerError>;
     async fn change_username(new_username: String) -> Result<ChangeUsernameResult, ServerError>;
     async fn reset_password(token: String, new_password: String) -> Result<ResetPasswordResult, ServerError>;
+    /// Email a password-reset code to an address. The backend answers the
+    /// same for known and unknown addresses, so this never says whether the
+    /// account exists; a refusal is only a failed send.
+    async fn forgot_password(email: String) -> Result<(), ServerError>;
 
     async fn set_avatar(avatar_url: Option<String>) -> Result<AvatarResult, ServerError>;
 
@@ -862,6 +866,16 @@ pub async fn verify_email(email: String, code: String) -> Result<LoginResult, St
 pub async fn reset_password_with_code(email: String, code: String, new_password: String) -> Result<String, String> {
     idea_chat::impl_account::reset_password_with_code(email, code, new_password).await
         .map(|r| r.username)
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
+/// Email a password-reset code to an address. The server answers the same
+/// for known and unknown addresses — a refusal is only a failed send, so the
+/// screen never says whether the account exists — and stays silent inside
+/// the resend window (one code per minute).
+pub async fn forgot_password(email: String) -> Result<(), String> {
+    IdeaChatBackend::forgot_password(email)
+        .await
         .map_err(|e| crate::errors::friendly(&e))
 }
 

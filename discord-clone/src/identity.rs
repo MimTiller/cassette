@@ -298,6 +298,15 @@ pub async fn resend_code(email: &str) -> Result<(), String> {
     crate::backend::resend_code(email.to_string()).await
 }
 
+/// Email a password-reset code to an address, so the login screen can start
+/// a reset without the emailed link. The server answers the same for known
+/// and unknown addresses, and stays silent inside the one-per-minute resend
+/// window; success only says the call went through, never that an account
+/// exists.
+pub async fn request_password_reset(email: &str) -> Result<(), String> {
+    crate::backend::forgot_password(email.to_string()).await
+}
+
 /// Change the signed-in account's password.
 pub async fn apply_password_change(current: &str, next: &str) -> Result<(), String> {
     match current_provider() {

@@ -87,6 +87,17 @@ impl AccountApi for IdeaChatBackend {
         }
     }
 
+    // Email a password-reset code to an address. The server answers the same
+    // for known and unknown addresses, so this only says whether the mail
+    // itself could go out; a request inside the resend window is silent.
+    async fn forgot_password(email: String) -> Result<(), ServerError> {
+        let args = forgot_password_args(email);
+        match client::post("forgot_password", args).await {
+            Err(e) => Err(e),
+            Ok(_) => Ok(()),
+        }
+    }
+
     // `set_avatar(upload?)` wants an upload id from the triplet
     // (begin/PUT/finish); RWND hands inline image data, which
     // `upload_data_url` sniffs before sending.
@@ -292,6 +303,10 @@ pub fn verify_email_args(email: String, code: String) -> Vec<Value> {
 }
 
 pub fn resend_code_args(email: String) -> Vec<Value> {
+    Vec::from([client::arg(&email)])
+}
+
+pub fn forgot_password_args(email: String) -> Vec<Value> {
     Vec::from([client::arg(&email)])
 }
 
