@@ -313,6 +313,18 @@ pub async fn apply_reset_password(token: &str, new_password: &str) -> Result<Str
     }
 }
 
+/// Set a new password with the code from a reset email, for the account the
+/// link names; returns the account's username so the login form can be
+/// filled in. The emailed `/reset` link carries (email, code), where the
+/// legacy token link carries one opaque string.
+pub async fn apply_reset_password_with_code(email: &str, code: &str, new_password: &str) -> Result<String, String> {
+    match current_provider() {
+        ProviderKind::Password => {
+            crate::backend::reset_password_with_code(email.to_string(), code.to_string(), new_password.to_string()).await
+        }
+    }
+}
+
 /// Ask the provider to log this device out (fire-and-forget).
 pub fn request_logout() {
     match current_provider() {

@@ -884,7 +884,6 @@ pub enum EmailLink {
 }
 
 /// Which flow a link's path asks for.
-#[cfg(any(target_arch = "wasm32", test))]
 #[derive(Clone, Copy, PartialEq)]
 enum LinkKind {
     Verify,
@@ -896,7 +895,6 @@ enum LinkKind {
 /// values are required and non-empty; the code must be 4 to 8 ASCII digits.
 /// Nothing here panics: a hand-edited address answers `None` like any other
 /// page that is not one of ours.
-#[cfg(any(target_arch = "wasm32", test))]
 fn email_link_from_url(pathname: &str, search: &str) -> Option<EmailLink> {
     // The server serves the app on every path, so the link's own path is what
     // picks the flow. A trailing slash is the same page.
@@ -931,7 +929,6 @@ fn email_link_from_url(pathname: &str, search: &str) -> Option<EmailLink> {
 /// Decode the `%XX` escapes in a query value. A `+` stays a plus: the server
 /// percent-encodes the email itself and never means a space. An incomplete or
 /// non-hex escape, or bytes that are not UTF-8, answers `None`.
-#[cfg(any(target_arch = "wasm32", test))]
 fn percent_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -952,22 +949,29 @@ fn percent_decode(value: &str) -> Option<String> {
 }
 
 /// The shape of a code the server mails: 4 to 8 ASCII digits, nothing else.
-#[cfg(any(target_arch = "wasm32", test))]
 fn is_emailed_code(code: &str) -> bool {
     (4..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The emailed link in the page's own address, or `None` when the page was
-/// not opened from one.
+/// The page's own `pathname` + `search` on the web target; `None` off-web
+/// (there is no address bar to read). Split out so the parser stays compiled
+/// and reachable on every target.
 #[cfg(target_arch = "wasm32")]
-pub fn email_link_in_url() -> Option<EmailLink> {
+fn page_address() -> Option<(String, String)> {
     let location = web_sys::window()?.location();
-    email_link_from_url(&location.pathname().ok()?, &location.search().ok()?)
+    Some((location.pathname().ok()?, location.search().ok()?))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn email_link_in_url() -> Option<EmailLink> {
+fn page_address() -> Option<(String, String)> {
     None
+}
+
+/// The emailed link in the page's own address, or `None` when the page was
+/// not opened from one.
+pub fn email_link_in_url() -> Option<EmailLink> {
+    let (pathname, search) = page_address()?;
+    email_link_from_url(&pathname, &search)
 }
 
 /// Replace the address bar with `path` without adding a history entry, so a

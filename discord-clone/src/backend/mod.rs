@@ -856,6 +856,15 @@ pub async fn verify_email(email: String, code: String) -> Result<LoginResult, St
         .map_err(|e| crate::errors::friendly(&e))
 }
 
+/// Set a new password with the code from a reset email, for the account the
+/// link names; answers the account's username so the login form can fill
+/// itself in.
+pub async fn reset_password_with_code(email: String, code: String, new_password: String) -> Result<String, String> {
+    idea_chat::impl_account::reset_password_with_code(email, code, new_password).await
+        .map(|r| r.username)
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
 /// Send another verification code. The server is silent for unknown or
 /// already-verified addresses; success only says the call went through.
 pub async fn resend_code(email: String) -> Result<(), String> {

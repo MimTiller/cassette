@@ -326,6 +326,18 @@ pub async fn verify_email(email: String, code: String) -> Result<LoginResult, Se
     }
 }
 
+/// Set a new password with the code from a reset email (`/reset?email=…&code=…`):
+/// the account is the emailed address and the code proves it, unlike the
+/// opaque link token [`AccountApi::reset_password`] carries. The answer is a
+/// Session, so the response's `session` cookie signs the browser in.
+pub async fn reset_password_with_code(email: String, code: String, new_password: String) -> Result<ResetPasswordResult, ServerError> {
+    let args = Vec::from([client::arg(&email), client::arg(&code), client::arg(&new_password)]);
+    match client::call_as::<model::Session>("reset_password", args).await {
+        Err(e) => Err(e),
+        Ok(session) => Ok(ResetPasswordResult { username: session.me.user.handle }),
+    }
+}
+
 /// Send another verification code. The server is deliberately silent for
 /// unknown or already-verified addresses; success only says the call went
 /// through.

@@ -122,12 +122,38 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
     // Whether the "Forgot your password?" link has been opened.
     let forgot: Signal<bool> = signal(false);
     let reset_token: Signal<String> = signal(crate::auth::reset_token_in_url().unwrap_or_default());
+    // The emailed link the page was opened from: `/verify?email=…&code=…`
+    // seeds the code step and `/reset?email=…&code=…` seeds the reset form.
+    // Read once, here in the body (which runs when the screen mounts): the
+    // address bar is cleared right after, so nothing can pick the link up
+    // twice and a reload lands on the normal screen.
+    let email_link = crate::auth::email_link_in_url();
+    // Whether the reset form was opened from an EMAIL link (which carries an
+    // account + code, so it shows and submits a code) rather than the legacy
+    // `?reset=<token>` link (an opaque token, no code field).
+    let reset_by_code = matches!(email_link, Some(crate::auth::EmailLink::Reset { .. }));
     // Idea-chat accounts are keyed by an email; the email the current
-    // flow's code was sent to, kept while on the VerifyEmail screen.
-    let email: Signal<String> = signal(String::new());
-    let code: Signal<String> = signal(String::new());
-    let screen: Signal<Screen> =
-        signal(if reset_token.get().is_empty() { Screen::LogIn } else { Screen::Reset });
+    // flow's code was sent to, kept while on the VerifyEmail screen. A
+    // seeded link fills both fields.
+    let (email, code): (Signal<String>, Signal<String>) = match &email_link {
+        Some(crate::auth::EmailLink::Verify { email, code }) | Some(crate::auth::EmailLink::Reset { email, code }) => (
+            signal(email.clone()),
+            signal(code.clone()),
+        ),
+        None => (signal(String::new()), signal(String::new())),
+    };
+    let screen: Signal<Screen> = signal(match &email_link {
+        Some(crate::auth::EmailLink::Verify { .. }) => Screen::VerifyEmail,
+        Some(crate::auth::EmailLink::Reset { .. }) => Screen::Reset,
+        None if !reset_token.get().is_empty() => Screen::Reset,
+        None => Screen::LogIn,
+    });
+    // Consume the link: the address goes back to `/` so a reload shows the
+    // normal screen. Nothing is submitted — an email scanner opening the link
+    // must not spend the code, so the person taps Verify or Reset.
+    if email_link.is_some() {
+        crate::auth::clear_email_link_from_url();
+    }
     // A persisted session that was just dropped as stale leaves a one-shot
     // note; show it instead of a blank form.
     if let Some(note) = SESSION_NOTE
@@ -342,15 +368,24 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             });
         }
     };
-    // Reset: set the new password with the link's token, then show the log-in
-    // form with the username filled in.
+    // Reset: set the new password, then show the log-in form with the
+    // username filled in. Two links get here: the legacy `?reset=<token>`
+    // one carries an opaque token, and an emailed `/reset?email=…&code=…`
+    // carries the account's address and the code it proved.
     let do_reset = {
         let alive = alive.clone();
         let busy = busy.clone();
+        let email = email.clone();
+        let code = code.clone();
+        let by_code = matches!(email_link, Some(crate::auth::EmailLink::Reset { .. }));
         move || {
             let pw = password.get();
             if pw.trim().is_empty() {
                 error.set("Pick a new password.".to_string());
+                return;
+            }
+            if by_code && (email.get().trim().is_empty() || code.get().trim().is_empty()) {
+                error.set("The email and the code are both needed.".to_string());
                 return;
             }
             if pw != confirm.get() {
@@ -363,7 +398,15 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             error.set(String::new());
             busy.set(true);
             let token = reset_token.get();
-            runtime_core::spawn_then_in(&alive, async move { crate::identity::apply_reset_password(&token, &pw).await }, move |result| {
+            let who = email.get();
+            let digits = code.get();
+            runtime_core::spawn_then_in(&alive, async move {
+                if by_code {
+                    crate::identity::apply_reset_password_with_code(&who, &digits, &pw).await
+                } else {
+                    crate::identity::apply_reset_password(&token, &pw).await
+                }
+            }, move |result| {
                 match result {
                     Ok(name) => {
                         crate::auth::clear_reset_token_from_url();
@@ -578,8 +621,9 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
                 }
             };
             // Idea-chat's code step: the code the server emailed, entered
-            // against the email above.
-            let code_el = is_verify.then(|| {
+            // against the email above. An emailed `/reset` link opens the
+            // reset form with the same code field, filled in from the link.
+            let code_el = (is_verify || reset_by_code).then(|| {
                 ui! {
                     view(style = StyleRules {
                         align_self: Some(AlignSelf::Stretch),
