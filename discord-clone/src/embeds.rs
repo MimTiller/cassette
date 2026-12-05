@@ -1,5 +1,6 @@
 //! Link preview cards of loaded messages, by message id (filled from
-//! `Message` and `MessageEmbeds` frames), and opening a card's link.
+//! `Message` and `MessageEmbeds` frames). Opening a card's link goes through
+//! `crate::open_url::open`.
 
 use discord_server::link_previews::Embed;
 use std::cell::RefCell;
@@ -32,15 +33,4 @@ pub fn set(message_id: i64, embeds: Vec<Embed>) -> bool {
 /// `message_id`'s cards.
 pub fn get(message_id: i64) -> Vec<Embed> {
     CARDS.with(|c| c.borrow().get(&message_id).cloned().unwrap_or_default())
-}
-
-/// Open a card's link in a new tab (web).
-pub fn open(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    if let Some(w) = web_sys::window() {
-        let _ = w.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer");
-    }
 }

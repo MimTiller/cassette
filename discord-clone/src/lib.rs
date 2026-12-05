@@ -35,6 +35,9 @@ mod keyboard_shortcuts_overlay;
 // (`settings_suite`).
 mod notify;
 mod android_ui;
+// Opening an external address: the one entry point every link tap (message
+// body, link-preview card, file attachment) goes through.
+mod open_url;
 mod voice_prefs;
 mod app_icon;
 // Pairing themes with the cassette icons that share their name (the inline

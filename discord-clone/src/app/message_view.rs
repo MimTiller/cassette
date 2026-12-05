@@ -73,7 +73,7 @@ pub(super) fn attachment_cell(a: &discord_server::server_settings::MessageAttach
                 { { crate::profile_settings::file_chip(&name, &kind, 260.0, 52.0) } }
                 .on_touch(move |ev| {
                     if ev.phase == TouchPhase::Ended {
-                        crate::embeds::open(&href);
+                        crate::open_url::open(&href);
                     }
                     TouchResponse::CONSUMED
                 })
@@ -152,7 +152,7 @@ pub(super) fn embed_card(e: &discord_server::link_previews::Embed, col_w: f32) -
             }
             .on_touch(move |ev| {
                 if ev.phase == TouchPhase::Ended {
-                    crate::embeds::open(&url);
+                    crate::open_url::open(&url);
                 }
                 TouchResponse::CONSUMED
             })
