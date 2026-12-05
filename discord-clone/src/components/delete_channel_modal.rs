@@ -46,6 +46,7 @@ pub fn DeleteChannelModal(
     open: Signal<bool>,
     server_id: Signal<Option<i64>>,
     channel_id: Signal<Option<i64>>,
+    is_category: Signal<bool>,
     channel_name: Signal<String>,
     busy: Signal<bool>,
     error: Signal<String>,
@@ -54,6 +55,7 @@ pub fn DeleteChannelModal(
     let close = open;
     let sid = server_id;
     let cid = channel_id;
+    let is_cat = is_category;
     let nm = channel_name;
     let b = busy;
     let e = error;
@@ -149,8 +151,7 @@ pub fn DeleteChannelModal(
             async move {
                 // Categories share the channel list's ids but have their own
                 // seam verbs.
-                let is_cat = crate::servers::is_category(&ch.get(), cid0);
-                let done = if is_cat {
+                let done = if is_cat.get() {
                     crate::backend::delete_category(sid0, cid0).await
                 } else {
                     crate::backend::delete_channel(sid0, cid0).await.map(|_| ())
@@ -194,10 +195,11 @@ pub fn DeleteChannelModal(
     // body the moment the name is set, and the closure uses the keyed value.
     // Both cards share the prelude, so it lives in a closure called fresh
     // from each arm (Elements aren't `Copy`).
-    let card = move |err: String, name: String| -> Element {
+    let card = move |err: String, name: String, is_cat: bool| -> Element {
             // A category delete keeps its channels: say so instead of warning
-            // that messages will be removed.
-            let is_cat = crate::servers::is_category(&ch.get(), cid.get().unwrap_or_default());
+            // that messages will be removed. `is_cat` is passed in (the kind
+            // captured when the dialog was armed), not re-read from the channel
+            // list: a refetch that briefly drops the row must not flip the wording.
             let title = if is_cat { "Delete Category" } else { "Delete Channel" }.to_string();
             // The prompt names what is deleted; a category keeps its channels.
             let prompt = if is_cat {
@@ -271,11 +273,11 @@ pub fn DeleteChannelModal(
             // opens the dialog (possibly after a page load), so a name-blind
             // key would render the stale load-time name.
             (err, name) if !err.is_empty() => {{
-                card(err.clone(), name.clone())
+                card(err.clone(), name.clone(), is_cat.get())
             }},
             // No error: the input arm, keyed on the same name read.
             (_, name) => {{
-                card(String::default(), name.clone())
+                card(String::default(), name.clone(), is_cat.get())
             }},
         }
     };

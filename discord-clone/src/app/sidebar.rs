@@ -325,7 +325,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
     let (mic_muted, mic_deafened) = (s.muted, s.deafened);
     // Which voice-list row's volume menu is open (by user id): one at a time, kept outside the rows (they rebuild as people speak).
     let voice_row_menu: Signal<Option<i64>> = signal(None);
-    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mentioned, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_dialog_open, share_watch, voice_stage, ..} = s.clone();
+    let ShellState { active_live_channel, active_live_server, cc_busy, cc_err, cc_kind, cc_name, cc_open, collapsed, create_busy, create_error, create_name, create_open, dc_busy, dc_cid, dc_err, dc_is_category, dc_name, dc_open, deafened, gateway, invite_created, invite_err, invite_expiry, invite_mode, joined_voice, live_at_bottom, live_chan_menu, live_channels, live_collapsed, live_mentioned, live_mention_rev, live_scroll_handle, live_servers, live_unread, live_unread_rev, live_voice_roster, live_voice_rev, member_panel_width, muted, notif_level, notif_mode, profile_mode, camera, screen_share, rc_busy, rc_cid, rc_err, rc_is_category, rc_name, rc_open, server_menu_open, sidebar_width, ss_add_user_id, ss_busy, ss_err, ss_icon, ss_name, ss_open, ss_owner, status_menu, user_status, voice_error, voice_tile_menu, share_viewer_open, share_dialog_open, share_watch, voice_stage, ..} = s.clone();
     // --- channel sidebar -------------------------------------------------
     // Width is driven by the `sidebar_width` signal (a thin drag handle on the
     // sidebar's right edge resizes it). A rules *closure* so the width
@@ -739,6 +739,11 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                     false,
                                     Rc::new(move || {
                                         rc_cid.set(Some(cid));
+                                        // This row is a channel, not a category:
+                                        // capture the kind now, so the dialog's
+                                        // submit cannot pick the category verb
+                                        // after a refetch drops the row.
+                                        rc_is_category.set(false);
                                         rc_name.set((*nm_rename).clone());
                                         rc_busy.set(false);
                                         rc_err.set(String::new());
@@ -752,6 +757,7 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                     true,
                                     Rc::new(move || {
                                         dc_cid.set(Some(cid));
+                                        dc_is_category.set(false);
                                         dc_name.set((*nm_delete).clone());
                                         dc_busy.set(false);
                                         dc_err.set(String::new());
@@ -841,11 +847,13 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                     live_collapsed,
                                     chan_menu,
                                     rc_cid,
+                                    rc_is_category,
                                     rc_name,
                                     rc_busy,
                                     rc_err,
                                     rc_open,
                                     dc_cid,
+                                    dc_is_category,
                                     dc_name,
                                     dc_busy,
                                     dc_err,
@@ -1533,11 +1541,13 @@ fn live_category_header(
     collapsed: Signal<Vec<i64>>,
     chan_menu: Signal<Option<i64>>,
     rc_cid: Signal<Option<i64>>,
+    rc_is_category: Signal<bool>,
     rc_name: Signal<String>,
     rc_busy: Signal<bool>,
     rc_err: Signal<String>,
     rc_open: Signal<bool>,
     dc_cid: Signal<Option<i64>>,
+    dc_is_category: Signal<bool>,
     dc_name: Signal<String>,
     dc_busy: Signal<bool>,
     dc_err: Signal<String>,
@@ -1566,6 +1576,10 @@ fn live_category_header(
                 false,
                 Rc::new(move || {
                     rc_cid.set(Some(id));
+                    // This header is a category: capture the kind now, so the
+                    // dialog's submit cannot pick the channel verb after a
+                    // refetch drops the row.
+                    rc_is_category.set(true);
                     rc_name.set(nm_rename.clone());
                     rc_busy.set(false);
                     rc_err.set(String::new());
@@ -1577,6 +1591,7 @@ fn live_category_header(
                 true,
                 Rc::new(move || {
                     dc_cid.set(Some(id));
+                    dc_is_category.set(true);
                     dc_name.set(nm_delete.clone());
                     dc_busy.set(false);
                     dc_err.set(String::new());

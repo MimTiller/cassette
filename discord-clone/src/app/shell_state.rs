@@ -21,6 +21,9 @@ pub(super) struct ShellState {
     pub(super) composer: Signal<String>,
     pub(super) dc_busy: Signal<bool>,
     pub(super) dc_cid: Signal<Option<i64>>,
+    /// Whether the row `dc_cid` names is a category, captured when the Delete
+    /// dialog is armed (see `rc_is_category`).
+    pub(super) dc_is_category: Signal<bool>,
     pub(super) dc_err: Signal<String>,
     pub(super) dc_name: Signal<String>,
     pub(super) dc_open: Signal<bool>,
@@ -109,6 +112,10 @@ pub(super) struct ShellState {
     pub(super) unread_channel_server: Rc<RefCell<HashMap<i64, i64>>>,
     pub(super) rc_busy: Signal<bool>,
     pub(super) rc_cid: Signal<Option<i64>>,
+    /// Whether the row `rc_cid` names is a category, captured when the Rename
+    /// dialog is armed: the channel list can refetch and briefly drop the row,
+    /// and the modal must not then send the channel verb for a category id.
+    pub(super) rc_is_category: Signal<bool>,
     pub(super) rc_err: Signal<String>,
     pub(super) rc_name: Signal<String>,
     pub(super) rc_open: Signal<bool>,

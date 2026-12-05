@@ -46,6 +46,7 @@ pub fn RenameChannelModal(
     open: Signal<bool>,
     server_id: Signal<Option<i64>>,
     channel_id: Signal<Option<i64>>,
+    is_category: Signal<bool>,
     name: Signal<String>,
     busy: Signal<bool>,
     error: Signal<String>,
@@ -54,6 +55,7 @@ pub fn RenameChannelModal(
     let close = open;
     let sid = server_id;
     let cid = channel_id;
+    let is_cat = is_category;
     let n = name;
     let b = busy;
     let e = error;
@@ -142,8 +144,7 @@ pub fn RenameChannelModal(
             async move {
                 // Categories live in the same list and id space, but their
                 // rename verb is its own seam call.
-                let is_cat = crate::servers::is_category(&ch2.get(), cid0);
-                let done = if is_cat {
+                let done = if is_cat.get() {
                     crate::backend::rename_category(sid0, cid0, trimmed).await
                 } else {
                     crate::backend::rename_channel(sid0, cid0, trimmed).await.map(|_| ())

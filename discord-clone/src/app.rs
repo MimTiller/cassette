@@ -1376,11 +1376,13 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let cc_err: Signal<String> = signal(String::new());
     let rc_open: Signal<bool> = signal(false);
     let rc_cid: Signal<Option<i64>> = signal(None);
+    let rc_is_category: Signal<bool> = signal(false);
     let rc_name: Signal<String> = signal(String::new());
     let rc_busy: Signal<bool> = signal(false);
     let rc_err: Signal<String> = signal(String::new());
     let dc_open: Signal<bool> = signal(false);
     let dc_cid: Signal<Option<i64>> = signal(None);
+    let dc_is_category: Signal<bool> = signal(false);
     let dc_name: Signal<String> = signal(String::new());
     let dc_busy: Signal<bool> = signal(false);
     let dc_err: Signal<String> = signal(String::new());
@@ -1480,6 +1482,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         composer: composer.clone(),
         dc_busy: dc_busy.clone(),
         dc_cid: dc_cid.clone(),
+        dc_is_category: dc_is_category.clone(),
         dc_err: dc_err.clone(),
         dc_name: dc_name.clone(),
         dc_open: dc_open.clone(),
@@ -1565,6 +1568,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         unread_channel_server: unread_channel_server.clone(),
         rc_busy: rc_busy.clone(),
         rc_cid: rc_cid.clone(),
+        rc_is_category: rc_is_category.clone(),
         rc_err: rc_err.clone(),
         rc_name: rc_name.clone(),
         rc_open: rc_open.clone(),
