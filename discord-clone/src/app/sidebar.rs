@@ -660,12 +660,16 @@ pub(super) fn build(s: &ShellState) -> SidebarParts {
                                 Vec::<(String, bool, Rc<dyn Fn()>)>::new();
                             // Everyone: show "Mark As Read" only for a channel
                             // that actually carries unread state, and clear it
-                            // through the shared helper — zeroes the unread and
-                            // mention entries, bumps both revisions, and
-                            // fire-and-forgets the backend mark (message id 0
-                            // means "up to the newest message", so it works for
-                            // a channel whose messages were never loaded). The
-                            // sidebar switch keys on both revisions, so the row
+                            // through the shared helper — zeroes the unread-map
+                            // entry and the mention-buffer count (the row's red
+                            // pill reads the mention half of `live_unread`, not
+                            // that buffer), bumps each revision signal once for
+                            // the map it changed, and fire-and-forgets the
+                            // backend mark (message id 0 means "up to the
+                            // newest message", so it works for a channel whose
+                            // messages were never loaded). A channel with no
+                            // unread state is left alone entirely. The sidebar
+                            // switch keys on both revisions, so the row
                             // rebuilds when the badge state changes.
                             let unread = live_unread_map.clone();
                             let mentioned = live_mentioned.clone();
@@ -1722,10 +1726,12 @@ fn server_dropdown(
             // (label, test_id, red, close after, action); `None` is a divider.
             let mut items: Vec<Option<(String, &'static str, bool, bool, Rc<dyn Fn()>)>> = Vec::new();
             // Everyone: "Mark Server As Read" when some channel of the active
-            // server still carries unread state, marked through the same shared
-            // helper the channel item uses. The server's channel ids are what
-            // the sidebar already renders for it, so the set is exactly the
-            // rows whose badges the item clears.
+            // server still carries unread state, cleared through the shared
+            // batch helper — one pass over the channels, each revision signal
+            // bumped once at the end, one backend mark per channel that had
+            // unread state. The server's channel ids are what the sidebar
+            // already renders for it, so the set is exactly the rows whose
+            // badges the item clears.
             let sid = server.get();
             let to_mark = super::unread::channels_to_mark(
                 &unread.borrow(),
@@ -1743,9 +1749,7 @@ fn server_dropdown(
                     false,
                     true,
                     Rc::new(move || {
-                        for id in &ids {
-                            super::unread::mark_channel_read(&u, ur, &m, mr, *id);
-                        }
+                        super::unread::mark_channels_read(&u, ur, &m, mr, &ids);
                     }),
                 )));
             }
