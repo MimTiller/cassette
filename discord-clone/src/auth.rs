@@ -871,17 +871,133 @@ pub fn reset_token_in_url() -> Option<String> {
     None
 }
 
+/// A link from one of the server's emails: the account it is about and the
+/// code the mail carried. The server mails `/verify?email=…&code=…` and
+/// `/reset?email=…&code=…` (the email percent-encoded), and answers every
+/// path with this same app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmailLink {
+    /// `/verify?email=…&code=…` — confirm the emailed code, which signs in.
+    Verify { email: String, code: String },
+    /// `/reset?email=…&code=…` — set a new password with the emailed code.
+    Reset { email: String, code: String },
+}
+
+/// Which flow a link's path asks for.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, PartialEq)]
+enum LinkKind {
+    Verify,
+    Reset,
+}
+
+/// The emailed link in `pathname` + `search`, or `None` for any other page —
+/// including the legacy `/?reset=<token>` link, whose path is `/`. Both query
+/// values are required and non-empty; the code must be 4 to 8 ASCII digits.
+/// Nothing here panics: a hand-edited address answers `None` like any other
+/// page that is not one of ours.
+#[cfg(any(target_arch = "wasm32", test))]
+fn email_link_from_url(pathname: &str, search: &str) -> Option<EmailLink> {
+    // The server serves the app on every path, so the link's own path is what
+    // picks the flow. A trailing slash is the same page.
+    let kind = match pathname.trim_end_matches('/') {
+        "/verify" => LinkKind::Verify,
+        "/reset" => LinkKind::Reset,
+        _ => return None,
+    };
+    let mut email: Option<String> = None;
+    let mut code: Option<String> = None;
+    for pair in search.trim_start_matches('?').split('&') {
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        let Some(value) = percent_decode(value) else { continue };
+        match key {
+            // The first of a repeated parameter wins; the rest are ignored.
+            "email" if email.is_none() => email = Some(value),
+            "code" if code.is_none() => code = Some(value),
+            _ => {}
+        }
+    }
+    let email = email?.trim().to_string();
+    let code = code?.trim().to_string();
+    if email.is_empty() || !is_emailed_code(&code) {
+        return None;
+    }
+    Some(match kind {
+        LinkKind::Verify => EmailLink::Verify { email, code },
+        LinkKind::Reset => EmailLink::Reset { email, code },
+    })
+}
+
+/// Decode the `%XX` escapes in a query value. A `+` stays a plus: the server
+/// percent-encodes the email itself and never means a space. An incomplete or
+/// non-hex escape, or bytes that are not UTF-8, answers `None`.
+#[cfg(any(target_arch = "wasm32", test))]
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16));
+            let lo = bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16));
+            let (Some(hi), Some(lo)) = (hi, lo) else { return None };
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The shape of a code the server mails: 4 to 8 ASCII digits, nothing else.
+#[cfg(any(target_arch = "wasm32", test))]
+fn is_emailed_code(code: &str) -> bool {
+    (4..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The emailed link in the page's own address, or `None` when the page was
+/// not opened from one.
+#[cfg(target_arch = "wasm32")]
+pub fn email_link_in_url() -> Option<EmailLink> {
+    let location = web_sys::window()?.location();
+    email_link_from_url(&location.pathname().ok()?, &location.search().ok()?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn email_link_in_url() -> Option<EmailLink> {
+    None
+}
+
+/// Replace the address bar with `path` without adding a history entry, so a
+/// reload does not replay a link the app has already consumed.
+#[cfg(target_arch = "wasm32")]
+fn replace_address(path: &str) {
+    if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
+        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(path));
+    }
+}
+
 /// Take the reset token out of the address bar, so a reload shows the login
 /// form rather than a used-up link.
 #[cfg(target_arch = "wasm32")]
 pub fn clear_reset_token_from_url() {
-    if let Some(history) = web_sys::window().and_then(|w| w.history().ok()) {
-        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/"));
-    }
+    replace_address("/");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn clear_reset_token_from_url() {}
+
+/// Take a consumed `/verify` or `/reset` link out of the address bar, for the
+/// same reason as [`clear_reset_token_from_url`].
+#[cfg(target_arch = "wasm32")]
+pub fn clear_email_link_from_url() {
+    replace_address("/");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_email_link_from_url() {}
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn reset_token_from_query(search: &str) -> Option<String> {
@@ -895,6 +1011,8 @@ fn reset_token_from_query(search: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::reset_token_from_query;
+    use super::email_link_from_url;
+    use super::EmailLink;
 
     #[test]
     fn finds_the_reset_token_in_a_query_string() {
@@ -903,5 +1021,101 @@ mod tests {
         assert_eq!(reset_token_from_query("?reset="), None);
         assert_eq!(reset_token_from_query("?resets=abc"), None);
         assert_eq!(reset_token_from_query(""), None);
+    }
+
+    fn verify(email: &str, code: &str) -> EmailLink {
+        EmailLink::Verify { email: email.to_string(), code: code.to_string() }
+    }
+
+    fn reset(email: &str, code: &str) -> EmailLink {
+        EmailLink::Reset { email: email.to_string(), code: code.to_string() }
+    }
+
+    #[test]
+    fn both_emailed_links_parse() {
+        assert_eq!(
+            email_link_from_url("/verify", "?email=a%40b.c&code=123456"),
+            Some(verify("a@b.c", "123456"))
+        );
+        assert_eq!(
+            email_link_from_url("/reset", "?email=a%40b.c&code=123456"),
+            Some(reset("a@b.c", "123456"))
+        );
+        // The path alone decides which; a trailing slash is the same page.
+        assert_eq!(email_link_from_url("/verify/", "?email=a@b.c&code=1234"), Some(verify("a@b.c", "1234")));
+        assert_eq!(email_link_from_url("/reset/", "?email=a@b.c&code=12345678"), Some(reset("a@b.c", "12345678")));
+    }
+
+    #[test]
+    fn a_percent_encoded_email_decodes() {
+        // The server's own encoder escapes everything outside the unreserved
+        // set, so a `+` in an address stays a plus, not a space.
+        assert_eq!(
+            email_link_from_url("/verify", "?email=a%2Bb%40example.com&code=000000"),
+            Some(verify("a+b@example.com", "000000"))
+        );
+        assert_eq!(
+            email_link_from_url("/verify", "?email=ada%20l%40example.com&code=4321"),
+            Some(verify("ada l@example.com", "4321"))
+        );
+        // A broken escape is not a link, not a panic.
+        assert_eq!(email_link_from_url("/verify", "?email=a%4&code=1234"), None);
+        assert_eq!(email_link_from_url("/verify", "?email=a%zzb@c.d&code=1234"), None);
+    }
+
+    #[test]
+    fn extra_parameters_are_ignored_and_order_does_not_matter() {
+        assert_eq!(
+            email_link_from_url("/verify", "?utm=x&code=123456&email=a@b.c&extra=1"),
+            Some(verify("a@b.c", "123456"))
+        );
+        // A repeated parameter: the first one wins.
+        assert_eq!(
+            email_link_from_url("/verify", "?email=a@b.c&email=z@y.x&code=1234"),
+            Some(verify("a@b.c", "1234"))
+        );
+    }
+
+    #[test]
+    fn a_link_missing_its_email_or_code_is_not_one() {
+        assert_eq!(email_link_from_url("/verify", "?code=123456"), None);
+        assert_eq!(email_link_from_url("/verify", "?email=a@b.c"), None);
+        assert_eq!(email_link_from_url("/verify", ""), None);
+        assert_eq!(email_link_from_url("/verify", "?email=&code=123456"), None);
+        assert_eq!(email_link_from_url("/verify", "?email=a@b.c&code="), None);
+        // A value with no `=` at all is skipped, not a panic.
+        assert_eq!(email_link_from_url("/verify", "?email&code=123456"), None);
+    }
+
+    #[test]
+    fn only_a_4_to_8_digit_code_is_a_code() {
+        for bad in ["", "1", "12", "123", "123456789", "abcd", "12a456", "-12345", "12 456", "１２３４"] {
+            assert_eq!(email_link_from_url("/verify", &format!("?email=a@b.c&code={bad}")), None, "code {bad:?}");
+        }
+        // Surrounding whitespace is trimmed, then re-checked.
+        assert_eq!(
+            email_link_from_url("/reset", "?email=a%40b.c&code=%20123456%20"),
+            Some(reset("a@b.c", "123456"))
+        );
+    }
+
+    #[test]
+    fn other_paths_are_not_emailed_links() {
+        for path in ["", "/", "/signin", "/verify/extra", "/resetting", "/verifyx", "/app/verify"] {
+            assert_eq!(email_link_from_url(path, "?email=a@b.c&code=123456"), None, "path {path:?}");
+        }
+        // Empty input on both halves.
+        assert_eq!(email_link_from_url("", ""), None);
+    }
+
+    #[test]
+    fn the_legacy_reset_link_is_not_claimed() {
+        // `/?reset=<token>` belongs to the old standalone server's token and
+        // is read by `reset_token_from_query`; this parser must leave it alone
+        // so the two never fight over the same address.
+        assert_eq!(email_link_from_url("/", "?reset=abc123"), None);
+        assert_eq!(email_link_from_url("/", "?email=a@b.c&code=123456"), None);
+        assert_eq!(reset_token_from_query("?reset=abc123").as_deref(), Some("abc123"));
+        assert_eq!(reset_token_from_query("?email=a@b.c&code=123456"), None);
     }
 }
