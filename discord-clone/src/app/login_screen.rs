@@ -898,7 +898,7 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
                 Screen::SignUp => ("Already have an account?", "Log in", Screen::LogIn, "login-signin-toggle"),
                 Screen::Reset => ("Remembered it?", "Log in", Screen::LogIn, "login-signin-toggle"),
                 Screen::VerifyEmail => ("Wrong email?", "Start over", Screen::LogIn, "login-signin-toggle"),
-                Screen::Forgot => ("Remembered it?", "Log in", Screen::LogIn, "login-signin-toggle"),
+                Screen::Forgot => ("Remembered it?", "Back to log in", Screen::LogIn, "login-signin-toggle"),
             };
             let switch_link = ui! {
                 view(style = StyleRules {
