@@ -672,4 +672,23 @@ mod tests {
         assert_eq!(role_slug("Mod -- Team!!"), "mod-team-");
         assert_eq!(role_slug("  a b"), "-a-b");
     }
+
+    #[test]
+    fn every_preset_colour_has_its_own_swatch_anchor() {
+        use super::{swatch_id, COLORS};
+        // The robot suite picks a preset by its anchor; each of the 11
+        // presets must map to a distinct id, and "" (no colour) is its own.
+        let mut seen: Vec<&str> = Vec::new();
+        for color in COLORS {
+            let id = swatch_id(color);
+            assert!(id != "role-swatch-other", "preset {color:?} fell through to the fallback");
+            assert!(!seen.contains(&id), "preset {color:?} shares {id}");
+            seen.push(id);
+        }
+        assert_eq!(seen.len(), COLORS.len());
+        assert_eq!(swatch_id(""), "role-swatch-none");
+        assert_eq!(swatch_id("#1abc9c"), "role-swatch-teal");
+        // A colour outside the presets (a custom theme's) gets the fallback.
+        assert_eq!(swatch_id("#123456"), "role-swatch-other");
+    }
 }
