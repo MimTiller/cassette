@@ -74,3 +74,68 @@ impl Default for Status {
 pub fn now_secs() -> i64 {
     runtime_shared::time::epoch_millis() / 1_000
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Status;
+
+    #[test]
+    fn every_status_has_its_discord_profile_name() {
+        assert_eq!(Status::Online.name(), "Online");
+        assert_eq!(Status::Idle.name(), "Idle");
+        assert_eq!(Status::Dnd.name(), "Do Not Disturb");
+        assert_eq!(Status::Invisible.name(), "Invisible");
+    }
+
+    #[test]
+    fn only_dnd_and_invisible_carry_a_menu_hint() {
+        assert_eq!(Status::Dnd.hint(), Some("You will not receive notifications"));
+        assert_eq!(Status::Invisible.hint(), Some("You will appear offline"));
+        assert_eq!(Status::Online.hint(), None);
+        assert_eq!(Status::Idle.hint(), None);
+    }
+
+    #[test]
+    fn every_status_has_a_distinct_dot_color() {
+        let colors = [
+            Status::Online.color(),
+            Status::Idle.color(),
+            Status::Dnd.color(),
+            Status::Invisible.color(),
+        ];
+        for (i, c) in colors.iter().enumerate() {
+            assert!(!c.is_empty(), "status {i} has no color");
+            assert_eq!(colors.iter().filter(|x| *x == c).count(), 1, "duplicate color {c}");
+        }
+    }
+
+    #[test]
+    fn wire_names_round_trip_for_every_status() {
+        for st in Status::ALL {
+            assert_eq!(Status::from_wire(st.wire()), st);
+        }
+        assert_eq!(Status::Online.wire(), "online");
+        assert_eq!(Status::Idle.wire(), "idle");
+        assert_eq!(Status::Dnd.wire(), "dnd");
+        assert_eq!(Status::Invisible.wire(), "invisible");
+    }
+
+    #[test]
+    fn an_unknown_or_differently_cased_wire_name_is_online() {
+        // The gateway only ever sends the four lowercase names; anything
+        // else (a typo, an empty field, a renamed status) must not panic or
+        // invent a status.
+        assert_eq!(Status::from_wire("bogus"), Status::Online);
+        assert_eq!(Status::from_wire(""), Status::Online);
+        assert_eq!(Status::from_wire("ONLINE"), Status::Online, "matching is exact");
+        assert_eq!(Status::from_wire(" online"), Status::Online);
+    }
+
+    #[test]
+    fn a_fresh_user_is_online() {
+        assert_eq!(Status::default(), Status::Online);
+        assert_eq!(Status::ALL.len(), 4);
+        assert!(Status::ALL.contains(&Status::Online));
+        assert!(Status::ALL.contains(&Status::Invisible));
+    }
+}
