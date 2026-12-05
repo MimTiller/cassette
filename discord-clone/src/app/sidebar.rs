@@ -1541,7 +1541,11 @@ fn live_category_header(
 ) -> Element {
     use discord_server::permissions::Permissions as P;
     let is_collapsed = collapsed.get().contains(&id);
-    let manage = crate::mentions::can(P::MANAGE_CHANNELS);
+    // The server's category verbs (`create_category` / `rename_category` /
+    // `delete_category` in chat-api's spaces.rs) require
+    // `ManageSpaceSettings`, which the client's table maps from
+    // `MANAGE_SERVER` — not `MANAGE_CHANNELS`.
+    let manage = crate::mentions::can(P::MANAGE_SERVER);
     // Whether the pointer is over this header. The manage gear shows only
     // while hovered (the channel rows' rule), and only for a viewer who may
     // manage the category.
@@ -1770,8 +1774,14 @@ fn server_dropdown(
                 items.push(Some(("Server Settings".to_string(), "menu-server-settings", false, true, settings.clone())));
             }
             if crate::mentions::can(P::MANAGE_CHANNELS) {
-                let (c1, c2) = (create.clone(), create.clone());
+                let c1 = create.clone();
                 items.push(Some(("Create Channel".to_string(), "menu-create-channel", false, true, Rc::new(move || (c1)("text")))));
+            }
+            // Categories are server-level rows: the server's `create_category`
+            // requires `ManageSpaceSettings`, which the client's table maps
+            // from `MANAGE_SERVER` — not the channel gate above.
+            if crate::mentions::can(P::MANAGE_SERVER) {
+                let c2 = create.clone();
                 items.push(Some(("Create Category".to_string(), "menu-create-category", false, true, Rc::new(move || (c2)("category")))));
             }
             if !is_owner {
