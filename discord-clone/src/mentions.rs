@@ -398,4 +398,150 @@ mod tests {
     fn tint_reads_hex() {
         assert_eq!(tint("#e91e63", 0.1), "rgba(233, 30, 99, 0.1)");
     }
+
+    #[test]
+    fn tint_accepts_bare_hex_and_an_alpha_of_any_shape() {
+        // The '#' is optional; an untrimmed role colour still parses.
+        assert_eq!(tint("e91e63", 0.5), "rgba(233, 30, 99, 0.5)");
+        // The alpha is interpolated verbatim, whatever it looks like.
+        assert_eq!(tint("#000000", 1.0), "rgba(0, 0, 0, 1)");
+        assert_eq!(tint("#ff00ff", 0.25), "rgba(255, 0, 255, 0.25)");
+    }
+
+    #[test]
+    fn tint_survives_a_short_or_bogus_hex() {
+        // A missing pair reads as 00 and a non-hex digit as 0 — the pill may
+        // lose its colour tint, but nothing may panic.
+        assert_eq!(tint("#fff", 0.1), "rgba(255, 0, 0, 0.1)");
+        assert_eq!(tint("", 0.1), "rgba(0, 0, 0, 0.1)");
+        assert_eq!(tint("#zzzzzz", 0.1), "rgba(0, 0, 0, 0.1)");
+        assert_eq!(tint("#gggggg", 0.1), "rgba(0, 0, 0, 0.1)");
+    }
+
+    /// The permission helpers read the thread-local CTX. No other test in
+    /// this binary writes it (the installers that do all spawn RPCs, which
+    /// never answer in a test), so writing it here is safe; the state is
+    /// reset to the default afterwards so a later test in the same binary
+    /// sees the untouched state.
+    fn with_ctx(f: impl FnOnce()) {
+        let installed = Ctx {
+            server_id: Some(1),
+            users: vec![(7, "ada".into()), (8, "bob".into())],
+            owner_id: Some(7),
+            perms: Some(discord_server::permissions::MyPermissions {
+                server_id: 1,
+                server: Permissions::MANAGE_MESSAGES.union(Permissions::MENTION_EVERYONE),
+                channels: vec![(42, Permissions::SEND_MESSAGES)],
+                rank: Rank::Role(3),
+            }),
+            channel: None,
+            roles: RolesSnapshot {
+                server_id: 1,
+                // r10 is coloured, so ada (its holder) resolves a name colour.
+                roles: vec![CustomRole { color: "#e91e63".into(), ..role(10, 5) }],
+                assignments: vec![(7, 10)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        CTX.with(|c| *c.borrow_mut() = installed);
+        f();
+        CTX.with(|c| *c.borrow_mut() = Ctx::default());
+    }
+
+    #[test]
+    fn server_wide_permissions_are_read_from_the_snapshot() {
+        with_ctx(|| {
+            assert!(can(Permissions::MANAGE_MESSAGES));
+            assert!(can(Permissions::MENTION_EVERYONE));
+            assert!(can_mention_everyone());
+            assert!(!can(Permissions::BAN_MEMBERS), "not in the snapshot");
+        });
+    }
+
+    #[test]
+    fn channel_permissions_come_from_the_channels_list() {
+        with_ctx(|| {
+            assert!(can_in(42, Permissions::SEND_MESSAGES));
+            assert!(!can_in(42, Permissions::BAN_MEMBERS), "only SEND_MESSAGES there");
+            assert!(!can_in(99, Permissions::SEND_MESSAGES), "a channel not in the list");
+            assert!(!can_in(99, Permissions::NONE), "an unknown channel grants nothing");
+        });
+    }
+
+    #[test]
+    fn my_rank_is_the_snapshot_rank() {
+        with_ctx(|| {
+            assert_eq!(my_rank(), Rank::Role(3));
+        });
+    }
+
+    #[test]
+    fn before_permissions_load_nothing_is_granted() {
+        // The default CTX (nothing installed, no fetch answered yet).
+        assert!(!can(Permissions::MANAGE_MESSAGES));
+        assert!(!can_in(42, Permissions::SEND_MESSAGES));
+        assert_eq!(my_rank(), Rank::Everyone);
+        assert!(!perms_known());
+    }
+
+    #[test]
+    fn a_user_name_resolves_to_their_role_colour() {
+        with_ctx(|| {
+            // ada holds r10, which is coloured.
+            assert_eq!(name_color("ada").as_deref(), Some("#e91e63"));
+            // bob holds no roles, and a non-member has none either.
+            assert_eq!(name_color("bob"), None);
+            assert_eq!(name_color("nobody"), None);
+        });
+    }
+
+    #[test]
+    fn member_lookups_go_by_id_and_name() {
+        with_ctx(|| {
+            assert_eq!(member_ids(), vec![7, 8]);
+            assert_eq!(username_of(7).as_deref(), Some("ada"));
+            assert_eq!(username_of(8).as_deref(), Some("bob"));
+            assert_eq!(username_of(99), None);
+        });
+    }
+
+    #[test]
+    fn mention_marking_round_trips() {
+        with_ctx(|| {
+            assert!(!mentions_me(5));
+            mark_message(5, true);
+            assert!(mentions_me(5));
+            mark_message(5, false);
+            assert!(!mentions_me(5));
+            // Marking an unmarked message is a no-op, not an error.
+            mark_message(6, false);
+            assert!(!mentions_me(6));
+        });
+    }
+
+    #[test]
+    fn the_completion_pool_lists_members_then_channels_then_roles() {
+        with_ctx(|| {
+            let pool = completion_pool();
+            assert_eq!(pool[0], "ada");
+            assert_eq!(pool[1], "bob");
+            assert_eq!(pool[2], "everyone");
+            assert_eq!(pool[3], "here");
+            // The signed-in user may mention everyone, so the role joins too.
+            assert_eq!(pool[4], "r10");
+            assert_eq!(pool.len(), 5);
+        });
+    }
+
+    #[test]
+    fn completion_hints_describe_channels_and_roles_only() {
+        with_ctx(|| {
+            assert_eq!(completion_hint("everyone").as_deref(), Some("Notify everyone in this server"));
+            assert_eq!(completion_hint("here").as_deref(), Some("Notify everyone online"));
+            assert_eq!(completion_hint("r10").as_deref(), Some("Role"));
+            // A member with no display name gets no hint.
+            assert_eq!(completion_hint("ada"), None);
+        });
+    }
 }
