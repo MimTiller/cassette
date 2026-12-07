@@ -100,7 +100,6 @@ pub(crate) fn nav_id(label: &str) -> &'static str {
         "Notifications" => "settings-nav-notifications",
         "Keybinds" => "settings-nav-keybinds",
         "Voice & Video" => "settings-nav-voice-video",
-        "Instance Settings" => "settings-nav-instance-settings",
         "Log Out" => "settings-nav-log-out",
         "Overview" => "settings-nav-overview",
         "Roles" => "settings-nav-roles",
@@ -1574,8 +1573,6 @@ pub fn UserSettings(
     active: Signal<usize>,
     on_close: Option<Rc<dyn Fn()>>,
     on_logout: Option<Rc<dyn Fn()>>,
-    instance_visible: Signal<bool>,
-    on_instance_settings: Option<Rc<dyn Fn()>>,
 ) -> Element {
     // The accent is owned here (the gateway doesn't read it) and seeded from
     // storage (default Discord blurple).
@@ -1629,24 +1626,6 @@ pub fn UserSettings(
         }
         nav.push(nav_row(label, false, nav_id(label), active, i, None));
     }
-    // The Instance Settings row: shown only to instance admins (and while
-    // no admin exists yet, the setup flow), so it switches itself in place.
-    let vis = instance_visible.clone();
-    let inst_row: Element = switch(
-        move || vis.get(),
-        move |on: &bool| {
-            if *on {
-                ui! {
-                    view(style = StyleRules { ..Default::default() }) {
-                        nav_row("Instance Settings", false, nav_id("Instance Settings"), active, usize::MAX, on_instance_settings.clone())
-                    }
-                }
-            } else {
-                ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} }
-            }
-        },
-    );
-    nav.push(inst_row);
     nav.push(nav_divider());
     nav.push(nav_row("Log Out", true, nav_id("Log Out"), active, usize::MAX, on_logout));
     settings_layout(nav, panel, on_close)
@@ -1904,7 +1883,6 @@ mod nav_id_tests {
             ("Notifications", "settings-nav-notifications"),
             ("Keybinds", "settings-nav-keybinds"),
             ("Voice & Video", "settings-nav-voice-video"),
-            ("Instance Settings", "settings-nav-instance-settings"),
             ("Log Out", "settings-nav-log-out"),
             ("Overview", "settings-nav-overview"),
             ("Roles", "settings-nav-roles"),

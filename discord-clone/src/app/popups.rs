@@ -98,13 +98,6 @@ fn dialogs(s: &ShellState) -> Rc<Vec<Entry>> {
         notif_mode, profile_mode, rc_open, shortcuts_mode, ss_open, ..
     } = s.clone();
     Rc::new(vec![
-        // First, so Escape closes it before the User Settings screen it opens
-        // over. Instance Settings installs its state later (`overlays::build`),
-        // so its signal is read when Escape is pressed, not while building this.
-        Entry {
-            open: Rc::new(|| crate::instance_settings_panel::open_signal().get()),
-            close: Rc::new(|| crate::instance_settings_panel::open_signal().set(false)),
-        },
         // The crop dialog's close also releases its object URL.
         Entry {
             open: Rc::new(|| crate::avatar_crop::open_signal().get().is_some()),

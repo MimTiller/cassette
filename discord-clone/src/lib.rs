@@ -111,8 +111,6 @@ mod invite_expiry_selector;
 mod reply_preview_bar;
 #[path = "components/reply_reference_strip.rs"]
 mod reply_reference_strip;
-#[path = "components/instance_settings_panel.rs"]
-mod instance_settings_panel;
 #[path = "components/spoiler_tag.rs"]
 mod spoiler_tag;
 #[path = "components/invite_link_display.rs"]

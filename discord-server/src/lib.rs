@@ -85,26 +85,9 @@ pub mod server_emoji;
 // Server stickers: big images sent as whole messages (see stickers.rs).
 pub mod stickers;
 
-// The identity-provider seam in front of login/signup (see `src/identity.rs`).
-// Server-only: the `#[server]` fns in `auth` compile to client RPC stubs on
-// the wasm build and never reference a provider.
-#[cfg(feature = "server")]
-pub mod identity;
-#[cfg(feature = "server")]
-pub mod db;
-#[cfg(feature = "server")]
-pub mod media;
-#[cfg(feature = "server")]
-pub mod realtime;
-#[cfg(feature = "server")]
-pub mod membership;
 pub mod voice;
 // Instance-wide settings the host admin configures (see `src/instance.rs`).
 pub mod instance;
-#[cfg(feature = "server")]
-pub mod rate_limit;
-#[cfg(feature = "server")]
-pub mod session;
 
 /// Shared e2e serialization guard. Every HTTP/WebSocket e2e test installs its
 /// `Db` into the same process-wide `server::install_state` slot (the macro
