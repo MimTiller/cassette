@@ -70,7 +70,9 @@ pub mod search;
 // GIF search for the composer's GIF picker (Giphy, key kept server-side).
 pub mod gifs;
 
-// Link preview cards (guarded page fetches).
+// Link preview cards (guarded page fetches). The wire `Embed` type is
+// re-exported from the shared `cassette-wire` crate inside this module, so
+// `discord_server::link_previews::Embed` keeps resolving.
 pub mod link_previews;
 
 // Per-server and per-channel notification levels and mutes.

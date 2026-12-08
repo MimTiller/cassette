@@ -61,6 +61,10 @@ server = [
 sidecar = ["dep:dev-server"]
 
 [dependencies]
+# Shared wire types (serde structs the client and the server exchange). Kept in
+# a client-owned crate so the wasm client never depends on discord-server's
+# internals; re-exported from `lib.rs` so existing paths keep resolving.
+cassette-wire = { path = "../cassette-wire" }
 # `runtime-scene` is needed because `register_scene_extensions` is generic
 # over the scene `Registry` host (the CLI-generated wrappers call it).
 runtime-scene = { version = "=2.2.0", registry = "idealyst" }

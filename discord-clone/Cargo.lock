@@ -870,6 +870,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cassette-wire"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1465,6 +1473,7 @@ version = "0.0.1"
 dependencies = [
  "call-audio",
  "call-session",
+ "cassette-wire",
  "chat-keys",
  "chat-model",
  "clipboard",
@@ -1510,6 +1519,7 @@ dependencies = [
 name = "discord-server"
 version = "0.0.1"
 dependencies = [
+ "cassette-wire",
  "js-sys",
  "runtime-scene",
  "serde",

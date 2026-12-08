@@ -1,0 +1,22 @@
+[package]
+name = "cassette-wire"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Shared wire types between the server (`discord-server`) and the wasm client
+# (`discord-clone`). The client depends on this crate directly so it never has
+# to reach into `discord-server`'s internals for a type it serializes over the
+# wire. It is wasm-clean by construction: serde + serde_json only, no `server`
+# SDK, no rusqlite, no tokio.
+
+# Standalone scaffold (NOT a member of the parent workspace): the empty
+# `[workspace]` table below detaches it so cargo doesn't pull it in and it
+# keeps its own warm `target/`.
+[workspace]
+
+[dependencies]
+# Wire types are shared between the server and the wasm client, so serde is a
+# normal (non-optional) dependency at the same pins discord-server uses.
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"

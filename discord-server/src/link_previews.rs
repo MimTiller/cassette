@@ -9,22 +9,12 @@
 //! and a page's image is copied into the media store so viewers never load
 //! third-party URLs.
 
-use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// One preview card.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub struct Embed {
-    pub url: String,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub site_name: Option<String>,
-    /// A `/media/…` path.
-    pub image: Option<String>,
-    /// The image's pixel size, so a client can lay it out before it loads.
-    #[serde(default)]
-    pub image_size: Option<(u32, u32)>,
-}
+// The wire card shape lives in the shared `cassette-wire` crate; re-export it
+// so `discord_server::link_previews::Embed` keeps resolving (gateway frames and
+// the wasm client both name it through this path).
+pub use cassette_wire::link_previews::Embed;
 
 /// At most this many links in one message get a card.
 pub const MAX_LINKS: usize = 3;
