@@ -29,12 +29,68 @@
       }
     </script>
     <script>
-      // Android soft keyboards often send no keydown for Enter; they fire a
-      // beforeinput with inputType 'insertLineBreak' instead. Re-dispatch a
-      // synthetic Enter keydown so the composer's Enter-sends handler runs.
-      // Scoped to the message composer (placeholder "Message" or
-      // "Message #<channel>") on coarse-pointer (touch) devices; a real
-      // Enter keydown never arrives alongside a beforeinput, so no double send.
+      // Tag the message composer with enterkeyhint="send" so Android soft
+      // keyboards show a send action on Enter. Some Android keyboards (Gboard
+      // on Pixel) treat Enter as "next field" and fire no key event at all,
+      // so neither the app's Enter handler nor the beforeinput fallback below
+      // can run. Runs on every device: tagging the composer is harmless
+      // elsewhere. Scoped to the composer's placeholder, like the fallback.
+      function isMessageComposer(el) {
+        if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return false;
+        var ph = el.placeholder || "";
+        return ph === "Message" || ph.indexOf("Message #") === 0;
+      }
+      function tagMessageComposer(el) {
+        if (isMessageComposer(el) && el.getAttribute("enterkeyhint") !== "send") {
+          el.setAttribute("enterkeyhint", "send");
+        }
+      }
+      function scanForMessageComposers(root) {
+        var fields = root.querySelectorAll("input, textarea");
+        for (var i = 0; i < fields.length; i++) tagMessageComposer(fields[i]);
+      }
+      // Tag composers as they are added, and re-tag when a placeholder
+      // changes into (or away from) the composer's.
+      new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var r = records[i];
+          if (r.type === "attributes") {
+            tagMessageComposer(r.target);
+          } else {
+            for (var j = 0; j < r.addedNodes.length; j++) {
+              var n = r.addedNodes[j];
+              if (n.nodeType !== 1) continue;
+              tagMessageComposer(n);
+              scanForMessageComposers(n);
+            }
+          }
+        }
+      }).observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ["placeholder"]
+      });
+      // A composer that replaced the tracked node gets tagged on focus.
+      addEventListener("focusin", function (e) { tagMessageComposer(e.target); }, true);
+      if (document.readyState === "loading") {
+        addEventListener("DOMContentLoaded", function () { scanForMessageComposers(document); });
+      } else {
+        scanForMessageComposers(document);
+      }
+    </script>
+    <script>
+      // Fallback for Android keyboards that do fire a beforeinput with
+      // inputType 'insertLineBreak' but no keydown for Enter: on coarse-pointer
+      // devices, press the composer's Send button when one exists, else
+      // re-dispatch a synthetic Enter keydown so the composer's Enter-sends
+      // handler runs. Scoped to the message composer (placeholder "Message" or
+      // "Message #<channel>"); a real Enter keydown never arrives alongside a
+      // beforeinput, so no double send.
+      function findComposerSendButton(el) {
+        for (var node = el, depth = 0; node && depth < 8; node = node.parentElement, depth++) {
+          var btn = node.querySelector('[aria-label="Send"], [title="Send"]');
+          if (btn && typeof btn.click === "function") return btn;
+        }
+        return null;
+      }
       if (window.matchMedia && matchMedia("(pointer: coarse)").matches) {
         addEventListener("beforeinput", function (e) {
           if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
@@ -43,6 +99,11 @@
           var ph = el.placeholder || "";
           if (ph !== "Message" && ph.indexOf("Message #") !== 0) return;
           e.preventDefault();
+          var sendBtn = findComposerSendButton(el);
+          if (sendBtn) {
+            sendBtn.click();
+            return;
+          }
           el.dispatchEvent(new KeyboardEvent("keydown", {
             key: "Enter", code: "Enter", keyCode: 13, which: 13,
             shiftKey: false, bubbles: true, cancelable: true
