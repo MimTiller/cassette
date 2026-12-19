@@ -28,6 +28,28 @@
         });
       }
     </script>
+    <script>
+      // Android soft keyboards often send no keydown for Enter; they fire a
+      // beforeinput with inputType 'insertLineBreak' instead. Re-dispatch a
+      // synthetic Enter keydown so the composer's Enter-sends handler runs.
+      // Scoped to the message composer (placeholder "Message" or
+      // "Message #<channel>") on coarse-pointer (touch) devices; a real
+      // Enter keydown never arrives alongside a beforeinput, so no double send.
+      if (window.matchMedia && matchMedia("(pointer: coarse)").matches) {
+        addEventListener("beforeinput", function (e) {
+          if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
+          var el = e.target;
+          if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return;
+          var ph = el.placeholder || "";
+          if (ph !== "Message" && ph.indexOf("Message #") !== 0) return;
+          e.preventDefault();
+          el.dispatchEvent(new KeyboardEvent("keydown", {
+            key: "Enter", code: "Enter", keyCode: 13, which: 13,
+            shiftKey: false, bubbles: true, cancelable: true
+          }));
+        }, true);
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
