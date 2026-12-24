@@ -72,6 +72,11 @@ pub(crate) fn drop_channel(channel_id: i64) -> bool {
     })
 }
 
+/// Which video `user_id` sends in `channel_id`: another one has another name.
+pub(crate) fn track(channel_id: i64, user_id: i64) -> Option<String> {
+    FEEDS.with(|f| f.borrow().get(&(channel_id, user_id)).map(|h| h.track.clone()))
+}
+
 /// The live video for `user_id` in `channel_id`, if this tab has one.
 pub(crate) fn feed(channel_id: i64, user_id: i64) -> Option<MediaStream> {
     FEEDS.with(|f| f.borrow().get(&(channel_id, user_id)).map(|h| h.stream.clone()))
@@ -112,8 +117,10 @@ mod tests {
         let ch = 900_001;
         assert!(update(ch, vec![feed_of(1, "TR_a", false), feed_of(2, "TR_b", true)]), "first sweep adds two");
         assert!(feed(ch, 1).is_some() && feed(ch, 2).is_some());
+        assert_eq!(track(ch, 1).as_deref(), Some("TR_a"));
         assert!(!update(ch, vec![feed_of(1, "TR_a", false), feed_of(2, "TR_b", true)]), "same tracks: no repaint");
         assert!(update(ch, vec![feed_of(1, "TR_c", false), feed_of(2, "TR_b", true)]), "a new track for user 1");
+        assert_eq!(track(ch, 1).as_deref(), Some("TR_c"));
         assert!(update(ch, vec![feed_of(1, "TR_c", false)]), "user 2 stopped sharing");
         assert!(feed(ch, 2).is_none(), "user 2's tile falls back to the avatar");
         assert!(drop_channel(ch) && feed(ch, 1).is_none(), "leaving drops the channel");

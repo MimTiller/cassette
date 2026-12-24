@@ -1,27 +1,20 @@
-//! `sticker_picker` — the composer's sticker button and picker card.
-//!
-//! The card is the GIF picker's size and shape: a search field, then the
-//! stickers of every server you are in, the open server's first, each under
-//! its server's name. Search matches a sticker's name, description and
-//! related emoji. Tapping one hands it to `on_pick`; the composer sends it at
-//! once. Shared by the channel composer and the live DM composer.
+//! The sticker picker of a message box: a search field over the stickers of
+//! every server the user is in, the open server's first, each server's under
+//! its name. The caller sends the one that is pressed.
 
-use crate::backend::Sticker;
-use crate::composer_icons::sticker_url;
-use crate::style_helpers::{col, px, rounded};
-use crate::theme;
-use icons_lucide::SEARCH;
-use runtime_core::{
-    component, icon, memo, signal, ui, AlignItems, Element, FlexDirection, FlexWrap, FontWeight,
-    JustifyContent, ObjectFit, Overflow, Signal, StyleRules, TouchPhase, TouchResponse, Tokenized,
-};
 use std::rc::Rc;
 
-const CARD_W: f32 = 420.0;
-const CARD_H: f32 = 440.0;
-const PAD: f32 = 12.0;
-const GAP: f32 = 8.0;
-const TILE: f32 = 88.0;
+use runtime_core::{component, memo, pressable, signal, ui, Element, IntoElement, ObjectFit, Signal, StyleRules};
+
+use crate::avatar_chip::grow;
+use crate::backend::Sticker;
+use crate::hint::{Hint, HintPlace};
+use crate::picker_card::{PickerCard, PickerTitle};
+use crate::picture::{NameTile, Picture};
+use crate::style_helpers::px;
+use crate::styles::{
+    PickerFoot, PickerFootName, StickerGrid, StickerGroup, StickerTileBox, StickerTileBoxMarked, STICKER_FACE_PX,
+};
 
 /// One server's stickers, as the picker lists them.
 #[derive(Clone, PartialEq)]
@@ -31,153 +24,12 @@ struct Group {
     stickers: Vec<Sticker>,
 }
 
-/// The open/close decision a composer popover toggle makes on a press that
-/// ends on it: the popover's open flag flips. Closing the other pickers is
-/// the caller's job (it writes signals); this part stays pure so the
-/// decision is unit-tested.
-pub(crate) fn sticker_open_condition(open: bool) -> bool {
-    !open
-}
-
-/// The sticker button: opens/closes the picker (closing the others first),
-/// beside the GIF and emoji buttons.
-#[component]
-pub(crate) fn StickerButton(
-    on: Signal<bool>,
-    #[prop(static)] close_others: Vec<Signal<bool>>,
-) -> Element {
-    let hovered = signal(false);
-    ui! {
-        view(style = move || StyleRules {
-            width: Some(px(28.0)),
-            height: Some(px(28.0)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            flex_shrink: Some(Tokenized::Literal(0.0)),
-            background: Some(col(if hovered.get() { theme::BG_HOVER } else { "transparent" })),
-            ..rounded(14.0)
-        }, test_id = "sticker-button") {
-            image(
-                src = move || sticker_url(
-                    theme::live(if hovered.get() { theme::INTERACTIVE } else { theme::TEXT_MUTED }).0
-                ),
-                alt = "Sticker",
-                style = StyleRules { width: Some(px(24.0)), height: Some(px(24.0)), ..Default::default() },
-            )
-        }
-        .on_hover(move |on_| hovered.set(on_))
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                for other in &close_others {
-                    other.set(false);
-                }
-                on.set(sticker_open_condition(on.get()));
-            }
-            TouchResponse::CONSUMED
-        })
-    }
-}
-
-
-
 /// Whether `s` matches the lower-cased search `q` (empty matches all).
 fn matches(s: &Sticker, q: &str) -> bool {
     q.is_empty()
         || s.name.to_lowercase().contains(q)
         || s.description.to_lowercase().contains(q)
         || s.related_emoji.to_lowercase().contains(q)
-}
-
-/// A server's header line: its name in bold muted text, on a full row of its
-/// own (the wide width forces the wrapping grid to break the line).
-#[component]
-fn StickerHeader(#[prop(static)] name: String) -> Element {
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(CARD_W - 2.0 * PAD)),
-            align_items: Some(AlignItems::FlexStart),
-            ..Default::default()
-        }) {
-            text(style = StyleRules {
-                font_size: Some(px(12.0)),
-                font_weight: Some(FontWeight::Bold),
-                color: Some(col(theme::TEXT_MUTED)),
-                ..Default::default()
-            }) { name.to_uppercase() }
-        }
-    }
-}
-
-/// One tile of the grid: the sticker image, tap handing it to `on_pick`.
-/// `on_pick` is a static prop holding the shared `Rc`; each cell clones it
-/// into its own `on_touch`, like the emoji picker's cells.
-#[component]
-fn StickerTile(
-    #[prop(static)] id: i64,
-    #[prop(static)] server_id: i64,
-    #[prop(static)] name: String,
-    #[prop(static)] description: String,
-    #[prop(static)] related_emoji: String,
-    #[prop(static)] image: String,
-    on_pick: Option<Rc<dyn Fn(Sticker)>>,
-) -> Element {
-    let (src, alt) = (crate::auth::media_url(image.clone()), name.clone());
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(TILE)),
-            height: Some(px(TILE)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            ..rounded(6.0)
-        }, test_id = "sticker-tile") {
-            image(
-                src = src,
-                alt = alt,
-                style = StyleRules {
-                    width: Some(px(TILE - 8.0)),
-                    height: Some(px(TILE - 8.0)),
-                    object_fit: Some(ObjectFit::Contain),
-                    ..Default::default()
-                },
-            )
-        }
-        .on_touch({
-            let p = on_pick;
-            let (sid, server, nm, desc, related, img) = (id, server_id, name, description, related_emoji, image);
-            move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    if let Some(p) = &p {
-                        (p)(Sticker {
-                            id: sid,
-                            server_id: server,
-                            name: nm.clone(),
-                            description: desc.clone(),
-                            related_emoji: related.clone(),
-                            image: img.clone(),
-                        });
-                    }
-                }
-                TouchResponse::CONSUMED
-            }
-        })
-    }
-}
-
-/// One grid item: a server's header or one of its sticker cells, keyed so a
-/// search narrows or widens the list without rebuilding the cells that stay.
-#[derive(Clone, PartialEq)]
-enum GridItem {
-    Header { server_id: i64, name: String },
-    Cell { server_id: i64, sticker: Sticker },
-}
-
-impl GridItem {
-    fn key(&self) -> String {
-        match self {
-            GridItem::Header { server_id, .. } => format!("h:{server_id}"),
-            GridItem::Cell { sticker, .. } => format!("c:{}", sticker.id),
-        }
-    }
 }
 
 /// The groups in picker order: the open server first, then the rest as the
@@ -196,150 +48,142 @@ fn ordered(mut groups: Vec<Group>, current: Option<i64>) -> Vec<Group> {
 #[component]
 pub fn StickerPicker(on_pick: Option<Rc<dyn Fn(Sticker)>>) -> Element {
     let query = signal(String::new());
+    // `None` until every server was asked.
     let groups: Signal<Option<Vec<Group>>> = signal(None);
     let current = crate::mentions::server_id();
-
-    // Every server's stickers, fetched once per opening.
-    let alive = runtime_core::ScopeAlive::current();
     runtime_core::spawn_then_in(
-        &alive,
+        &runtime_core::ScopeAlive::current(),
         async move {
-            let servers = crate::backend::list_servers().await.unwrap_or_default();
-            let mut out = Vec::new();
-            for s in servers {
-                let stickers = crate::backend::list_stickers(s.id).await.unwrap_or_default();
-                out.push(Group { server_id: s.id, name: s.name, stickers });
+            let mut groups = Vec::new();
+            for server in crate::backend::list_servers().await.unwrap_or_default() {
+                let stickers = crate::backend::list_stickers(server.id).await.unwrap_or_default();
+                groups.push(Group { server_id: server.id, name: server.name, stickers });
             }
-            out
+            groups
         },
-        move |out| groups.set(Some(ordered(out, current))),
+        move |found| groups.set(Some(ordered(found, current))),
     );
 
-    let shown = memo(move || -> Option<Vec<Group>> {
-        let q = query.get().trim().to_lowercase();
-        groups.get().map(|gs| {
-            gs.into_iter()
-                .map(|g| Group { stickers: g.stickers.into_iter().filter(|s| matches(s, &q)).collect(), ..g })
-                .filter(|g| !g.stickers.is_empty())
-                .collect()
-        })
-    });
-
-    // The status line while loading or empty ("" when results show), and the
-    // groups to grid otherwise, so the keyed loops re-reconcile rows when a
-    // search narrows or widens the list.
-    let status = memo(move || -> String {
-        match shown.get() {
-            None => "Loading stickers…".to_string(),
-            Some(gs) if gs.is_empty() && query.get().trim().is_empty() =>
-                "No stickers yet. Server admins can add them in Server Settings → Stickers.".to_string(),
-            Some(gs) if gs.is_empty() => "No stickers match that search.".to_string(),
-            Some(_) => String::new(),
-        }
-    });
-    // The grid's status line and keyed items, so the keyed loop re-reconciles
-    // rows when a search narrows or widens the list (the emoji picker's flat
-    // header/cell idiom).
-    let grid_items = memo(move || -> Vec<GridItem> {
-        shown.get()
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|g| {
-                let (sid, name, stickers) = (g.server_id, g.name, g.stickers);
-                std::iter::once(GridItem::Header { server_id: sid, name })
-                    .chain(stickers.into_iter().map(move |s| GridItem::Cell { server_id: sid, sticker: s }))
-            })
+    let shown = memo(move || -> Vec<Group> {
+        let typed = query.get().trim().to_lowercase();
+        let found = groups.get().unwrap_or_default().into_iter();
+        found
+            .map(|group| Group { stickers: group.stickers.into_iter().filter(|s| matches(s, &typed)).collect(), ..group })
+            .filter(|group| !group.stickers.is_empty())
             .collect()
     });
-    let pick_wrap = on_pick.clone();
-    let grid = ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Column),
-            gap: Some(px(GAP)),
-            padding_left: Some(px(PAD)),
-            padding_right: Some(px(PAD)),
-            padding_bottom: Some(px(PAD)),
-            ..Default::default()
-        }) {
-            if !status.get().is_empty() {
-                view(style = StyleRules {
-                    height: Some(px(200.0)),
-                    align_items: Some(AlignItems::Center),
-                    justify_content: Some(JustifyContent::Center),
-                    padding_left: Some(px(24.0)),
-                    padding_right: Some(px(24.0)),
-                    ..Default::default()
-                }) {
-                    text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { move || status.get() }
-                }
-            }
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                flex_wrap: Some(FlexWrap::Wrap),
-                gap: Some(px(4.0)),
-                ..Default::default()
-            }) {
-                for item in grid_items, key = item.key() {
-                    {
-                        match item {
-                            GridItem::Header { name, .. } => crate::sticker_picker::StickerHeader(name.clone()),
-                            GridItem::Cell { server_id, sticker, .. } => crate::sticker_picker::StickerTile(
-                                sticker.id,
-                                server_id,
-                                sticker.name.clone(),
-                                sticker.description.clone(),
-                                sticker.related_emoji.clone(),
-                                sticker.image.clone(),
-                                pick_wrap.clone(),
-                            ),
-                        }
-                    }
-                }
+    let nothing = memo(move || {
+        if groups.with(Option::is_none) || !shown.with(Vec::is_empty) {
+            ""
+        } else if query.with(|typed| typed.trim().is_empty()) {
+            "No stickers yet. Server admins can add them in Server Settings → Stickers."
+        } else {
+            "No stickers match that search."
+        }
+    });
+    // What Enter takes.
+    let first = memo(move || {
+        let searching = !query.with(|typed| typed.trim().is_empty());
+        shown.with(|groups| groups.first().filter(|_| searching).and_then(|group| group.stickers.first().cloned()))
+    });
+    // The sticker under the pointer, or the last one that was.
+    let pointed: Signal<Option<Sticker>> = signal(None);
+    let named = memo(move || {
+        let first = || shown.with(|groups| groups.first().and_then(|group| group.stickers.first().cloned()));
+        pointed.get().or_else(first).map(|sticker| sticker.name).unwrap_or_default()
+    });
+    runtime_core::effect!({
+        query.get();
+        runtime_core::untrack(move || pointed.set(None));
+    });
+
+    let pick: Rc<dyn Fn(Sticker)> = on_pick.unwrap_or_else(|| Rc::new(|_| {}));
+    let pick_first = {
+        let pick = pick.clone();
+        move || {
+            if let Some(sticker) = first.get() {
+                pick(sticker);
             }
         }
     };
     ui! {
-        view(style = StyleRules {
-            width: Some(px(CARD_W)),
-            height: Some(px(CARD_H)),
-            overflow: Some(Overflow::Hidden),
-            ..crate::style_helpers::popover_panel()
-        }, test_id = "sticker-picker") {
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                align_items: Some(AlignItems::Center),
-                margin_top: Some(px(PAD)),
-                margin_right: Some(px(PAD)),
-                margin_bottom: Some(px(PAD)),
-                margin_left: Some(px(PAD)),
-                gap: Some(px(8.0)),
-                height: Some(px(38.0)),
-                flex_shrink: Some(Tokenized::Literal(0.0)),
-                ..Default::default()
-            }) {
-                icon(SEARCH).color(|| theme::live(theme::TEXT_MUTED)).size(16.0)
-                text_input(
-                    value = query,
-                    on_change = move |s: String| query.set(s),
-                    placeholder = "Search stickers",
-                    test_id = "sticker-search-input",
-                    style = StyleRules {
-                        flex_grow: Some(Tokenized::Literal(1.0)),
-                        color: Some(col(theme::TEXT_STRONG)),
-                        font_size: Some(px(14.0)),
-                        ..crate::style_helpers::text_field_style()
-                    },
-                )
+        PickerCard(
+            test_id = "sticker-picker",
+            search_id = "sticker-search-input",
+            placeholder = "Search stickers",
+            query = query,
+            on_enter = pick_first,
+        ) {
+            scroll_view(style = StyleRules { flex_grow: Some(grow(1.0)), min_height: Some(px(0.0)), ..Default::default() }) {
+                if !nothing.get().is_empty() {
+                    Hint(text = nothing.get(), place = HintPlace::Top)
+                }
+                for group in shown, key = group.server_id {
+                    {
+                        let pick = pick.clone();
+                        let (server, name) = (group.server_id, group.name);
+                        let stickers = memo(move || {
+                            shown.with(|groups| groups.iter().find(|g| g.server_id == server).map(|g| g.stickers.clone()).unwrap_or_default())
+                        });
+                        ui! {
+                            view(style = StickerGroup()) {
+                                PickerTitle(name = name)
+                                view(style = StickerGrid()) {
+                                    for sticker in stickers, key = sticker.id {
+                                        StickerTile(sticker = sticker, first = first, pointed = pointed, on_pick = pick.clone())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            scroll_view(style = StyleRules {
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                min_height: Some(px(0.0)),
-                ..Default::default()
-            }) {
-                grid
+            view(style = PickerFoot()) {
+                text(style = PickerFootName()) { move || named.get() }
             }
         }
     }
+}
+
+#[component]
+fn StickerTile(
+    #[prop(required)] sticker: Sticker,
+    #[prop(required)] first: runtime_core::Memo<Option<Sticker>>,
+    #[prop(required)] pointed: Signal<Option<Sticker>>,
+    #[prop(required)] on_pick: Rc<dyn Fn(Sticker)>,
+) -> Element {
+    let name = sticker.name.clone();
+    let picture = ui! {
+        Picture(
+            test_id = "sticker-picture",
+            src = sticker.image.clone(),
+            alt = sticker.name.clone(),
+            style = StyleRules {
+                width: Some(px(STICKER_FACE_PX)),
+                height: Some(px(STICKER_FACE_PX)),
+                object_fit: Some(ObjectFit::Contain),
+                ..Default::default()
+            },
+            instead = move || ui! { NameTile(name = name.clone(), size = STICKER_FACE_PX) },
+        )
+    };
+    let id = sticker.id;
+    let marked = runtime_core::rx!(if first.with(|first| first.as_ref().is_some_and(|first| first.id == id)) {
+        StickerTileBoxMarked::Yes
+    } else {
+        StickerTileBoxMarked::No
+    });
+    let under = sticker.clone();
+    pressable(vec![picture], move || on_pick(sticker.clone()))
+        .preserves_focus(true)
+        .on_hover(move |over| {
+            if over {
+                pointed.set(Some(under.clone()));
+            }
+        })
+        .with_style(StickerTileBox().marked(marked))
+        .test_id("sticker-tile")
+        .into_element()
 }
 
 #[cfg(test)]
@@ -357,14 +201,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sticker_open_condition() {
-        // A press that ends on a closed composer popover opens it; on an
-        // open one it closes it again - the same toggle the GIF and emoji
-        // buttons make inline in the composer.
-        assert!(super::sticker_open_condition(false));
-        assert!(!super::sticker_open_condition(true));
-    }
 
     #[test]
     fn search_matches_name_description_and_related_emoji() {

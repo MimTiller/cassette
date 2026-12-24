@@ -1,43 +1,91 @@
-//! "Position your picture": after an avatar image is picked, drag it inside
-//! the circle and zoom, then the browser crops what the circle shows to a
-//! 512 px square and re-encodes it small enough for the upload cap. So a
-//! full-size phone photo works, and the circle shows exactly the part the
-//! person chose. Web only: elsewhere `profile_settings` uploads the picked
-//! file as it is.
+//! "Position your picture": after a still picture is picked, drag it inside
+//! its [`Frame`] and zoom, then the browser crops what the frame shows and
+//! re-encodes it small enough for the upload cap. So a full-size phone photo
+//! works, and the frame shows exactly the part the person chose. Web only:
+//! elsewhere `picture_part` hands on the picked file as it is.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use runtime_core::{
-    pan, signal, ui, AlignItems, Cursor, Element, FlexDirection, FontWeight, JustifyContent, Overflow,
-    PanEvent, PanRecognizer, PointerEvents, Position, Signal, StyleRules, TouchEvent, TouchPhase, TouchResponse,
+    pan, signal, ui, Cursor, Element, Overflow, PanEvent, PanRecognizer, PointerEvents, Position, Signal, StyleRules,
+    TouchEvent, TouchResponse,
 };
 
 use crate::controls::{button_view, ButtonKind};
-use crate::style_helpers::{col, pct, px, rounded};
+use crate::dialog::{Dialog, DialogSize};
+use crate::icon_button::IconButton;
+use crate::style_helpers::{col, px, rounded};
+use crate::styles::{CropSlider, CropStage, CropZoom, DialogError, CARD_BANNER_PX, CARD_PX};
 use crate::theme;
 
-/// The circle's size on screen.
+/// The frame's width on screen, and the circle's height.
 const FRAME: f32 = 280.0;
-/// The most the picture can be zoomed past filling the circle.
+/// The most the picture can be zoomed past filling the frame.
 const MAX_ZOOM: f32 = 4.0;
-/// The zoom slider's track length.
-const TRACK: f32 = 200.0;
+/// How much closer or further one press of a button takes it.
+const ZOOM_STEP: f32 = 1.25;
 /// The biggest picture accepted for cropping (it is shrunk before upload).
 pub(crate) const MAX_SOURCE_BYTES: usize = 20 * 1024 * 1024;
 
 /// The longest side of the on-screen copy of the picture.
 const PREVIEW_MAX: f32 = 1200.0;
 
+/// What a picture is positioned in: the shape it will have.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Frame {
+    /// An avatar or a server's icon.
+    Circle,
+    /// The top of a profile card.
+    Banner,
+}
+
+impl Frame {
+    /// How wide and how high it is on screen.
+    fn size(self) -> (f32, f32) {
+        match self {
+            Frame::Circle => (FRAME, FRAME),
+            Frame::Banner => (FRAME, FRAME * CARD_BANNER_PX / CARD_PX),
+        }
+    }
+
+    /// The widths, heights and qualities that a picture may be stored in, from
+    /// the best one down.
+    #[cfg(target_arch = "wasm32")]
+    fn stored(self) -> [(u32, u32, f64); 4] {
+        match self {
+            Frame::Circle => [(512, 512, 0.9), (512, 512, 0.75), (384, 384, 0.75), (256, 256, 0.7)],
+            Frame::Banner => [(900, 360, 0.9), (900, 360, 0.75), (600, 240, 0.75), (600, 240, 0.6)],
+        }
+    }
+}
+
 /// The picture being positioned: a downscaled copy to show (`image()` takes
-/// http and data URLs, not `blob:`), the object URL the full-size original
-/// was decoded from, and the original's size.
+/// http and data URLs, not `blob:`), the full-size original and its size.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Picked {
     url: String,
-    blob: String,
+    #[cfg(target_arch = "wasm32")]
+    original: Rc<Original>,
     w: f32,
     h: f32,
+    frame: Frame,
+}
+
+/// A picture as it was picked. Its object URL keeps the file in the browser's
+/// memory until it is revoked.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, PartialEq)]
+struct Original {
+    img: web_sys::HtmlImageElement,
+    blob: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Original {
+    fn drop(&mut self) {
+        let _ = web_sys::Url::revoke_object_url(&self.blob);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -51,8 +99,6 @@ struct State {
 thread_local! {
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
     static ON_APPLY: RefCell<Option<Rc<dyn Fn(String)>>> = const { RefCell::new(None) };
-    #[cfg(target_arch = "wasm32")]
-    static IMG: RefCell<Option<web_sys::HtmlImageElement>> = const { RefCell::new(None) };
 }
 
 /// Set up the dialog's state (once, from `app_shell`).
@@ -71,100 +117,81 @@ pub(crate) fn open_signal() -> Signal<Option<Picked>> {
     state().open
 }
 
-/// Open the dialog on picked image bytes. `on_apply` gets the cropped
-/// picture as a `data:` URL. `Err` when the picture can't be shown here
-/// (not web, or the browser can't decode it).
-pub(crate) async fn open(bytes: Vec<u8>, mime: &str, on_apply: impl Fn(String) + 'static) -> Result<(), String> {
-    let picked = load(bytes, mime).await?;
+/// Open the dialog on a picture. `on_apply` gets the cropped one as a `data:`
+/// URL.
+pub(crate) fn open(picked: Picked, on_apply: impl Fn(String) + 'static) {
     let st = state();
     ON_APPLY.with(|a| *a.borrow_mut() = Some(Rc::new(on_apply)));
     st.zoom.set(1.0);
     st.off.set((0.0, 0.0));
     st.error.set(String::new());
     st.open.set(Some(picked));
-    Ok(())
 }
 
+/// Read picked image bytes, to be positioned in `frame`. `Err` when the
+/// browser can't show them.
 #[cfg(target_arch = "wasm32")]
-async fn load(bytes: Vec<u8>, mime: &str) -> Result<Picked, String> {
-    use wasm_bindgen::JsCast;
+pub(crate) async fn load(bytes: Vec<u8>, mime: &str, frame: Frame) -> Result<Picked, String> {
     let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
     let opts = web_sys::BlobPropertyBag::new();
     opts.set_type(mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
         .map_err(|_| "could not read the picture".to_string())?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| "could not read the picture".to_string())?;
     let img = web_sys::HtmlImageElement::new().map_err(|_| "could not read the picture".to_string())?;
-    img.set_src(&url);
+    let blob = web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| "could not read the picture".to_string())?;
+    let original = Original { img, blob };
+    let img = &original.img;
+    img.set_src(&original.blob);
     if wasm_bindgen_futures::JsFuture::from(img.decode()).await.is_err() {
-        let _ = web_sys::Url::revoke_object_url(&url);
         return Err("This browser can't open that picture. Try a PNG or JPEG.".to_string());
     }
     let (w, h) = (img.natural_width() as f32, img.natural_height() as f32);
     if w < 1.0 || h < 1.0 {
-        let _ = web_sys::Url::revoke_object_url(&url);
         return Err("That picture is empty".to_string());
     }
     let fit = (PREVIEW_MAX / w.max(h)).min(1.0);
-    let preview = match draw(&img, (0.0, 0.0, w, h), ((w * fit).round() as u32, (h * fit).round() as u32), 0.85) {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = web_sys::Url::revoke_object_url(&url);
-            return Err(e);
-        }
-    };
-    IMG.with(|i| *i.borrow_mut() = Some(img.unchecked_into()));
-    Ok(Picked { url: preview, blob: url, w, h })
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn load(_bytes: Vec<u8>, _mime: &str) -> Result<Picked, String> {
-    Err("positioning a picture needs the web app".to_string())
+    let url = draw(img, (0.0, 0.0, w, h), ((w * fit).round() as u32, (h * fit).round() as u32), 0.85)?;
+    Ok(Picked { url, original: Rc::new(original), w, h, frame })
 }
 
 pub(crate) fn close() {
-    let st = state();
-    if let Some(p) = st.open.get() {
-        #[cfg(target_arch = "wasm32")]
-        let _ = web_sys::Url::revoke_object_url(&p.blob);
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = p;
-    }
-    #[cfg(target_arch = "wasm32")]
-    IMG.with(|i| *i.borrow_mut() = None);
     ON_APPLY.with(|a| *a.borrow_mut() = None);
-    st.open.set(None);
+    state().open.set(None);
 }
 
-/// Screen pixels per picture pixel: at zoom 1 the shorter side fills the circle.
+/// Screen pixels per picture pixel: at zoom 1 the picture just covers the frame.
 fn scale(p: &Picked, zoom: f32) -> f32 {
-    FRAME / p.w.min(p.h) * zoom
+    let (w, h) = p.frame.size();
+    (w / p.w).max(h / p.h) * zoom
 }
 
-/// `off` (the picture's centre, relative to the circle's) kept so the
-/// picture always covers the whole circle.
+/// `off` (the picture's centre, relative to the frame's) kept so the
+/// picture always covers the whole frame.
 fn clamp_off(p: &Picked, zoom: f32, (x, y): (f32, f32)) -> (f32, f32) {
     let s = scale(p, zoom);
-    let mx = ((p.w * s - FRAME) / 2.0).max(0.0);
-    let my = ((p.h * s - FRAME) / 2.0).max(0.0);
+    let (w, h) = p.frame.size();
+    let mx = ((p.w * s - w) / 2.0).max(0.0);
+    let my = ((p.h * s - h) / 2.0).max(0.0);
     (x.clamp(-mx, mx), y.clamp(-my, my))
 }
 
 /// Where the picture's top-left corner sits in the frame.
 fn corner(p: &Picked, zoom: f32, (x, y): (f32, f32)) -> (f32, f32) {
     let s = scale(p, zoom);
-    (FRAME / 2.0 - p.w * s / 2.0 + x, FRAME / 2.0 - p.h * s / 2.0 + y)
+    let (w, h) = p.frame.size();
+    (w / 2.0 - p.w * s / 2.0 + x, h / 2.0 - p.h * s / 2.0 + y)
 }
 
-/// The square of the picture the circle shows, in picture pixels:
-/// `(x, y, side)`.
-fn crop_rect(p: &Picked, zoom: f32, off: (f32, f32)) -> (f32, f32, f32) {
+/// The part of the picture the frame shows, in picture pixels:
+/// `(x, y, width, height)`.
+fn crop_rect(p: &Picked, zoom: f32, off: (f32, f32)) -> (f32, f32, f32, f32) {
     let s = scale(p, zoom);
     let (left, top) = corner(p, zoom, off);
-    (-left / s, -top / s, FRAME / s)
+    let (w, h) = p.frame.size();
+    (-left / s, -top / s, w / s, h / s)
 }
 
-/// Zoom to `z`, keeping the same point of the picture under the circle's centre.
+/// Zoom to `z`, keeping the same point of the picture under the frame's centre.
 fn set_zoom(st: State, p: &Picked, z: f32) {
     let z = z.clamp(1.0, MAX_ZOOM);
     let ratio = z / st.zoom.get();
@@ -201,13 +228,12 @@ fn draw(img: &web_sys::HtmlImageElement, (sx, sy, sw, sh): (f32, f32, f32, f32),
     canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(quality)).map_err(fail)
 }
 
-/// The chosen square as a `data:` URL under the avatar cap, stepping size
+/// The chosen part as a `data:` URL under the avatar cap, stepping size
 /// and quality down until it fits.
 #[cfg(target_arch = "wasm32")]
-fn encode((sx, sy, side): (f32, f32, f32)) -> Result<String, String> {
-    let img = IMG.with(|i| i.borrow().clone()).ok_or("the picture is gone; pick it again")?;
-    for (size, quality) in [(512u32, 0.9), (512, 0.75), (384, 0.75), (256, 0.7)] {
-        let url = draw(&img, (sx, sy, side, side), (size, size), quality)?;
+fn encode(picked: &Picked, part: (f32, f32, f32, f32)) -> Result<String, String> {
+    for (w, h, quality) in picked.frame.stored() {
+        let url = draw(&picked.original.img, part, (w, h), quality)?;
         if url.len() <= crate::profile_settings::AVATAR_URL_MAX_BYTES {
             return Ok(url);
         }
@@ -216,14 +242,14 @@ fn encode((sx, sy, side): (f32, f32, f32)) -> Result<String, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn encode(_rect: (f32, f32, f32)) -> Result<String, String> {
+fn encode(_picked: &Picked, _part: (f32, f32, f32, f32)) -> Result<String, String> {
     Err("positioning a picture needs the web app".to_string())
 }
 
 fn apply() {
     let st = state();
     let Some(p) = st.open.get() else { return };
-    match encode(crop_rect(&p, st.zoom.get(), st.off.get())) {
+    match encode(&p, crop_rect(&p, st.zoom.get(), st.off.get())) {
         Ok(url) => {
             let cb = ON_APPLY.with(|a| a.borrow().clone());
             close();
@@ -235,30 +261,8 @@ fn apply() {
     }
 }
 
-fn round_button(label: &str, on_tap: impl Fn() + 'static) -> Element {
-    let label = label.to_string();
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(28.0)),
-            height: Some(px(28.0)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            cursor: Some(Cursor::Pointer),
-            ..rounded(14.0)
-        }) {
-            text(style = StyleRules { font_size: Some(px(18.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { label }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_tap();
-            }
-            TouchResponse::CONSUMED
-        })
-    }
-}
-
-/// The circle with the picture in it: drag to move, wheel or pinch to zoom.
-fn frame(st: State, p: Picked) -> Element {
+/// The frame with the picture in it: drag to move, wheel or pinch to zoom.
+fn stage(st: State, p: Picked) -> Element {
     let (zoom, off) = (st.zoom, st.off);
     let shown = p.clone();
     let img_style = move || {
@@ -317,22 +321,26 @@ fn frame(st: State, p: Picked) -> Element {
             ..rounded(FRAME / 2.0)
         }) {}
     };
+    let mask = match p.frame {
+        Frame::Circle => vec![dim, ring],
+        Frame::Banner => Vec::new(),
+    };
+    let (width, height) = p.frame.size();
     let start = Cell::new((0.0f32, 0.0f32));
     let dragged = p.clone();
     let wheeled = p;
     ui! {
         view(style = StyleRules {
             position: Some(Position::Relative),
-            width: Some(px(FRAME)),
-            height: Some(px(FRAME)),
+            width: Some(px(width)),
+            height: Some(px(height)),
             overflow: Some(Overflow::Hidden),
             background: Some(col(theme::BG_TERTIARY)),
             cursor: Some(Cursor::Grab),
             ..rounded(8.0)
         }) {
             { img }
-            { dim }
-            { ring }
+            mask
         }
         .on_touch({
             let h = pan(PanRecognizer::default(), move |ev: &PanEvent| match ev {
@@ -359,136 +367,61 @@ fn frame(st: State, p: Picked) -> Element {
 /// The zoom slider with − and + either side.
 fn zoom_row(st: State, p: Picked) -> Element {
     let zoom = st.zoom;
-    let (slid, minus, plus) = (p.clone(), p.clone(), p);
-    let knob_style = move || StyleRules {
-        position: Some(Position::Absolute),
-        left: Some(px((zoom.get() - 1.0) / (MAX_ZOOM - 1.0) * TRACK - 8.0)),
-        top: Some(px(4.0)),
-        width: Some(px(16.0)),
-        height: Some(px(16.0)),
-        background: Some(col(theme::TEXT_STRONG)),
-        pointer_events: Some(PointerEvents::None),
-        ..rounded(8.0)
-    };
+    let (slid, out, closer) = (p.clone(), p.clone(), p);
     ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(10.0)),
-            ..Default::default()
-        }) {
-            { round_button("−", move || set_zoom(st, &minus, zoom.get() / 1.25)) }
-            view(style = StyleRules {
-                position: Some(Position::Relative),
-                width: Some(px(TRACK)),
-                height: Some(px(24.0)),
-                justify_content: Some(JustifyContent::Center),
-                cursor: Some(Cursor::Pointer),
-                ..Default::default()
-            }) {
-                view(style = StyleRules {
-                    height: Some(px(4.0)),
-                    background: Some(col(theme::BG_TERTIARY)),
-                    pointer_events: Some(PointerEvents::None),
-                    ..rounded(2.0)
-                }) {}
-                view(style = knob_style) {}
-            }
-            .on_touch(move |ev| {
-                if matches!(ev.phase, TouchPhase::Began | TouchPhase::Moved) {
-                    let t = (ev.position.x / TRACK).clamp(0.0, 1.0);
-                    set_zoom(st, &slid, 1.0 + t * (MAX_ZOOM - 1.0));
-                }
-                TouchResponse::CLAIMED
-            })
-            { round_button("+", move || set_zoom(st, &plus, zoom.get() * 1.25)) }
+        view(style = CropZoom()) {
+            IconButton(
+                test_id = "crop-zoom-out",
+                label = "Zoom Out",
+                glyph = icons_lucide::MINUS,
+                on_press = move || set_zoom(st, &out, zoom.get() / ZOOM_STEP),
+            )
+            slider(value = zoom, min = 1.0, max = MAX_ZOOM, on_change = move |z: f32| set_zoom(st, &slid, z), style = CropSlider()) {}
+                .a11y_label("Zoom")
+            IconButton(
+                test_id = "crop-zoom-in",
+                label = "Zoom In",
+                glyph = icons_lucide::PLUS,
+                on_press = move || set_zoom(st, &closer, zoom.get() * ZOOM_STEP),
+            )
         }
     }
 }
 
+/// The dialog, in the page while there is a picture to position.
 pub(crate) fn dialog() -> Element {
     let st = state();
-    let open = st.open;
-    let error = st.error;
-    let body = ui! {
+    let (open, error) = (st.open, st.error);
+    ui! {
         match open.get() {
-            // No crop picked yet: the macro's out-of-flow placeholder.
             None => {},
-            // Open: the crop dialog for the picked picture.
             Some(p) => {{
-                let p = p.clone();
-                let circle = frame(st, p.clone());
-                let slider = zoom_row(st, p);
+                let stage = stage(st, p.clone());
+                let slider = zoom_row(st, p.clone());
+                let actions = vec![
+                    button_view("Cancel", ButtonKind::Secondary, close),
+                    button_view("Apply", ButtonKind::Primary, apply),
+                ];
                 ui! {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Column),
-                    align_items: Some(AlignItems::Center),
-                    gap: Some(px(14.0)),
-                    padding_top: Some(px(20.0)),
-                    padding_bottom: Some(px(16.0)),
-                    padding_left: Some(px(20.0)),
-                    padding_right: Some(px(20.0)),
-                    ..Default::default()
-                }) {
-                    text(style = StyleRules {
-                        font_size: Some(px(18.0)),
-                        font_weight: Some(FontWeight::SemiBold),
-                        color: Some(col(theme::TEXT_STRONG)),
-                        ..Default::default()
-                    }) { "Position your picture".to_string() }
-                    text(style = StyleRules { font_size: Some(px(13.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) {
-                        "Drag to move it. Scroll or use the slider to zoom.".to_string()
-                    }
-                    { circle }
-                    { slider }
-                    text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::DANGER)), ..Default::default() }) {
-                        move || error.get()
-                    }
-                    view(style = StyleRules {
-                        margin_top: Some(px(8.0)),
-                        ..crate::style_helpers::footer_strip()
-                    }) {
-                        { button_view("Cancel", ButtonKind::Secondary, close) }
-                        { button_view("Apply", ButtonKind::Primary, apply) }
+                    Dialog(
+                        test_id = "avatar-crop",
+                        title = "Position your picture",
+                        about = "Drag to move it. Scroll or use the slider to zoom.",
+                        size = DialogSize::Narrow,
+                        on_close = close,
+                        actions = actions,
+                    ) {
+                        view(style = CropStage()) {
+                            stage
+                            slider
+                            if !error.get().is_empty() {
+                                text(style = DialogError()) { move || error.get() }
+                            }
+                        }
                     }
                 }
-                }}
-            },
+            }},
         }
-    };
-    let card = ui! {
-        view(style = StyleRules {
-            overflow: Some(Overflow::Hidden),
-            ..crate::style_helpers::modal_card(crate::app::mobile::fit_width(360.0))
-        }) {
-            { body }
-        }
-        .on_touch(|_| TouchResponse::CONSUMED)
-    };
-    ui! {
-        view(style = move || {
-            let shown = open.get().is_some();
-            StyleRules {
-                position: Some(Position::Absolute),
-                left: Some(px(0.0)),
-                top: Some(px(0.0)),
-                width: Some(if shown { pct(100.0) } else { px(0.0) }),
-                height: Some(if shown { pct(100.0) } else { px(0.0) }),
-                background: Some(col(theme::OVERLAY)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                overflow: Some(Overflow::Hidden),
-                ..Default::default()
-            }
-        }) {
-            { card }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                close();
-            }
-            TouchResponse::CONSUMED
-        })
     }
 }
 
@@ -497,13 +430,23 @@ mod tests {
     use super::*;
 
     fn photo() -> Picked {
-        Picked { url: String::new(), blob: String::new(), w: 4000.0, h: 3000.0 }
+        Picked { url: String::new(), w: 4000.0, h: 3000.0, frame: Frame::Circle }
     }
 
     #[test]
     fn centred_at_zoom_one_shows_the_middle_square() {
-        let (x, y, side) = crop_rect(&photo(), 1.0, (0.0, 0.0));
-        assert_eq!((x.round(), y.round(), side.round()), (500.0, 0.0, 3000.0));
+        let (x, y, w, h) = crop_rect(&photo(), 1.0, (0.0, 0.0));
+        assert_eq!((x.round(), y.round(), w.round(), h.round()), (500.0, 0.0, 3000.0, 3000.0));
+    }
+
+    #[test]
+    fn a_banner_shows_as_much_of_a_picture_as_its_shape_takes() {
+        // The whole width of a photo, and the whole height of a panorama.
+        let banner = Picked { frame: Frame::Banner, ..photo() };
+        let (x, y, w, h) = crop_rect(&banner, 1.0, (0.0, 0.0));
+        assert_eq!((x.round(), y.round(), w.round(), h.round()), (0.0, 700.0, 4000.0, 1600.0));
+        let (x, y, w, h) = crop_rect(&Picked { h: 1000.0, ..banner }, 1.0, (0.0, 0.0));
+        assert_eq!((x.round(), y.round(), w.round(), h.round()), (750.0, 0.0, 2500.0, 1000.0));
     }
 
     #[test]
@@ -512,13 +455,13 @@ mod tests {
         let (x, y) = clamp_off(&photo(), 1.0, (10_000.0, 50.0));
         assert_eq!(x, (4000.0 * FRAME / 3000.0 - FRAME) / 2.0);
         assert_eq!(y, 0.0);
-        let (x, _, _) = crop_rect(&photo(), 1.0, (x, y));
+        let (x, ..) = crop_rect(&photo(), 1.0, (x, y));
         assert_eq!(x.round(), 0.0, "dragged right as far as it goes shows the left edge");
     }
 
     #[test]
     fn zooming_in_shows_a_smaller_square() {
-        let (_, _, side) = crop_rect(&photo(), 2.0, (0.0, 0.0));
-        assert_eq!(side.round(), 1500.0);
+        let (_, _, w, h) = crop_rect(&photo(), 2.0, (0.0, 0.0));
+        assert_eq!((w.round(), h.round()), (1500.0, 1500.0));
     }
 }

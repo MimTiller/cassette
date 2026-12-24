@@ -9,7 +9,7 @@ pub(super) const DAY_MS: i64 = 86_400_000;
 /// Civil local time (day number, hour, minute) for a Unix-seconds instant.
 /// Pure math on the wall clock — no date library: all a "Today at …" label
 /// needs is *which day* (relative to now) and the clock time.
-pub(super) fn local_day_clock(unix_secs: i64) -> (i64, u32, u32) {
+pub(crate) fn local_day_clock(unix_secs: i64) -> (i64, u32, u32) {
     let local_ms = unix_secs * 1_000 + local_offset_minutes() as i64 * 60_000;
     // Floor-divide: local_ms can be negative for pre-1970 instants.
     let day = local_ms.div_euclid(DAY_MS);
@@ -101,6 +101,15 @@ pub(crate) fn format_day_label(unix_secs: i64) -> String {
         "January", "February", "March", "April", "May", "June", "July", "August",
         "September", "October", "November", "December",
     ][(mo - 1) as usize];
+    format!("{month} {d}, {y}")
+}
+
+/// "Oct 26, 2026" for an epoch-milliseconds instant, in local time.
+pub(crate) fn short_date(ms: i64) -> String {
+    let (day, _, _) = local_day_clock(ms.div_euclid(1000));
+    let (y, mo, d) = civil_ymd_from_day(day);
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        [(mo - 1) as usize];
     format!("{month} {d}, {y}")
 }
 

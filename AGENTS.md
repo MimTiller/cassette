@@ -59,8 +59,7 @@ to app behaviour, run the robot suite (see "Robot suite"), or the rows for the a
   what was typed.
 - **Show server errors with `crate::errors::friendly(&e)`.**
 - **`switch` keys must include everything the subtree reads** that can
-  change. Dialogs are built once and hidden, so anything that must be fresh
-  when one opens goes in a `switch` keyed on its open flag.
+  change.
 - **Build `Element`s inside render closures.** Elements aren't `Copy`; one
   built outside a `switch` render closure is moved out on the first render.
 - **Calling a PascalCase component with positional arguments:** inside

@@ -1,6 +1,6 @@
 //! Discord's click / right-click on a user: a profile card (avatar, name,
 //! role, member-since date, mutual servers, Message / Add Friend) and a user
-//! context menu (Profile, Mention, Message, friend and block actions,
+//! context menu (Profile, Mention, Message, Close DM, friend and block actions,
 //! moderation, Copy User ID). Both float at the press position over a
 //! transparent full-window catcher that closes them.
 //!
@@ -8,10 +8,19 @@
 //! (`user_popup` / `user_profile`), owned by `app_shell`, so the async
 //! profile fetch can always write its result.
 
+use crate::card_head::{CardHead, CardNames, CardPart};
+use crate::controls::CloseLayer;
+use crate::member_roles::RolesPart;
+use crate::menu::MenuItem;
+use crate::moderation::{Act, Case};
+use crate::presence_dot::{DotSize, PresenceDot};
+use crate::styles::{CardBody, CardScroll, CARD_PX};
+use crate::text_button::{ButtonKind, TextButton};
 use crate::theme;
 use super::*;
 
 use crate::backend::UserProfile;
+use runtime_core::{on_scope_drop, ViewHandle};
 
 /// Which popup is open, for whom, and where it was opened (window
 /// coordinates of the press).
@@ -21,17 +30,56 @@ pub(crate) enum UserPopup {
     Menu { user_id: i64, x: f32, y: f32 },
 }
 
+impl UserPopup {
+    /// Whose popup it is.
+    pub(crate) fn user_id(self) -> i64 {
+        match self {
+            UserPopup::Card { user_id, .. } | UserPopup::Menu { user_id, .. } => user_id,
+        }
+    }
+}
+
 /// The handles a user press needs, all `Copy`.
 #[derive(Clone, Copy)]
 pub(crate) struct UserPopupCtx {
-    pub(crate) popup: Signal<Option<UserPopup>>,
-    pub(crate) profile: Signal<Option<UserProfile>>,
-    pub(crate) server: Signal<Option<i64>>,
-    pub(crate) blocked: Signal<Vec<crate::blocks::BlockedUser>>,
-    pub(crate) live_rev: Signal<u32>,
+    popup: Signal<Option<UserPopup>>,
+    profile: Signal<Option<UserProfile>>,
+    /// The server in front: the popup shows the person's roles in it, and what
+    /// a moderator can do to them there.
+    server: Memo<Option<i64>>,
+    /// The conversation in front, where "Mention" writes.
+    conversation: Memo<Option<i64>>,
+    blocked: Signal<Vec<crate::blocks::BlockedUser>>,
+    live_rev: Signal<u32>,
+    /// The server's settings are open.
+    server_settings: Signal<bool>,
+    /// The direct messages are open, and the conversations in their list.
+    directs_open: Signal<bool>,
+    directs: Signal<Vec<crate::dms::Dm>>,
 }
 
 impl UserPopupCtx {
+    pub(super) fn of(s: &ShellState) -> Self {
+        UserPopupCtx {
+            popup: s.user_popup,
+            profile: s.user_profile,
+            server: s.server_in_front,
+            conversation: s.on_screen,
+            blocked: s.blocked_users,
+            live_rev: s.live_revision,
+            server_settings: s.ss_open,
+            directs_open: s.live_dm_mode,
+            directs: s.live_dms,
+        }
+    }
+
+    /// The conversation with `user_id` alone, if it is in the list that is in
+    /// front.
+    fn listed(self, user_id: i64) -> Option<i64> {
+        let with_them = |dm: &&crate::dms::Dm| !dm.is_group && dm.participants.iter().any(|p| p.user_id == user_id);
+        self.directs.with(|list| list.iter().find(with_them).map(|dm| dm.channel_id)).filter(|_| self.directs_open.get())
+    }
+
     /// Open the card (or, with `menu`, the context menu) for `user_id` at
     /// window position (`x`, `y`), and fetch the profile it shows.
     pub(crate) fn open(self, user_id: i64, x: f32, y: f32, menu: bool) {
@@ -40,16 +88,43 @@ impl UserPopupCtx {
         } else {
             UserPopup::Card { user_id, x, y }
         }));
-        self.refresh(user_id);
+        self.fetch(user_id);
     }
 
-    /// (Re)fetch `user_id`'s profile; a different user's stale profile is
-    /// cleared first so the popup never shows the wrong person.
+    /// Open the card of `user_id` beside their row in a list: at its left, or
+    /// where there is no room for a card, at its right.
+    pub(super) fn open_beside(self, user_id: i64, row: Ref<ViewHandle>) {
+        let row = row.with(|r| r.absolute_frame()).flatten().unwrap_or_default();
+        let left = row.x - CARD_PX - 2.0 * WINDOW_EDGE;
+        let x = if left > 0.0 { left } else { row.x + row.width + 2.0 * WINDOW_EDGE };
+        self.open(user_id, x - PRESS_X, row.y + PRESS_Y, false);
+    }
+
+    /// Open the card of `user_id` under their name over a conversation.
+    pub(crate) fn open_under(self, user_id: i64, name: Ref<ViewHandle>) {
+        let name = name.with(|n| n.absolute_frame()).flatten().unwrap_or_default();
+        let y = name.y + name.height + WINDOW_EDGE;
+        self.open(user_id, name.x - PRESS_X, y + PRESS_Y, false);
+    }
+
+    /// Whether the card or the menu of `user_id` is open. Reactive.
+    pub(crate) fn is_open_for(self, user_id: i64) -> bool {
+        self.popup.get().is_some_and(|open| open.user_id() == user_id)
+    }
+
+    /// Fetch `user_id`'s profile again, if their card or menu is open.
     pub(crate) fn refresh(self, user_id: i64) {
+        if self.is_open_for(user_id) {
+            self.fetch(user_id);
+        }
+    }
+
+    /// Fetch `user_id`'s profile; a different user's stale profile is
+    /// cleared first so the popup never shows the wrong person.
+    fn fetch(self, user_id: i64) {
         if self.profile.get().map(|p| p.user_id) != Some(user_id) {
             self.profile.set(None);
         }
-        let profile = self.profile;
         let server_id = self.server.get();
         runtime_core::spawn_then_in(
             // Anchored on the app shell: the profile signal lives there, and
@@ -57,37 +132,33 @@ impl UserPopupCtx {
             &crate::app::shell_alive(),
             crate::backend::get_user_profile(user_id, server_id),
             move |result| {
-                if let Ok(p) = result {
-                    profile.set(Some(p));
+                // It is closed by now, or somebody else's is open.
+                if !self.is_open_for(user_id) {
+                    return;
+                }
+                match result {
+                    Ok(p) => self.profile.set(Some(p)),
+                    // There is nothing to put on a card of them. Their menu
+                    // does without a profile.
+                    Err(why) => {
+                        if matches!(self.popup.get(), Some(UserPopup::Card { .. })) {
+                            self.popup.set(None);
+                            crate::toast::failed(why);
+                        }
+                    }
                 }
             },
         );
     }
 
-    /// A press handler for a user's avatar or name: a primary click opens the
-    /// card, a right-click (a secondary press, which only ever delivers
-    /// `Began`) opens the context menu.
-    pub(crate) fn on_press(self, user_id: i64) -> impl Fn(&TouchEvent) -> TouchResponse + Clone {
-        move |ev: &TouchEvent| {
-            let p = ev.window_position;
-            let secondary = runtime_shared::touch::pointer_button().opens_context_menu();
-            match ev.phase {
-                TouchPhase::Began if secondary => self.open(user_id, p.x, p.y, true),
-                TouchPhase::Ended if !secondary => self.open(user_id, p.x, p.y, false),
-                _ => {}
-            }
-            TouchResponse::CONSUMED
-        }
+    /// A press handler for a user's avatar or name: a press opens the card, a
+    /// right press the context menu.
+    pub(crate) fn on_press(self, user_id: i64) -> impl Fn(&TouchEvent) -> TouchResponse {
+        crate::controls::on_press_or_menu(
+            move |x, y| self.open(user_id, x, y, false),
+            move |x, y| self.open(user_id, x, y, true),
+        )
     }
-}
-
-/// "Oct 26, 2026" for an epoch-milliseconds instant, in local time.
-pub(super) fn short_date(ms: i64) -> String {
-    let (day, _, _) = local_day_clock(ms.div_euclid(1000));
-    let (y, mo, d) = civil_ymd_from_day(day);
-    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        [(mo - 1) as usize];
-    format!("{month} {d}, {y}")
 }
 
 /// The "Member since" line for the profile popover. A zero `created_at`
@@ -104,23 +175,30 @@ fn member_since(created_at: i64, joined_server_at: Option<i64>) -> Option<String
     })
 }
 
-/// The card banner colour: the person's highest role colour, else one of a few muted tones picked from the name
-/// so a user always gets the same one.
-fn banner_color(name: &str) -> String {
-    if let Some(hex) = crate::mentions::name_color(name).filter(|c| !c.is_empty()) {
-        return hex;
-    }
-    const TONES: [&str; 6] = [theme::ACCENT, "#3ba55c", theme::WARNING, theme::DANGER, "#9b59b6", "#1abc9c"];
-    let sum: u32 = name.bytes().map(u32::from).sum();
-    TONES[(sum % TONES.len() as u32) as usize].to_string()
-}
+/// The least room between a popup and the window's edge.
+const WINDOW_EDGE: f32 = 8.0;
+/// How far a popup opens to the right of a press, and how far above it.
+const PRESS_X: f32 = 8.0;
+const PRESS_Y: f32 = 16.0;
 
 /// Keep a `w` x `h` box opened at (`x`, `y`) inside the window.
 fn place(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
     let vp = viewport_size().get();
-    let left = (x + 8.0).min(vp.width - w - 8.0).max(8.0);
-    let top = (y - 16.0).min(vp.height - h - 8.0).max(8.0);
+    let left = (x + PRESS_X).min(vp.width - w - WINDOW_EDGE).max(WINDOW_EDGE);
+    let top = (y - PRESS_Y).min(vp.height - h - WINDOW_EDGE).max(WINDOW_EDGE);
     (left, top)
+}
+
+/// Where a menu of the height `h` begins that a finger opened at `y`, in a
+/// window of the height `window`: under the finger, which would hide it and is
+/// still there, or over it where that leaves no room.
+fn beside_finger(y: f32, h: f32, window: f32) -> f32 {
+    let under = y + mobile::FINGER_PX;
+    if under + h + WINDOW_EDGE <= window {
+        under
+    } else {
+        (y - mobile::FINGER_PX - h).max(WINDOW_EDGE)
+    }
 }
 
 pub(super) struct UserPopupsParts {
@@ -128,43 +206,33 @@ pub(super) struct UserPopupsParts {
 }
 
 pub(super) fn build(s: &ShellState) -> UserPopupsParts {
-    let ShellState {
-        active_live_server, composer, live_ban_confirm, live_dm_active, live_dm_messages,
-        live_dm_mode, live_dm_revision, live_dms, live_kick_confirm, live_members, live_timeout_confirm,
-        profile_mode, user_popup, user_profile, blocked_users, live_revision, live_presence, live_presence_rev, ..
-    } = s.clone();
-    let ctx = UserPopupCtx {
-        popup: user_popup,
-        profile: user_profile,
-        server: active_live_server,
-        blocked: blocked_users,
-        live_rev: live_revision,
-    };
-    let presence_map = live_presence.clone();
-    // Open (or start) the DM with a user and show the DM screen.
-    let open_dm: Rc<dyn Fn(i64)> = {
-        let msgs = live_dm_messages.clone();
-        Rc::new(move |user_id: i64| {
-            crate::live_dm_view::open_dm_with(user_id, live_dms, live_dm_active, msgs.clone(), live_dm_revision);
-            live_dm_mode.set(true);
-        })
-    };
-    // `live_revision` is in the key so a role change redraws an open card.
+    let ShellState { on_dm_message: open_dm, profile_mode, user_popup, user_profile, .. } = s.clone();
+    let ctx = UserPopupCtx::of(s);
+    // Rebuilding a card starts its decoration and its effect over, so the key
+    // holds what the popup shows and nothing that moves for other reasons (a
+    // new message; the dot and the roles on a card follow by themselves). What
+    // a menu offers depends on roles, which `names_version` covers.
+    let presence_role = s.presence_role();
     let user_popup_el = switch(
-        move || (user_popup.get(), user_profile.get(), live_revision.get(), live_presence_rev.get()),
-        move |(popup, profile, _rev, _pres_rev): &(Option<UserPopup>, Option<UserProfile>, u32, u32)| {
-            let Some(popup) = *popup else {
+        move || {
+            let popup = user_popup.get()?;
+            let profile = user_profile.get().filter(|p| p.user_id == popup.user_id());
+            let roles = match popup {
+                UserPopup::Card { .. } => 0,
+                UserPopup::Menu { .. } => {
+                    crate::mentions::revision();
+                    crate::mentions::names_version()
+                }
+            };
+            Some((popup, profile, roles))
+        },
+        move |open: &Option<(UserPopup, Option<UserProfile>, u64)>| {
+            let Some((popup, profile, _roles)) = open.clone() else {
                 return ui! { view(style = StyleRules { width: Some(px(0.0)), height: Some(px(0.0)), ..Default::default() }) {} };
             };
-            let profile = profile.clone().filter(|p| match popup {
-                UserPopup::Card { user_id, .. } | UserPopup::Menu { user_id, .. } => p.user_id == user_id,
-            });
             let body = match popup {
-                UserPopup::Card { x, y, .. } => profile_card(profile, x, y, ctx, open_dm.clone(), profile_mode, presence_map.clone()),
-                UserPopup::Menu { user_id, x, y } => user_menu(
-                    user_id, profile, x, y, ctx, open_dm.clone(), composer, live_members,
-                    live_kick_confirm, live_ban_confirm, live_timeout_confirm,
-                ),
+                UserPopup::Card { x, y, .. } => profile_card(profile, x, y, ctx, open_dm.clone(), profile_mode, presence_role.clone()),
+                UserPopup::Menu { user_id, x, y } => user_menu(user_id, profile, x, y, ctx, open_dm.clone()),
             };
             ui! {
                 view(style = StyleRules {
@@ -175,24 +243,19 @@ pub(super) fn build(s: &ShellState) -> UserPopupsParts {
                     height: Some(pct(100.0)),
                     ..Default::default()
                 }) {
-                    { body }
+                    // Any press outside the popup closes it (the popup itself
+                    // consumes its own presses).
+                    CloseLayer(on_press = move || user_popup.set(None))
+                    body
                 }
-                // Any press outside the popup closes it (the popup itself
-                // consumes its own presses).
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Began {
-                        user_popup.set(None);
-                    }
-                    TouchResponse::CONSUMED
-                })
             }
         },
     );
     UserPopupsParts { user_popup_el }
 }
 
-const CARD_W: f32 = 300.0;
-const CARD_H: f32 = 360.0;
+/// How tall a card is taken to be until it has been laid out.
+const CARD_FIRST_H: f32 = 360.0;
 
 fn profile_card(
     profile: Option<UserProfile>,
@@ -201,18 +264,29 @@ fn profile_card(
     ctx: UserPopupCtx,
     open_dm: Rc<dyn Fn(i64)>,
     profile_mode: Signal<bool>,
-    presence: Rc<RefCell<HashMap<i64, String>>>,
+    presence_role: PresenceRole,
 ) -> Element {
-    let (left, top) = place(x, y, CARD_W, CARD_H);
     let effect = signal(profile.as_ref().and_then(|p| p.profile_effect.clone()));
-    let frame = StyleRules {
-        position: Some(Position::Absolute),
-        left: Some(px(left)),
-        top: Some(px(top)),
-        width: Some(px(CARD_W)),
-        background: Some(col(theme::BG_USER_PANEL)),
-        overflow: Some(Overflow::Hidden),
-        ..crate::style_helpers::popover_panel()
+    let banner = signal(profile.as_ref().and_then(|p| p.profile_banner.clone()));
+    // Roles, a bio and shared servers each make a card taller, so where it
+    // goes follows the height it really has.
+    let height = signal(CARD_FIRST_H);
+    let frame = move || {
+        let (left, top) = place(x, y, CARD_PX, height.get());
+        StyleRules {
+            position: Some(Position::Absolute),
+            left: Some(px(left)),
+            top: Some(px(top)),
+            width: Some(px(CARD_PX)),
+            max_height: Some(px(viewport_size().get().height - 2.0 * WINDOW_EDGE)),
+            background: Some(col(theme::BG_USER_PANEL)),
+            overflow: Some(Overflow::Hidden),
+            ..crate::style_helpers::popover_panel()
+        }
+    };
+    let measure = move |card: &ViewHandle| {
+        let sizes = card.on_layout(move |_, h| height.set(h));
+        on_scope_drop(move || drop(sizes));
     };
     let Some(p) = profile else {
         return ui! {
@@ -222,245 +296,107 @@ fn profile_card(
             .on_touch(|_| TouchResponse::CONSUMED)
         };
     };
-    let label = StyleRules {
-        font_size: Some(px(12.0)),
-        font_weight: Some(FontWeight::Bold),
-        color: Some(col(TEXT)),
-        text_transform: Some(TextTransform::Uppercase),
-        margin_top: Some(px(12.0)),
-        margin_bottom: Some(px(4.0)),
-        ..Default::default()
-    };
-    let value = StyleRules { font_size: Some(px(14.0)), color: Some(col(TEXT_CHANNEL)), ..Default::default() };
-    let button = |bg: &str| StyleRules {
-        flex_grow: Some(grow(1.0)),
-        height: Some(px(34.0)),
-        align_items: Some(AlignItems::Center),
-        justify_content: Some(JustifyContent::Center),
-        background: Some(col(bg)),
-        ..rounded(4.0)
-    };
-    let button_text = StyleRules { font_size: Some(px(14.0)), font_weight: Some(FontWeight::SemiBold), color: Some(col(TEXT)), ..Default::default() };
     let since = member_since(p.created_at, p.joined_server_at);
-    let mutual = if p.mutual_servers.is_empty() {
-        None
-    } else {
-        Some((
-            format!("Mutual servers — {}", p.mutual_servers.len()),
-            p.mutual_servers.iter().map(|s| s.1.clone()).collect::<Vec<_>>().join(", "),
-        ))
-    };
+    let mutual = p.mutual_servers.iter().map(|s| s.1.clone()).collect::<Vec<_>>().join(", ");
+    let mutual_title = format!("Mutual servers — {}", p.mutual_servers.len());
     let user_id = p.user_id;
     let name = p.username.clone();
     let shown = p.display_name.clone().unwrap_or_else(|| p.username.clone());
-    let about_el = (!p.about.is_empty()).then(|| {
-        let (about_label, about_value, about) = (label.clone(), value.clone(), p.about.clone());
-        ui! {
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-                text(style = about_label) { "About me".to_string() }
-                text(style = about_value) { about }
-            }
-        }
-    });
+    // The server that they are in, if it is in front.
+    let server = ctx.server.get().filter(|_| p.server_role.is_some());
     // The action row: your own card edits your profile; anyone else's
     // offers Message plus the friend action that fits.
     let actions: Element = if p.relationship == "self" {
         ui! {
-            view(style = button(BUTTON)) { text(style = button_text.clone()) { "Edit Profile".to_string() } }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    ctx.popup.set(None);
-                    profile_mode.set(true);
-                }
-                TouchResponse::CONSUMED
+            TextButton(label = "Edit Profile", on_press = move || {
+                ctx.popup.set(None);
+                ctx.server_settings.set(false);
+                profile_mode.set(true);
             })
         }
     } else {
-        let friend: Option<(&str, bool)> = match p.relationship.as_str() {
-            "none" => Some(("Add Friend", true)),
-            "incoming" => Some(("Accept Request", true)),
-            "outgoing" => Some(("Request Sent", false)),
+        let blocked = p.blocked;
+        let friend: Option<(&str, ButtonKind)> = match p.relationship.as_str() {
+            _ if blocked => Some(("Unblock", ButtonKind::Secondary)),
+            "none" => Some(("Add Friend", ButtonKind::Success)),
+            "incoming" => Some(("Accept Request", ButtonKind::Success)),
+            "outgoing" => Some(("Request Sent", ButtonKind::Secondary)),
             _ => None,
         };
+        let waits = !blocked && p.relationship == "outgoing";
         let relationship = p.relationship.clone();
         let friend_name = name.clone();
         ui! {
             view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), ..Default::default() }) {
-                view(style = button(BUTTON)) { text(style = button_text.clone()) { "Message".to_string() } }
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Ended {
-                        ctx.popup.set(None);
-                        (open_dm)(user_id);
-                    }
-                    TouchResponse::CONSUMED
+                TextButton(label = "Message", wide = true, on_press = move || {
+                    ctx.popup.set(None);
+                    (open_dm)(user_id);
                 })
-                if let Some((label_text, enabled)) = friend {
-                    view(style = button(if enabled { theme::SUCCESS_STRONG } else { theme::BUTTON_SECONDARY })) {
-                        text(style = button_text.clone()) { label_text.to_string() }
-                    }
-                    .on_touch({
-                        let relationship = relationship.clone();
-                        let friend_name = friend_name.clone();
-                        move |ev| {
-                            if ev.phase == TouchPhase::Ended && enabled {
-                                friend_action(&relationship, user_id, friend_name.clone(), ctx);
+                if let Some((label_text, kind)) = friend {
+                    TextButton(
+                        label = label_text,
+                        kind = kind,
+                        wide = true,
+                        disabled = waits,
+                        on_press = {
+                            let relationship = relationship.clone();
+                            let friend_name = friend_name.clone();
+                            move || {
+                                if blocked {
+                                    block_action(false, user_id, ctx, None);
+                                } else {
+                                    friend_action(&relationship, user_id, friend_name.clone(), ctx, None);
+                                }
                             }
-                            TouchResponse::CONSUMED
-                        }
-                    })
+                        },
+                    )
                 }
             }
         }
     };
     ui! {
         view(style = frame) {
-            view(style = StyleRules { height: Some(px(60.0)), background: Some(col(&banner_color(&name))), ..Default::default() }) {}
-            view(style = StyleRules {
-                margin_top: Some(px(-40.0)),
-                margin_left: Some(px(16.0)),
-                width: Some(px(88.0)),
-                height: Some(px(88.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                background: Some(col(theme::BG_USER_PANEL)),
-                ..rounded(44.0)
-            }) {
-                view(style = StyleRules {
-                    width: Some(px(80.0)),
-                    height: Some(px(80.0)),
-                    position: Some(Position::Relative),
-                    ..Default::default()
-                }) {
-                    { crate::avatar_chip::avatar_chip(name.as_str(), BUTTON, 80.0) }
-                    { crate::avatar_chip::presence_dot(
-                        crate::avatar_chip::presence_status_role(
-                            (presence.borrow().get(&p.user_id).cloned().unwrap_or("offline".to_string())).as_str()
-                        ),
-                        &banner_color(&name),
-                    ) }
+            scroll_view(style = CardScroll()) {
+                CardHead(name = name.clone(), banner = banner) {
+                    PresenceDot(size = DotSize::Card, role = rx!(presence_role(user_id)), ring = theme::BG_USER_PANEL)
                 }
-            }
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Column),
-                padding_top: Some(px(8.0)),
-                padding_bottom: Some(px(16.0)),
-                padding_left: Some(px(16.0)),
-                padding_right: Some(px(16.0)),
-                ..Default::default()
-            }) {
-                text(style = StyleRules { font_size: Some(px(20.0)), font_weight: Some(FontWeight::Bold), color: Some(col(TEXT)), ..Default::default() }) { shown.clone() }
-                text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(TEXT_MUTED)), ..Default::default() }) { name.clone() }
-                if let Some(role) = &p.server_role {
-                    text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(TEXT_MUTED)), margin_top: Some(px(2.0)), ..Default::default() }) { role.clone() }
+                view(style = CardBody()) {
+                    CardNames(shown = shown.clone(), username = name.clone())
+                    if let Some(role) = &p.server_role {
+                        text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(TEXT_MUTED)), margin_top: Some(px(2.0)), ..Default::default() }) { role.clone() }
+                    }
+                    if let Some(server) = server {
+                        RolesPart(server = server, person = user_id)
+                    }
+                    CardPart(title = "About me", says = p.about.clone())
+                    CardPart(title = "Member since", says = since.unwrap_or_default())
+                    CardPart(title = mutual_title, says = mutual)
+                    view(style = StyleRules { height: Some(px(16.0)), ..Default::default() }) {}
+                    { actions }
                 }
-                { role_chips(user_id, p.server_role.is_some(), label.clone()) }
-                if let Some(el) = about_el {
-                    el
-                }
-                if let Some(since) = &since {
-                    text(style = label.clone()) { "Member since".to_string() }
-                    text(style = value.clone()) { since.clone() }
-                }
-                if let Some((title, names)) = &mutual {
-                    text(style = label.clone()) { title.clone() }
-                    text(style = value.clone()) { names.clone() }
-                }
-                view(style = StyleRules { height: Some(px(16.0)), ..Default::default() }) {}
-                { actions }
             }
             crate::profile_effects::EffectOverlay(effect, "profile-effect")
         }
+        .on_mount(measure)
         .on_touch(|_| TouchResponse::CONSUMED)
     }
 }
 
-/// The member's named roles as chips. Admins can take one away (×) or give
-/// any role they lack (the dimmed "+" chips).
-fn role_chips(user_id: i64, in_server: bool, label: StyleRules) -> Element {
-    use discord_server::server_roles::CustomRole;
-    let held = crate::mentions::roles_of(user_id);
-    let manage = in_server && crate::mentions::can(discord_server::permissions::Permissions::MANAGE_ROLES);
-    let mine = crate::mentions::my_rank();
-    let missing: Vec<CustomRole> = if manage {
-        // Only roles below the user's own can be handed out.
-        crate::mentions::roles()
-            .roles
-            .into_iter()
-            .filter(|r| !held.iter().any(|h| h.id == r.id))
-            .filter(|r| mine.outranks(discord_server::permissions::Rank::Role(r.position)))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if !in_server || (held.is_empty() && missing.is_empty()) {
-        return ui! { view {} };
-    }
-    let chip = |r: &CustomRole, add: bool| -> Element {
-        let role_id = r.id;
-        let fill = if r.color.is_empty() { col(theme::TEXT_MUTED) } else { theme::fixed(&r.color) };
-        let text = if add { format!("+ {}", r.name) } else if manage { format!("{}  ×", r.name) } else { r.name.clone() };
-        // The "+ role" chip the robot suite presses to hand the role out.
-        let test_id: &'static str = if add { "card-role-give" } else { "card-role-hold" };
-        ui! {
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                align_items: Some(AlignItems::Center),
-                gap: Some(px(5.0)),
-                height: Some(px(22.0)),
-                padding_left: Some(px(6.0)),
-                padding_right: Some(px(8.0)),
-                background: Some(col(if add { theme::BG_USER_PANEL } else { theme::BG_TERTIARY })),
-                ..rounded(4.0)
-            }, test_id = test_id) {
-                view(style = StyleRules {
-                    width: Some(px(10.0)),
-                    height: Some(px(10.0)),
-                    background: Some(fill),
-                    ..rounded(5.0)
-                }) {}
-                text(style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    color: Some(col(if add { TEXT_MUTED } else { TEXT_CHANNEL })),
-                    ..Default::default()
-                }) { text }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended && manage {
-                    runtime_core::spawn_then_in(
-                        // Anchored on the app shell: the success path refetches
-                        // roles into shared state via mentions::load_roles.
-                        &crate::app::shell_alive(),
-                        crate::backend::assign_role(role_id, user_id, add),
-                        move |result| {
-                            if result.is_ok() {
-                                if let Some(sid) = crate::mentions::server_id() {
-                                    crate::mentions::load_roles(sid);
-                                }
-                            }
-                        },
-                    );
-                }
-                TouchResponse::CONSUMED
-            })
-        }
-    };
-    let chips: Vec<Element> = held.iter().map(|r| chip(r, false)).chain(missing.iter().map(|r| chip(r, true))).collect();
-    ui! {
-        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-            text(style = label) { "Roles".to_string() }
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                flex_wrap: Some(runtime_core::FlexWrap::Wrap),
-                gap: Some(px(4.0)),
-                ..Default::default()
-            }) { chips }
-        }
+/// The friend entry in the menu of somebody the user stands in `relationship`
+/// to, and what is said once it is done.
+fn friend_entry(relationship: &str, name: &str) -> (&'static str, String) {
+    match relationship {
+        "none" => ("Add Friend", format!("Friend request sent to {name}")),
+        "incoming" => ("Accept Friend Request", format!("{name} is now your friend")),
+        "outgoing" => ("Cancel Friend Request", "Friend request cancelled".to_string()),
+        _ => ("Remove Friend", format!("{name} is no longer your friend")),
     }
 }
 
-/// Send / accept / cancel / remove, then refresh the profile so the card
-/// and menu show the new relationship.
-fn friend_action(relationship: &str, user_id: i64, username: String, ctx: UserPopupCtx) {
+/// Send, accept, cancel or end a friendship, whichever fits `relationship`,
+/// then refresh the profile so the card shows the new one. `said` goes into a
+/// toast once it is done, for a menu that is gone by then. A refusal always does.
+fn friend_action(relationship: &str, user_id: i64, username: String, ctx: UserPopupCtx, said: Option<String>) {
     let relationship = relationship.to_string();
     runtime_core::spawn_then_in(
         // Anchored on the app shell: the follow-up refresh writes the shell's
@@ -474,19 +410,29 @@ fn friend_action(relationship: &str, user_id: i64, username: String, ctx: UserPo
                 _ => crate::backend::remove_friend(user_id).await,
             }
         },
-        // The friends RPC's own result isn't read (the profile card carries
-        // the new relationship); only the profile refresh matters.
-        move |_| ctx.refresh(user_id),
+        move |result| {
+            match (result, said) {
+                (Err(why), _) => crate::toast::failed(why),
+                (Ok(_), Some(said)) => crate::toast::done(said),
+                (Ok(_), None) => {}
+            }
+            ctx.refresh(user_id);
+        },
     );
 }
 
-fn block_action(block: bool, user_id: i64, ctx: UserPopupCtx) {
-    crate::blocks::set_blocked(user_id, block, ctx.blocked, ctx.live_rev, move || ctx.refresh(user_id));
+/// Block or unblock somebody. `said` is for a menu, as in [`friend_action`].
+fn block_action(block: bool, user_id: i64, ctx: UserPopupCtx, said: Option<String>) {
+    crate::blocks::set_blocked(user_id, block, ctx.blocked, ctx.live_rev, move || {
+        if let Some(said) = said {
+            crate::toast::done(said);
+        }
+        ctx.refresh(user_id);
+    });
 }
 
 const MENU_W: f32 = 220.0;
 
-#[allow(clippy::too_many_arguments)]
 fn user_menu(
     user_id: i64,
     profile: Option<UserProfile>,
@@ -494,29 +440,17 @@ fn user_menu(
     y: f32,
     ctx: UserPopupCtx,
     open_dm: Rc<dyn Fn(i64)>,
-    composer: Signal<String>,
-    members: Signal<Vec<crate::moderation::MemberInfo>>,
-    kick: Signal<Option<i64>>,
-    ban: Signal<Option<i64>>,
-    timeout: Signal<Option<i64>>,
 ) -> Element {
     // (label, red, action); `None` is a divider.
     let mut items: Vec<Option<(String, bool, Rc<dyn Fn()>)>> = Vec::new();
     let close = move || ctx.popup.set(None);
-    items.push(Some(("Profile".to_string(), false, Rc::new(move || {
-        ctx.popup.set(Some(UserPopup::Card { user_id, x, y }));
-    }))));
+    items.push(Some(("Profile".to_string(), false, Rc::new(move || ctx.open(user_id, x, y, false)))));
     let name = profile.as_ref().map(|p| p.username.clone());
     let me = profile.as_ref().is_some_and(|p| p.relationship == "self");
-    if let Some(name) = name.clone() {
+    if let (Some(name), Some(conversation)) = (name, ctx.conversation.get()) {
         items.push(Some(("Mention".to_string(), false, Rc::new(move || {
-            let mut text = composer.get();
-            if !text.is_empty() && !text.ends_with(' ') {
-                text.push(' ');
-            }
-            text.push_str(&format!("@{name} "));
-            composer.set(text);
             close();
+            drafts::add(conversation, &format!("@{name} "));
         }))));
     }
     if let Some(p) = profile.as_ref().filter(|_| !me) {
@@ -525,90 +459,74 @@ fn user_menu(
             close();
             (dm)(user_id);
         }))));
+        if let Some(conversation) = ctx.listed(user_id) {
+            items.push(Some(("Close DM".to_string(), false, Rc::new(move || {
+                close();
+                crate::live_dm_view::close_dm(conversation);
+            }))));
+        }
         items.push(None);
-        let friend_label = match p.relationship.as_str() {
-            "none" => "Add Friend",
-            "incoming" => "Accept Friend Request",
-            "outgoing" => "Cancel Friend Request",
-            _ => "Remove Friend",
-        };
-        let (rel, uname) = (p.relationship.clone(), p.username.clone());
-        items.push(Some((friend_label.to_string(), p.relationship == "friends", Rc::new(move || {
-            friend_action(&rel, user_id, uname.clone(), ctx);
-            close();
-        }))));
+        let shown = crate::auth::shown_name(&p.username);
         let blocked = p.blocked;
-        items.push(Some((if blocked { "Unblock" } else { "Block" }.to_string(), !blocked, Rc::new(move || {
-            block_action(!blocked, user_id, ctx);
+        if !blocked {
+            let (label, said) = friend_entry(&p.relationship, &shown);
+            let (rel, uname) = (p.relationship.clone(), p.username.clone());
+            items.push(Some((label.to_string(), p.relationship == "friends", Rc::new(move || {
+                friend_action(&rel, user_id, uname.clone(), ctx, Some(said.clone()));
+                close();
+            }))));
+        }
+        let (block_label, block_said) =
+            if blocked { ("Unblock", format!("{shown} is no longer blocked")) } else { ("Block", format!("{shown} is blocked")) };
+        items.push(Some((block_label.to_string(), !blocked, Rc::new(move || {
+            block_action(!blocked, user_id, ctx, Some(block_said.clone()));
             close();
         }))));
         // Moderation, for someone holding the permission and acting on a
         // member ranked below them (the backend enforces the same rules).
         use discord_server::permissions::Permissions as P;
-        let in_roster = members.get().iter().any(|m| m.user_id == user_id);
-        if in_roster && crate::mentions::my_rank().outranks(crate::mentions::rank_of(user_id)) {
-            items.push(None);
-            let before = items.len();
-            if crate::mentions::can(P::KICK_MEMBERS) {
-                items.push(Some((format!("Kick {}", p.username), true, Rc::new(move || { kick.set(Some(user_id)); close(); }))));
+        let is_member = crate::mentions::username_of(user_id).is_some();
+        let server = ctx.server.get().filter(|_| is_member && crate::mentions::my_rank().outranks(crate::mentions::rank_of(user_id)));
+        if let Some(server_id) = server {
+            let allowed = [(Act::Kick, P::KICK_MEMBERS), (Act::TimeOut, P::MODERATE_MEMBERS), (Act::Ban, P::BAN_MEMBERS)]
+                .into_iter()
+                .filter(|&(_, needs)| crate::mentions::can(needs));
+            let mut acts = allowed.map(|(act, _)| {
+                let ask = move || {
+                    close();
+                    crate::moderation::ask(Case { act, server_id, user_id });
+                };
+                Some((format!("{} {shown}", act.name()), act != Act::TimeOut, Rc::new(ask) as Rc<dyn Fn()>))
+            }).peekable();
+            if acts.peek().is_some() {
+                items.push(None);
             }
-            if crate::mentions::can(P::MODERATE_MEMBERS) {
-                items.push(Some((format!("Timeout {}", p.username), false, Rc::new(move || { timeout.set(Some(user_id)); close(); }))));
-            }
-            if crate::mentions::can(P::BAN_MEMBERS) {
-                items.push(Some((format!("Ban {}", p.username), true, Rc::new(move || { ban.set(Some(user_id)); close(); }))));
-            }
-            if items.len() == before {
-                items.pop();
+            items.extend(acts);
+            // Giving the server away is offered in its settings only.
+            if ctx.server_settings.get() && crate::mentions::my_rank() == discord_server::permissions::Rank::Owner {
+                items.push(Some(("Transfer Ownership".to_string(), true, Rc::new(move || {
+                    close();
+                    crate::members_settings::ask_transfer(server_id, user_id, &shown);
+                }))));
             }
         }
     }
     items.push(None);
     items.push(Some(("Copy User ID".to_string(), false, Rc::new(move || {
-        // Detached: the clipboard write's result isn't read by the screen;
-        // the menu closes at once via `close()` below.
-        runtime_core::driver::spawn_detached(async move {
-            let _ = clipboard::set_text(&user_id.to_string()).await;
-        });
+        crate::toast::copy(user_id.to_string(), "User ID copied");
         close();
     }))));
 
-    let est_h = items.iter().map(|i| if i.is_some() { 34.0 } else { 9.0 }).sum::<f32>() + 12.0;
+    // About how tall it will be, to place it: a row or a line with the gap
+    // after it, and the panel's own padding.
+    let est_h = items.iter().map(|i| if i.is_some() { 34.0 } else { 11.0 }).sum::<f32>() + 14.0;
     let (left, top) = place(x, y, MENU_W, est_h);
+    let top = if mobile::by_touch() { beside_finger(y, est_h, viewport_size().get().height) } else { top };
     let rows: Vec<Element> = items.into_iter().map(|item| match item {
-        None => ui! {
-            view(style = StyleRules { height: Some(px(1.0)), margin_top: Some(px(4.0)), margin_bottom: Some(px(4.0)), margin_left: Some(px(8.0)), margin_right: Some(px(8.0)), background: Some(col(BORDER)), ..Default::default() }) {}
+        None => ui! { view(style = crate::styles::MenuDivider()) {} },
+        Some((label, red, action)) => ui! {
+            MenuItem(test_id = "user-menu-action", label = label, danger = red, on_press = move || (action)())
         },
-        Some((label, red, action)) => {
-            let hovered = signal(false);
-            ui! {
-                view(style = move || StyleRules {
-                    height: Some(px(32.0)),
-                    padding_left: Some(px(8.0)),
-                    padding_right: Some(px(8.0)),
-                    margin_left: Some(px(6.0)),
-                    margin_right: Some(px(6.0)),
-                    flex_direction: Some(FlexDirection::Row),
-                    align_items: Some(AlignItems::Center),
-                    background: Some(col(if hovered.get() { if red { theme::DANGER_STRONG } else { theme::ACCENT_HOVER } } else { "transparent" })),
-                    ..rounded(4.0)
-                }, test_id = "user-menu-action") {
-                    text(style = move || StyleRules {
-                        font_size: Some(px(14.0)),
-                        font_weight: Some(FontWeight::SemiBold),
-                        color: Some(col(if red && !hovered.get() { theme::DANGER } else { TEXT })),
-                        ..Default::default()
-                    }) { label.clone() }
-                }
-                .on_hover(move |on| hovered.set(on))
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Ended {
-                        (action)();
-                    }
-                    TouchResponse::CONSUMED
-                })
-            }
-        }
     }).collect();
     ui! {
         view(style = StyleRules {
@@ -616,9 +534,7 @@ fn user_menu(
             left: Some(px(left)),
             top: Some(px(top)),
             width: Some(px(MENU_W)),
-            padding_top: Some(px(6.0)),
-            padding_bottom: Some(px(6.0)),
-            ..crate::style_helpers::popover_panel()
+            ..crate::style_helpers::menu_panel()
         }) { rows }
         .on_touch(|_| TouchResponse::CONSUMED)
     }
@@ -626,7 +542,15 @@ fn user_menu(
 
 #[cfg(test)]
 mod user_popup_tests {
-    use super::{banner_color, member_since};
+    use super::{beside_finger, member_since};
+
+    #[test]
+    fn a_menu_stays_clear_of_the_finger_that_opened_it() {
+        assert_eq!(beside_finger(100.0, 300.0, 844.0), 120.0);
+        assert_eq!(beside_finger(700.0, 300.0, 844.0), 380.0);
+        // Room on neither side: the menu is whole.
+        assert_eq!(beside_finger(200.0, 300.0, 390.0), 8.0);
+    }
 
     #[test]
     fn member_since_omits_epoch_created_at() {
@@ -644,14 +568,5 @@ mod user_popup_tests {
         let created_only = member_since(1_600_000_000_000, None).expect("created date renders");
         assert!(!created_only.contains('·'));
         assert!(!created_only.contains("joined"));
-    }
-
-    #[test]
-    fn a_name_always_gets_the_same_banner() {
-        assert_eq!(banner_color("blake"), banner_color("blake"));
-        // Different names spread over the palette rather than all sharing one.
-        let tones: std::collections::HashSet<_> =
-            ["a", "b", "c", "d", "e", "f"].iter().map(|n| banner_color(n)).collect();
-        assert!(tones.len() > 1);
     }
 }

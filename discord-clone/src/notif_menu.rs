@@ -6,13 +6,13 @@
 use std::cell::Cell;
 
 use discord_server::notification_settings::{Level, NotificationSetting, Scope, MUTED_UNTIL_TURNED_OFF};
-use runtime_core::{
-    signal, ui, AlignItems, Element, FlexDirection, FontWeight, JustifyContent, Overflow, Position, Signal,
-    StyleRules, TouchPhase, TouchResponse,
-};
+use runtime_core::{component, memo, rx, signal, ui, Element, Signal};
 
-use crate::style_helpers::{col, pct, px, rounded};
-use crate::theme;
+use crate::choice::ChoiceLine;
+use crate::dialog::{Dialog, DialogPart, DialogSize};
+use crate::pick_row::PickRow;
+use crate::styles::{ChoiceLineName, ChoiceLines, DialogAbout, DialogList, DialogRow, OptionList};
+use crate::text_button::{ButtonKind, ButtonSize, TextButton};
 
 /// What the dialog is open for: the scope, its id and a display name.
 type Target = Option<(Scope, i64, String)>;
@@ -57,194 +57,97 @@ fn mute_note(until: i64) -> String {
     }
 }
 
-fn option_row(label: String, picked: bool, on_tap: impl Fn() + 'static, test_id: &'static str) -> Element {
-    let hovered = signal(false);
-    let mark = if picked { "✓" } else { "" }.to_string();
+/// The settings of `id`: mute it for a while, and what notifies.
+#[component]
+fn Choices(#[prop(required)] scope: Scope, #[prop(required)] id: i64) -> Element {
+    let current = memo(move || crate::notif_prefs::get(scope, id));
+    let muted = memo(move || crate::notif_prefs::muted(scope, id));
+    let mute_until = move |until: Option<i64>| {
+        crate::notif_prefs::set(NotificationSetting { muted_until: until, ..current.get() });
+    };
+    let (mute_heading, default_label) = match scope {
+        Scope::Server => ("Mute server", "Use my default (User Settings)"),
+        Scope::Channel => ("Mute channel", "Use the server's setting"),
+    };
+    let levels = [
+        ("All messages", Some(Level::All), "notif-level-all"),
+        ("Only @mentions", Some(Level::Mentions), "notif-level-mentions"),
+        ("Nothing", Some(Level::Nothing), "notif-level-nothing"),
+        (default_label, None, "notif-level-default"),
+    ];
     ui! {
-        view(style = move || StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            height: Some(px(34.0)),
-            padding_left: Some(px(10.0)),
-            padding_right: Some(px(10.0)),
-            background: Some(col(if hovered.get() { theme::BG_HOVER } else { "transparent" })),
-            ..rounded(4.0)
-        }, test_id = test_id) {
-            text(style = StyleRules {
-                font_size: Some(px(14.0)),
-                color: Some(col(theme::TEXT_NORMAL)),
-                flex_grow: Some(runtime_core::Tokenized::Literal(1.0)),
-                ..Default::default()
-            }) { label }
-            text(style = StyleRules {
-                font_size: Some(px(14.0)),
-                color: Some(col(theme::ACCENT)),
-                ..Default::default()
-            }, test_id = "notif-mark") { mark }
-        }
-        .on_hover(move |on| hovered.set(on))
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_tap();
+        view(style = DialogList()) {
+            DialogPart(label = mute_heading) {
+                if muted.get() {
+                    view(style = DialogRow()) {
+                        text(style = DialogAbout()) {
+                            move || mute_note(current.get().muted_until.unwrap_or(MUTED_UNTIL_TURNED_OFF))
+                        }
+                        TextButton(
+                            test_id = "notif-unmute",
+                            label = "Unmute",
+                            kind = ButtonKind::Secondary,
+                            size = ButtonSize::Small,
+                            on_press = move || mute_until(None),
+                        )
+                    }
+                } else {
+                    view(style = OptionList()) {
+                        for mute in MUTES, key = mute.2 {
+                            PickRow(
+                                test_id = mute.2,
+                                on_press = move || mute_until(Some(if mute.1 == 0 {
+                                    MUTED_UNTIL_TURNED_OFF
+                                } else {
+                                    runtime_shared::time::epoch_millis() + mute.1
+                                })),
+                            ) {
+                                text(style = ChoiceLineName()) { mute.0 }
+                            }
+                        }
+                    }
+                }
             }
-            TouchResponse::CONSUMED
-        })
+            DialogPart(label = "Notify me about") {
+                view(style = ChoiceLines()) {
+                    for level in levels, key = level.2 {
+                        ChoiceLine(
+                            test_id = level.2,
+                            label = level.0,
+                            chosen = rx!(current.get().level == level.1),
+                            on_press = move || crate::notif_prefs::set(NotificationSetting { level: level.1, ..current.get() }),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
-fn heading(label: &str) -> Element {
-    let label = label.to_string();
-    ui! {
-        text(style = StyleRules {
-            font_size: Some(px(12.0)),
-            font_weight: Some(FontWeight::Bold),
-            color: Some(col(theme::TEXT_MUTED)),
-            margin_top: Some(px(10.0)),
-            margin_bottom: Some(px(2.0)),
-            ..Default::default()
-        }) { label }
-    }
-}
-
-/// The dialog, built once by `app_shell`; collapsed while closed.
+/// The dialog, in the page while it is open for a server or a channel.
 pub(crate) fn dialog() -> Element {
     let open = open_signal();
-    let body = ui! {
-        match (open.get(), crate::notif_prefs::revision()) {
-            (None, _) => {},
-            (Some((scope, id, name)), _) => {{
-                let scope = *scope;
-                let id = *id;
-                let current = crate::notif_prefs::get(scope, id);
-                let save = move |s: NotificationSetting| crate::notif_prefs::set(s);
-                let muted = crate::notif_prefs::muted(scope, id);
-
-                let note = mute_note(current.muted_until.unwrap_or(MUTED_UNTIL_TURNED_OFF));
-                let default_label = match scope {
-                    Scope::Server => "Use my default (User Settings)",
-                    Scope::Channel => "Use the server's setting",
-                };
-                let levels = [
-                    ("All messages", Some(Level::All), "notif-level-all"),
-                    ("Only @mentions", Some(Level::Mentions), "notif-level-mentions"),
-                    ("Nothing", Some(Level::Nothing), "notif-level-nothing"),
-                    (default_label, None, "notif-level-default"),
-                ];
-                let title = match scope {
-                    Scope::Server => name.to_string(),
+    ui! {
+        match open.get() {
+            None => {},
+            Some((scope, id, name)) => {{
+                let (scope, id) = (*scope, *id);
+                let place = match scope {
+                    Scope::Server => name.clone(),
                     Scope::Channel => format!("#{name}"),
                 };
-                let mute_heading = match scope {
-                    Scope::Server => "MUTE SERVER",
-                    Scope::Channel => "MUTE CHANNEL",
-                };
                 ui! {
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Column),
-                        padding_top: Some(px(18.0)),
-                        padding_bottom: Some(px(14.0)),
-                        padding_left: Some(px(16.0)),
-                        padding_right: Some(px(16.0)),
-                        ..Default::default()
-                    }) {
-                        view(style = StyleRules {
-                            flex_direction: Some(FlexDirection::Row),
-                            align_items: Some(AlignItems::Center),
-                            ..Default::default()
-                        }) {
-                            view(style = StyleRules {
-                                flex_direction: Some(FlexDirection::Column),
-                                flex_grow: Some(runtime_core::Tokenized::Literal(1.0)),
-                                ..Default::default()
-                            }) {
-                                text(style = StyleRules {
-                                    font_size: Some(px(18.0)),
-                                    font_weight: Some(FontWeight::SemiBold),
-                                    color: Some(col(theme::TEXT_STRONG)),
-                                    ..Default::default()
-                                }) { "Notification Settings".to_string() }
-                                text(style = StyleRules {
-                                    font_size: Some(px(12.0)),
-                                    color: Some(col(theme::TEXT_MUTED)),
-                                    ..Default::default()
-                                }) { title.clone() }
-                            }
-                            view {
-                                text(style = StyleRules { font_size: Some(px(18.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { "✕".to_string() }
-                            }
-                            .on_touch(move |ev| {
-                                if ev.phase == TouchPhase::Ended {
-                                    open.set(None);
-                                }
-                                TouchResponse::CONSUMED
-                            })
-                        }
-                        { heading(mute_heading) }
-                        if muted {
-                            text(style = StyleRules {
-                                font_size: Some(px(13.0)),
-                                color: Some(col(theme::TEXT_MUTED)),
-                                padding_left: Some(px(10.0)),
-                                ..Default::default()
-                            }) { note }
-                            { option_row("Unmute".to_string(), false, move || {
-                                save(NotificationSetting { muted_until: None, ..current });
-                            }, "notif-unmute") }
-                        } else {
-                            // The mute menu is a static list that never reorders,
-                            // so the label is the key.
-                            for mute in MUTES, key = mute.2 {
-                                { option_row(mute.0.to_string(), false, move || {
-                                    let until = if mute.1 == 0 { MUTED_UNTIL_TURNED_OFF } else { runtime_shared::time::epoch_millis() + mute.1 };
-                                    save(NotificationSetting { muted_until: Some(until), ..current });
-                                }, mute.2) }
-                            }
-                        }
-                        { heading("NOTIFY ME ABOUT") }
-                        for lvl in levels, key = lvl.2 {
-                            { option_row(lvl.0.to_string(), current.level == lvl.1, move || {
-                                save(NotificationSetting { level: lvl.1, ..current });
-                            }, lvl.2) }
-                        }
+                    Dialog(
+                        test_id = "notif-menu",
+                        title = "Notification Settings",
+                        about = place,
+                        size = DialogSize::Narrow,
+                        on_close = move || open.set(None),
+                    ) {
+                        Choices(scope = scope, id = id)
                     }
                 }
             }},
         }
-    };
-    let card = ui! {
-        view(style = StyleRules {
-            width: Some(px(crate::app::mobile::fit_width(380.0))),
-            background: Some(col(theme::BG_PRIMARY)),
-            overflow: Some(Overflow::Hidden),
-            ..rounded(8.0)
-        }) {
-            { body }
-        }
-        .on_touch(|_| TouchResponse::CONSUMED)
-    };
-    ui! {
-        view(style = move || {
-            let shown = open.get().is_some();
-            StyleRules {
-                position: Some(Position::Absolute),
-                left: Some(px(0.0)),
-                top: Some(px(0.0)),
-                width: Some(if shown { pct(100.0) } else { px(0.0) }),
-                height: Some(if shown { pct(100.0) } else { px(0.0) }),
-                background: Some(col(theme::OVERLAY)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                overflow: Some(Overflow::Hidden),
-                ..Default::default()
-            }
-        }) {
-            { card }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                open.set(None);
-            }
-            TouchResponse::CONSUMED
-        })
     }
 }

@@ -68,6 +68,11 @@ pub fn dismiss(pair: &str) {
     let _ = crate::auth::store().set_now(&key, &stored);
 }
 
+/// The account `from` is called `to` now: what it dismissed goes along.
+pub(crate) fn username_changed(from: &str, to: &str) {
+    crate::auth::move_stored(&key_for(from), &key_for(to));
+}
+
 fn key_for(user: &str) -> String {
     format!("{KEY_PREFIX}{user}")
 }

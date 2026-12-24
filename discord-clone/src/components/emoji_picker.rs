@@ -1,580 +1,410 @@
-//! `emoji_picker` — the full Discord-style emoji picker card, shared by BOTH
-//! entry points (the composer smiley and the per-message add-reaction button).
+//! The emoji picker: a search field over the emoji in their sections, with a
+//! button for each section beside them and the name of the emoji under the
+//! pointer below them.
 //!
-//! One `#[component]` owns all picker state (search query, the highlighted
-//! rail category, the hovered-emoji preview, and the locally-persisted
-//! recently-used list) so it is genuinely one component used by both callers —
-//! each caller positions it (the composer floats it above the input; the
-//! reaction flow centers it in a dimmed backdrop) and supplies its own
-//! `on_pick` callback: the composer appends the glyph to the draft, the
-//! reaction flow routes it through the existing add/remove reaction path.
+//! A message box and the button for a reaction open it, each in its own place,
+//! and get what was picked through `on_pick`.
 //!
-//! Layout (per the reference): a dark rounded card with a search field up top,
-//! a left rail of category tabs (Recent + Unicode's 9 groups), a scrollable
-//! emoji grid on the right whose section headers pin (sticky) as you scroll,
-//! and a footer preview of the currently-hovered emoji + its `:name:`. Tapping
-//! a rail tab scrolls its category header to the top; scrolling syncs the
-//! highlighted tab back (the real Discord behavior). Typing in the search
-//! flattens the grid to the matching emoji.
-//!
-//! Idioms, each verified against this crate:
-//! - `on_pick` is an `Option<Rc<dyn Fn(String)>>` prop — `#[component]`
-//!   generates a `Default` for the props struct, and `Rc<dyn Fn(_)>` has no
-//!   `Default`, so the callback is `Option`-wrapped (the `menu.rs`
-//!   `on_dismiss` shape). Each cell clones the `Rc` into its `on_touch`.
-//! - The grid body is a `switch` keyed on a `memo` of the visible sections
-//!   (the `message_search_bar` `switch` idiom): the body rebuilds when the
-//!   section list changes (a search edit flips the list between "full
-//!   categories" and "flat matches"). Inside a build, the cells iterate the
-//!   section's `&'static [Emoji]`.
-//! - `recent` is a `Signal<Vec<&'static Emoji>>` seeded from `localStorage`
-//!   (web) on first build; every pick prepends the glyph and re-persists it
-//!   (the `notify` persistence idiom). `&'static Emoji` keeps the rows cheap
-//!   to clone into the memo.
-//! - Sticky section headers use `Position::Sticky` + a `top` inset — the same
-//!   mechanism the web backend regression-tests for a scrolled list.
-//! - Glyphs are `&'static str` (copyable), so closures capture them by value
-//!   with no `String`-move issues.
-use crate::theme;
-use crate::emoji_data;
-use crate::style_helpers::{col, px, rounded};
-use icons_lucide::SEARCH;
-use runtime_core::{
-    component, icon, memo, signal, ui, AlignItems, Element, FlexDirection, FlexWrap,
-    JustifyContent, Overflow, Position, Ref, ScrollViewHandle, Signal,
-    StyleRules, TouchPhase, TouchResponse, Tokenized,
-};
+//! There are close to two thousand emoji, so the page only has the lines in
+//! view and a few around them. The height of every line is known, and with it
+//! the place of every section: the button of a section goes there, and the
+//! title of the section in view stays at the top.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-// Discord dark palette (kept local so the component is self-contained,
-// mirroring `message_search_bar`).
+use icons_lucide::{
+    APPLE, CAR, CLOCK, FLAG, GAMEPAD_2, HAND, HEART, LEAF, LIGHTBULB, SEARCH_X, SMILE, STAR,
+};
+use runtime_core::primitives::flat_list::{ItemSize, VirtualizerHandle};
+use runtime_core::primitives::portal::ElementSide;
+use runtime_core::{
+    component, memo, pressable, rx, signal, ui, Element, FlexDirection, IconData, IntoElement, Ref, Signal, StyleRules,
+};
+use runtime_vocabulary::builders::virtualizer;
 
-// Grid geometry (shared by the cell layout and the scroll-to-section math).
-const COLS: usize = 8; // emoji per row
-const CELL: f32 = 40.0; // one emoji cell (px)
-const ROW: f32 = 46.0; // row pitch (cell + vertical gap)
-const HEADER: f32 = 30.0; // sticky header height
+use crate::avatar_chip::grow;
+use crate::emoji_autocomplete::{matching, EmojiSuggestion};
+use crate::emoji_data;
+use crate::hint::{Hint, HintPlace};
+use crate::icon_button::{IconButton, IconButtonSize};
+use crate::picker_card::{list_width, PickerCard, PickerTitle};
+use crate::style_helpers::px;
+use crate::styles::{
+    EmojiCellBox, EmojiCellBoxMarked, EmojiLines, EmojiPane, EmojiPinned, EmojiRail, PickerBody, PickerFoot,
+    PickerFootFace, PickerFootName, EMOJI_CELL_PX, EMOJI_RAIL_PX, PICKER_EDGE_PX, PICKER_TITLE_PX,
+};
+
+/// The two sections that are not one of Unicode's categories.
+const RECENT: &str = "Recently Used";
+const OWN: &str = "This Server";
+
+/// The least space between two emoji of a line, and that between two lines.
+const GAP_PX: f32 = 4.0;
+const LINE_PX: f32 = EMOJI_CELL_PX + GAP_PX;
+/// The size of an emoji in its cell, and in the line under the list.
+const FACE_PX: f32 = 34.0;
+const FOOT_FACE_PX: f32 = 28.0;
+/// As much of the list as is drawn above and below what is in view, in heights
+/// of the list.
+const OVERSCAN: f32 = 0.5;
+/// How many emoji picked lately are remembered.
 const RECENT_CAP: usize = 16;
 
-// Category rail: a display glyph per tab (Recent + Unicode's 9 groups, in the
-// data's tab order). These are display-only text glyphs, not data — they keep
-// the rail readable without an icon dependency.
-const RAIL_ICONS: [&str; 10] = [
-    "\u{1F31F}", // Recent
-    "\u{1F60A}", // Smileys & People
-    "\u{1F44B}", // People & Body (waving hand)
-    "\u{1F436}", // Animals & Nature (dog)
-    "\u{1F355}", // Food & Drink (pizza)
-    "\u{26BD}", // Activities (soccer)
-    "\u{1F680}", // Travel & Places (car)
-    "\u{1F527}", // Objects (key)
-    "\u{267E}", // Symbols (information)
-    "\u{1F1E8}\u{1F1F3}", // Flags
-];
-
-// ── persistence (localStorage on web; ignored on native) ────────────────────
-
-const KEY_RECENT: &str = "discord-clone/emoji-recent";
-
-/// Load the persisted recently-used glyph list (newest first), or an empty
-/// `Vec` on first run / absent storage.
-fn load_recent() -> Vec<&'static emoji_data::Emoji> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let Some(window) = web_sys::window() else {
-            return Vec::new();
-        };
-        let Ok(Some(storage)) = window.local_storage() else {
-            return Vec::new();
-        };
-        let Ok(Some(raw)) = storage.get_item(KEY_RECENT) else {
-            return Vec::new();
-        };
-        // Stored as `:`-separated glyphs; resolved back to the static emoji.
-        raw.split(':')
-            .filter(|g| !g.is_empty())
-            .filter_map(|g| emoji_data::find(g))
-            .collect()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = KEY_RECENT;
-        Vec::new()
+/// The drawing on a section's button.
+fn glyph_of(section: &str) -> IconData {
+    match section {
+        RECENT => CLOCK,
+        OWN => STAR,
+        "People & Body" => HAND,
+        "Animals & Nature" => LEAF,
+        "Food & Drink" => APPLE,
+        "Activities" => GAMEPAD_2,
+        "Travel & Places" => CAR,
+        "Objects" => LIGHTBULB,
+        "Symbols" => HEART,
+        "Flags" => FLAG,
+        _ => SMILE,
     }
 }
 
-/// Persist the recently-used list (newest first). Best-effort, like `notify`.
-fn save_recent(glyphs: &[&str]) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(window) = web_sys::window() {
-            if let Ok(Some(storage)) = window.local_storage() {
-                let _ = storage.set_item(KEY_RECENT, &glyphs.join(":"));
-            }
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (KEY_RECENT, glyphs);
-    }
+/// The emoji picked lately, newest first, with a `:` between them.
+const KEY_RECENT: &str = "emoji_recent";
+
+fn load_recent() -> Vec<EmojiSuggestion> {
+    let kept = crate::auth::store().get_now(KEY_RECENT).ok().flatten().unwrap_or_default();
+    kept.split(':').filter_map(emoji_data::find).map(EmojiSuggestion::from).collect()
 }
 
-// ── pure section/scroll helpers (unit-testable) ─────────────────────────────
-
-/// One grid section: a sticky-header label and its emoji. Owns the recent
-/// slice as a `Vec` (a small, bounded allocation per rebuild) so the section
-/// stays `PartialEq` (required by `switch`) without leaking memory.
-#[derive(Clone, PartialEq)]
-struct Section {
-    label: &'static str,
-    emojis: Vec<&'static emoji_data::Emoji>,
+/// Put `glyph` in front of the emoji picked lately.
+fn remember(glyph: &str) {
+    let before = load_recent().into_iter().map(|emoji| emoji.token()).filter(|other| other != glyph);
+    let now: Vec<String> = std::iter::once(glyph.to_string()).chain(before).take(RECENT_CAP).collect();
+    let _ = crate::auth::store().set_now(KEY_RECENT, &now.join(":"));
 }
 
-/// One item of the emoji grid: a section header, or a cell (its section,
-/// glyph and name).
-#[derive(Clone, PartialEq)]
-enum GridItem {
-    Header(&'static str),
-    Cell(&'static str, &'static str, &'static str),
+/// One line of the list.
+#[derive(Clone, Debug, PartialEq, Hash)]
+enum Line {
+    Title(&'static str),
+    Emoji {
+        /// The same emoji can stand in two sections.
+        section: &'static str,
+        emoji: Vec<EmojiSuggestion>,
+        /// Its first emoji is the one that Enter takes.
+        marked: bool,
+    },
 }
 
-impl GridItem {
-    fn key(&self) -> String {
+impl Line {
+    fn height(&self) -> f32 {
         match self {
-            GridItem::Header(label) => format!("h:{label}"),
-            GridItem::Cell(section, glyph, _) => format!("c:{section}:{glyph}"),
+            Line::Title(_) => PICKER_TITLE_PX,
+            Line::Emoji { .. } => LINE_PX,
+        }
+    }
+
+    /// Two lines with the same key show the same.
+    fn key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// How many emoji stand in a line with this much room, and the space between
+/// two of them.
+fn columns(room: f32) -> (usize, f32) {
+    let count = (((room + GAP_PX) / (EMOJI_CELL_PX + GAP_PX)) as usize).max(2);
+    (count, (room - count as f32 * EMOJI_CELL_PX) / (count - 1) as f32)
+}
+
+/// Which emoji there are to pick from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum EmojiSet {
+    /// Unicode's.
+    #[default]
+    Plain,
+    /// Unicode's, and the open server's own.
+    Server,
+    /// Those that can be a reaction. The server takes none with a letter or a
+    /// digit in it, which leaves out the `<:name:id>` of a server's own and the
+    /// keycaps.
+    Reaction,
+}
+
+impl EmojiSet {
+    fn has(self, emoji: &EmojiSuggestion) -> bool {
+        match self {
+            Self::Plain => !emoji.is_custom(),
+            Self::Server => true,
+            Self::Reaction => !emoji.token().contains(|c: char| c.is_ascii_alphanumeric()),
         }
     }
 }
 
-/// The full (non-search) grid: Recent (if any picks) + all 9 categories, in
-/// the data's tab order.
-fn full_sections(recent: &[&'static emoji_data::Emoji]) -> Vec<Section> {
-    let mut out = Vec::with_capacity(1 + emoji_data::CATEGORIES.len());
-    if !recent.is_empty() {
-        out.push(Section { label: "Recently Used", emojis: recent.to_vec() });
-    }
-    for c in emoji_data::CATEGORIES {
-        out.push(Section { label: c.label, emojis: c.emojis.iter().collect() });
-    }
-    out
+type Section = (&'static str, Vec<EmojiSuggestion>);
+
+/// The sections of the list, without those that have no emoji.
+fn sections(recent: &[EmojiSuggestion], own: &[EmojiSuggestion], set: EmojiSet) -> Vec<Section> {
+    let categories = emoji_data::CATEGORIES.iter().map(|c| (c.label, c.emojis.iter().map(EmojiSuggestion::from).collect()));
+    let all = [(RECENT, recent.to_vec()), (OWN, own.to_vec())].into_iter().chain(categories);
+    all.map(|(name, emoji): Section| (name, emoji.into_iter().filter(|emoji| set.has(emoji)).collect::<Vec<_>>()))
+        .filter(|(_, emoji)| !emoji.is_empty())
+        .collect()
 }
 
-/// The search grid: one section per category that has matching emoji.
-fn search_sections(query: &str) -> Vec<Section> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
+/// The lines of all sections, each under its title.
+fn lines_of(sections: &[Section], columns: usize) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (section, emoji) in sections {
+        lines.push(Line::Title(section));
+        lines.extend(emoji.chunks(columns).map(|emoji| Line::Emoji { section, emoji: emoji.to_vec(), marked: false }));
     }
-    let mut out = Vec::new();
-    for c in emoji_data::CATEGORIES {
-        let hits: Vec<&'static emoji_data::Emoji> =
-            c.emojis.iter().filter(|e| emoji_data::matches(&q, e)).collect();
-        if !hits.is_empty() {
-            out.push(Section { label: c.label, emojis: hits });
+    lines
+}
+
+/// The lines of what a search finds, the server's own emoji first.
+fn lines_for(typed: &str, own: &[EmojiSuggestion], set: EmojiSet, columns: usize) -> Vec<Line> {
+    let typed = typed.trim().to_lowercase();
+    let mut found: Vec<EmojiSuggestion> =
+        own.iter().filter(|emoji| emoji.name().to_lowercase().contains(&typed)).cloned().collect();
+    found.extend(matching(&typed).into_iter().map(EmojiSuggestion::from));
+    found.retain(|emoji| set.has(emoji));
+    let line = |(i, emoji): (usize, &[EmojiSuggestion])| Line::Emoji { section: "", emoji: emoji.to_vec(), marked: i == 0 };
+    found.chunks(columns).enumerate().map(line).collect()
+}
+
+/// How far down the title of `section` stands.
+fn top_of(lines: &[Line], section: &str) -> Option<f32> {
+    let title = lines.iter().position(|line| matches!(line, Line::Title(name) if *name == section))?;
+    Some(lines[..title].iter().map(Line::height).sum())
+}
+
+/// The section at the top of a list that is scrolled by `offset`. A browser
+/// rounds an offset to its own pixels.
+fn section_at(lines: &[Line], offset: f32) -> Option<&'static str> {
+    let mut top = 0.0;
+    let mut section = None;
+    for line in lines {
+        if section.is_some() && top > offset + 1.0 {
+            break;
         }
-    }
-    out
-}
-
-/// Number of vertical rows (of `COLS` cells) a section occupies, incl. its
-/// sticky header (the +1).
-fn section_rows(emojis: &[&'static emoji_data::Emoji]) -> usize {
-    emojis.len().div_ceil(COLS).max(1) + 1
-}
-
-/// The vertical pitch (px) of a section: its header plus its cell rows.
-fn section_pitch(emojis: &[&'static emoji_data::Emoji]) -> f32 {
-    HEADER + section_rows(emojis) as f32 * ROW
-}
-
-/// Map a vertical scroll offset to the section index whose block contains it
-/// (for the scroll-synced rail highlight).
-fn section_for_scroll(y: f32, sections: &[Section]) -> usize {
-    let mut acc = 0.0;
-    for (i, s) in sections.iter().enumerate() {
-        acc += section_pitch(&s.emojis);
-        if y < acc {
-            return i;
+        if let Line::Title(name) = line {
+            section = Some(*name);
         }
+        top += line.height();
     }
-    sections.len().saturating_sub(1)
+    section
 }
 
-/// The scroll offset that brings `target`'s header to the top of the scroller.
-fn scroll_offset_for(sections: &[Section], target: usize) -> f32 {
-    sections.iter().take(target).map(|s| section_pitch(&s.emojis)).sum()
+/// The first emoji of the list.
+fn first(lines: &[Line]) -> Option<EmojiSuggestion> {
+    lines.iter().find_map(|line| match line {
+        Line::Title(_) => None,
+        Line::Emoji { emoji, .. } => emoji.first().cloned(),
+    })
 }
 
-/// Map a rail tab index to the grid's section index (None if out of range).
-/// Rail 0 = Recent (section 0 only when a recent section exists); rail i = the
-/// i-th category (section i when recent exists, else i-1).
-fn rail_to_section(rail: usize, sections: &[Section]) -> Option<usize> {
-    let has_recent = sections.first().is_some_and(|s| s.label == "Recently Used");
-    let target = match rail {
-        0 => 0,
-        i if has_recent => i,
-        i => i - 1,
-    };
-    (target < sections.len()).then_some(target)
-}
-
-// ── leaf builders (pure; take handles as params so the closures are simple) ──
-
-fn cell_style() -> StyleRules {
-    StyleRules {
-        width: Some(px(CELL)),
-        height: Some(px(CELL)),
-        flex_direction: Some(FlexDirection::Column),
-        align_items: Some(AlignItems::Center),
-        justify_content: Some(JustifyContent::Center),
-        ..rounded(8.0)
-    }
-}
-
-/// One emoji cell: hover feeds the footer preview, tap fires the pick. The
-/// glyph is a `&'static str` (copy), so the `Fn` closures capture it by value
-/// without any `String` move.
-fn emoji_cell(
-    glyph: &'static str,
-    _name: &'static str,
-    hovered: Signal<Option<String>>,
-    on_pick: Rc<dyn Fn(String)>,
-) -> Element {
-    let hover_glyph = glyph.to_string();
-    let touch_glyph = glyph.to_string();
-    ui! {
-        view(style = cell_style(), test_id = "emoji-cell") {
-            text(style = StyleRules {
-                font_size: Some(px(22.0)),
-                ..Default::default()
-            }) { glyph.to_string() }
-        }
-        .on_hover({
-            let h = hovered;
-            let g = hover_glyph;
-            move |on| h.set(if on { Some(g.clone()) } else { None })
-        })
-        .on_touch({
-            let p = on_pick;
-            let g = touch_glyph;
-            move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    (p)(g.clone());
-                }
-                TouchResponse::CONSUMED
-            }
-        })
-    }
-}
-
-/// A sticky section header (pinned to the top of the scroller as it scrolls).
-fn section_header(label: &str) -> Element {
-    ui! {
-        view(style = StyleRules {
-            position: Some(Position::Sticky),
-            top: Some(px(0.0)),
-            width: Some(px(10000.0)),
-            height: Some(px(HEADER)),
-            background: Some(col(theme::BG_SECONDARY)),
-            padding_left: Some(px(8.0)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            ..Default::default()
-        }) {
-            text(style = StyleRules {
-                font_size: Some(px(11.0)),
-                color: Some(col(theme::TEXT_MUTED)),
-                ..Default::default()
-            }) { label.to_string() }
-        }
-    }
-}
-
-// ── the component ────────────────────────────────────────────────────────────
-
-/// The shared emoji picker card. `on_pick` fires with the picked glyph's
-/// string when a cell is tapped; the caller decides what to do with it (append
-/// to the composer, or add/remove a reaction) and then closes itself.
+/// `on_pick` gets the text of the picked emoji: the emoji itself, or the
+/// `<:name:id>` of one of the server's own.
 #[component]
-pub fn EmojiPicker(on_pick: Option<Rc<dyn Fn(String)>>) -> Element {
-    // Local controlled state, owned by the component so it persists while the
-    // picker is mounted (the `#[component]` macro keeps one instance alive).
+pub fn EmojiPicker(
+    on_pick: Option<Rc<dyn Fn(String)>>,
+    #[prop(static)] set: EmojiSet,
+) -> Element {
     let query = signal(String::new());
-    let hovered = signal(Option::<String>::None);
-    let recent = signal(load_recent());
-    // The rail tab currently at the top of the scroller (0..=9). Driven by the
-    // grid's `on_scroll` and by tab taps, so the highlight tracks both.
-    let current = signal(0usize);
+    let searching = memo(move || !query.with(|typed| typed.trim().is_empty()));
+    let recent = load_recent();
+    let own = memo(move || -> Vec<EmojiSuggestion> {
+        crate::mentions::revision();
+        crate::custom_emoji::list().into_iter().map(EmojiSuggestion::from).collect()
+    });
+    let sections = memo(move || own.with(|own| sections(&recent, own, set)));
+    let names = memo(move || sections.with(|sections| sections.iter().map(|(name, _)| *name).collect::<Vec<_>>()));
 
-    // The scroll handle, filled by the grid scroller's `bind`.
-    let scroll_ref: Ref<ScrollViewHandle> = Ref::<ScrollViewHandle>::new();
-
-    // Search field: type to filter; the `memo` below reads this so the grid
-    // rebuilds on a keystroke.
-    let q2 = query.clone();
-    let on_change = move |s: String| q2.set(s);
-
-    // Reactive derivation: which sections to show. `recent` is folded in as a
-    // `Vec<&'static Emoji>` (the only owned data); the category sections are
-    // `'static` borrows. The list changes when a search is typed/cleared or
-    // when a pick adds to recent — so the `switch` below rebuilds the grid.
-    let active_m = query.clone();
-    let recent_m = recent.clone();
-    let sections = memo(move || {
-        let q = active_m.get();
-        let r = recent_m.get();
-        if q.trim().is_empty() {
-            full_sections(&r)
+    let (columns, gap) = columns(list_width() - EMOJI_RAIL_PX - PICKER_EDGE_PX);
+    let lines = memo(move || {
+        if searching.get() {
+            own.with(|own| lines_for(&query.get(), own, set, columns))
         } else {
-            search_sections(&q)
+            sections.with(|sections| lines_of(sections, columns))
         }
     });
+    let nothing = memo(move || lines.with(Vec::is_empty));
 
-    // The pick path: record the glyph in recent (newest first, de-duped,
-    // capped) + persist, then hand it to the caller's `on_pick`. `recent_pick`
-    // and `pick_cb` are moved into one closure that the cells share by `Rc`.
-    let recent_pick = recent.clone();
-    let pick_cb = on_pick.clone().unwrap_or_else(|| Rc::new(|_g: String| {}));
-    let on_pick_wrap = Rc::new(move |glyph: String| {
-        let mut r: Vec<&'static emoji_data::Emoji> =
-            recent_pick.peek().into_iter().filter(|e| e.glyph != glyph.as_str()).collect();
-        if let Some(em) = emoji_data::find(&glyph) {
-            r.insert(0, em);
+    let list: Ref<VirtualizerHandle> = Ref::new();
+    let offset = signal(0.0f32);
+    let current = memo(move || lines.with(|lines| section_at(lines, offset.get())));
+
+    // The emoji under the pointer, or the last one that was.
+    let pointed: Signal<Option<EmojiSuggestion>> = signal(None);
+    let shown = memo(move || pointed.get().or_else(|| lines.with(|lines| first(lines))));
+
+    let pick: Rc<dyn Fn(&EmojiSuggestion)> = Rc::new(move |emoji| {
+        if let EmojiSuggestion::BuiltIn { glyph, .. } = emoji {
+            remember(glyph);
         }
-        let cap: Vec<&'static emoji_data::Emoji> = r.iter().take(RECENT_CAP).copied().collect();
-        let glyphs: Vec<&str> = cap.iter().map(|e| e.glyph).collect();
-        save_recent(&glyphs);
-        recent_pick.set(cap);
-        (pick_cb)(glyph);
+        if let Some(on_pick) = &on_pick {
+            on_pick(emoji.token());
+        }
     });
-    let on_pick_custom: Rc<dyn Fn(String)> = on_pick_wrap.clone();
-
-    // --- grid body: one keyed item per header and cell, so typing in the
-    // search box keeps the cells that still match instead of rebuilding all
-    // of them. "Recent" repeats emoji from the categories, so a cell's key
-    // includes its section.
-    let grid_items = memo(move || -> Vec<GridItem> {
-        sections
-            .get()
-            .iter()
-            .flat_map(|s| {
-                std::iter::once(GridItem::Header(s.label))
-                    .chain(s.emojis.iter().map(move |e| GridItem::Cell(s.label, e.glyph, e.name)))
-            })
-            .collect()
-    });
-    let grid_body = ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            flex_wrap: Some(FlexWrap::Wrap),
-            gap: Some(px(4.0)),
-            padding_top: Some(px(4.0)),
-            padding_right: Some(px(4.0)),
-            padding_bottom: Some(px(4.0)),
-            padding_left: Some(px(4.0)),
-            ..Default::default()
-        }) {
-            for item in grid_items, key = item.key() {
-                {
-                    match item {
-                        GridItem::Header(label) => section_header(label),
-                        GridItem::Cell(_, glyph, name) => emoji_cell(glyph, name, hovered.clone(), on_pick_wrap.clone()),
-                    }
+    let pick_first = {
+        let pick = pick.clone();
+        move || {
+            if searching.get() {
+                if let Some(emoji) = lines.with(|lines| first(lines)) {
+                    pick(&emoji);
                 }
             }
         }
     };
 
-    // --- left category rail: Recent + the 9 groups ---
-    // Each tab: highlight when it is the current section; tap scrolls its
-    // header to the top. The current section is derived from the scroll offset
-    // (see `on_scroll`), so the highlight tracks scrolling AND tab taps.
-    // Rail handles for the keyed tab loop inside the card below.
-    let rail_current = current.clone();
-    let rail_query = query.clone();
-    let rail_sections = sections.clone();
-    let rail_scroll = scroll_ref;
-
-    // --- scroll-synced rail highlight: scroll Y -> current section -> tab ---
-    let scroll_sync = {
-        let sections_s = sections.clone();
-        let current_s = current.clone();
-        let query_s = query.clone();
-        move |_x: f32, y: f32| {
-            // Don't move the highlight while searching (the grid is flattened).
-            if !query_s.peek().trim().is_empty() {
-                return;
+    // What a search finds is read from its beginning.
+    runtime_core::effect!({
+        query.get();
+        runtime_core::untrack(move || {
+            pointed.set(None);
+            list.with(|list| list.scroll_to(0.0, 0.0));
+        });
+    });
+    let go_to = move |section: &'static str| {
+        let go = move || {
+            if let Some(top) = lines.with(|lines| top_of(lines, section)) {
+                list.with(|list| list.scroll_to(0.0, top));
             }
-            let secs = sections_s.peek();
-            let has_recent = secs.first().is_some_and(|s| s.label == "Recently Used");
-            let sec = section_for_scroll(y, &secs);
-            // section index -> rail index (0 = Recent).
-            let rail_idx = if has_recent { sec } else { sec + 1 };
-            current_s.set(rail_idx);
-        }
-    };
-
-    // --- hover footer preview: big glyph + `:name:` of the hovered emoji ---
-    let footer = ui! {
-        match hovered.get() {
-            // Both states are the same fixed box (height, no shrink, the same
-            // top border) so hovering never resizes the rail + grid above.
-            None => {{ ui! {
-                view(style = StyleRules {
-                    height: Some(px(52.0)),
-                    flex_shrink: Some(Tokenized::Literal(0.0)),
-                    border_top_width: Some(Tokenized::Literal(1.0)),
-                    border_top_color: Some(col(theme::BG_TERTIARY)),
-                    ..Default::default()
-                }) {}
-            } }},
-            Some(g) => {{
-                let em = emoji_data::find(g);
-                let big = g.clone();
-                let name = em.map(|e| format!(":{}:", e.name)).unwrap_or_else(|| g.clone());
-                ui! {
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Row),
-                        align_items: Some(AlignItems::Center),
-                        height: Some(px(52.0)),
-                        flex_shrink: Some(Tokenized::Literal(0.0)),
-                        padding_left: Some(px(16.0)),
-                        padding_right: Some(px(16.0)),
-                        gap: Some(px(10.0)),
-                        border_top_width: Some(Tokenized::Literal(1.0)),
-                        border_top_color: Some(col(theme::BG_TERTIARY)),
-                        ..Default::default()
-                    }) {
-                        text(style = StyleRules { font_size: Some(px(28.0)), ..Default::default() }) { big }
-                        text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { name }
-                    }
+        };
+        if searching.get() {
+            // The sections are back once the field is empty.
+            query.set(String::new());
+            runtime_core::after_ms_detached(0, move || {
+                if query.is_alive() {
+                    go();
                 }
-            }},
+            });
+        } else {
+            go();
         }
     };
 
-    // --- the card: search field / rail + scrollable grid / hover footer ---
+    let rows = virtualizer(
+        move || lines.with(Vec::len),
+        move |i| lines.with(|lines| lines.get(i).map_or(i as u64, Line::key)),
+        ItemSize::Known(Rc::new(move |i| lines.with(|lines| lines.get(i).map_or(0.0, Line::height)))),
+        move |i| match lines.with(|lines| lines.get(i).cloned()) {
+            None => ui! { view {} },
+            Some(Line::Title(name)) => ui! { PickerTitle(name = name) },
+            Some(Line::Emoji { emoji, marked, .. }) => {
+                ui! { EmojiLine(emoji = emoji, marked = marked, gap = gap, pointed = pointed, on_pick = pick.clone()) }
+            }
+        },
+    )
+    .overscan(OVERSCAN)
+    .content_inset_end(PICKER_EDGE_PX)
+    .style(StyleRules { flex_grow: Some(grow(1.0)), flex_basis: Some(px(0.0)), min_height: Some(px(0.0)), ..Default::default() })
+    .on_scroll(move |_, y| offset.set(y))
+    .on_handle(move |handle| list.fill(handle))
+    .build();
+
+    let not_found = rx!(format!("No emoji is called \u{201c}{}\u{201d}.", query.get().trim()));
     ui! {
-        view(style = StyleRules {
-            width: Some(px(crate::app::mobile::fit_width(420.0))),
-            height: Some(px(440.0)),
-            overflow: Some(Overflow::Hidden),
-            ..crate::style_helpers::popover_panel()
-        }) {
-            // Search field (magnifier + input, the message_search_bar shape).
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                align_items: Some(AlignItems::Center),
-                margin_top: Some(px(12.0)),
-                margin_right: Some(px(12.0)),
-                margin_bottom: Some(px(12.0)),
-                margin_left: Some(px(12.0)),
-                gap: Some(px(8.0)),
-                height: Some(px(38.0)),
-                ..Default::default()
-            }) {
-                icon(SEARCH).color(|| theme::live(theme::TEXT_MUTED)).size(16.0)
-                text_input(
-                    value = query,
-                    on_change = on_change,
-                    placeholder = "Search",
-                    style = StyleRules {
-                        flex_grow: Some(Tokenized::Literal(1.0)),
-                        color: Some(col(theme::TEXT_STRONG)),
-                        font_size: Some(px(14.0)),
-                        ..crate::style_helpers::text_field_style()
-                    },
-                )
-            }
-
-            // The server's own emoji, when it has any.
-            { crate::custom_emoji::picker_row(on_pick_custom.clone()) }
-
-            // Rail + scrollable grid.
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                min_height: Some(px(0.0)),
-                ..Default::default()
-            }) {
-                // Left category rail: taller than the space it gets, so it
-                // scrolls on its own instead of overflowing the card.
-                scroll_view(style = StyleRules {
-                    width: Some(px(56.0)),
-                    flex_shrink: Some(Tokenized::Literal(0.0)),
-                    ..Default::default()
-                }) {
-                    view(style = StyleRules {
-                        padding_top: Some(px(6.0)),
-                        padding_right: Some(px(6.0)),
-                        padding_bottom: Some(px(6.0)),
-                        padding_left: Some(px(6.0)),
-                        flex_direction: Some(FlexDirection::Column),
-                        gap: Some(px(2.0)),
-                        align_items: Some(AlignItems::Center),
-                        ..Default::default()
-                    }) {
-                        // The 10 category tabs: a static list that never
-                        // reorders, so the tab index is the key; each tab
-                        // keeps its own hover/press state.
-                        for (i, icon_glyph_s) in RAIL_ICONS.iter().enumerate(), key = i {
-                            view(style = move || {
-                                // Highlight: the tab is active when NOT searching and
-                                // its index equals the section currently at the top.
-                                let searching = !rail_query.get().trim().is_empty();
-                                let on = !searching && rail_current.get() == i;
-                                StyleRules {
-                                    flex_direction: Some(FlexDirection::Column),
-                                    align_items: Some(AlignItems::Center),
-                                    justify_content: Some(JustifyContent::Center),
-                                    width: Some(px(44.0)),
-                                    height: Some(px(44.0)),
-                                    background: Some(if on { col(theme::BG_TERTIARY) } else { col(theme::BG_SECONDARY) }),
-                                    ..rounded(8.0)
+        PickerCard(
+            test_id = "emoji-picker",
+            search_id = "emoji-search-input",
+            placeholder = "Find the perfect emoji",
+            query = query,
+            on_enter = pick_first,
+        ) {
+            view(style = PickerBody()) {
+                view(style = EmojiRail()) {
+                    for name in names, key = name {
+                        IconButton(
+                            test_id = "emoji-section",
+                            label = name,
+                            glyph = glyph_of(name),
+                            size = IconButtonSize::Large,
+                            side = ElementSide::Start,
+                            active = rx!(current.get() == Some(name)),
+                            open = rx!(current.get() == Some(name)),
+                            on_press = move || go_to(name),
+                        )
+                    }
+                }
+                view(style = EmojiPane()) {
+                    view(style = EmojiLines()) {
+                        rows
+                        if nothing.get() {
+                            Hint(text = not_found.clone(), glyph = Some(SEARCH_X), place = HintPlace::Over)
+                        }
+                        match current.get() {
+                            None => {},
+                            Some(name) => {{
+                                let name = *name;
+                                ui! { view(style = EmojiPinned()) { PickerTitle(name = name) } }
+                            }},
+                        }
+                    }
+                    view(style = PickerFoot()) {
+                        match shown.get() {
+                            None => {},
+                            Some(emoji) => {{
+                                let (face, name) = (emoji.face(FOOT_FACE_PX), format!(":{}:", emoji.name()));
+                                ui! {
+                                    view(style = PickerFootFace()) { face }
+                                    text(style = PickerFootName()) { name }
                                 }
-                            }) {
-                                text(style = StyleRules {
-                                    font_size: Some(px(18.0)),
-                                    ..Default::default()
-                                }) { move || icon_glyph_s.to_string() }
-                            }
-                            .on_touch(move |ev| {
-                                if ev.phase == TouchPhase::Ended {
-                                    // Rail is a category driver; ignore it while
-                                    // searching (the grid is flattened then).
-                                    if !rail_query.peek().trim().is_empty() {
-                                        return TouchResponse::CONSUMED;
-                                    }
-                                    // Jump to this tab's section header + highlight it.
-                                    let secs = rail_sections.peek();
-                                    if let Some(target) = rail_to_section(i, &secs) {
-                                        rail_current.set(i);
-                                        let off = scroll_offset_for(&secs, target);
-                                        rail_scroll.get().map(|h| h.scroll_to(0.0, off));
-                                    }
-                                }
-                                TouchResponse::CONSUMED
-                            })
+                            }},
                         }
                     }
                 }
-
-                // Right: the scrollable emoji grid with sticky headers.
-                scroll_view(style = StyleRules {
-                    flex_grow: Some(Tokenized::Literal(1.0)),
-                    ..Default::default()
-                }) {
-                    grid_body
-                }
-                .bind(scroll_ref)
-                .on_scroll(scroll_sync)
             }
-
-            // Hover preview footer.
-            footer
         }
     }
+}
+
+#[component]
+fn EmojiLine(
+    #[prop(required)] emoji: Vec<EmojiSuggestion>,
+    #[prop(static)] marked: bool,
+    #[prop(static)] gap: f32,
+    #[prop(required)] pointed: Signal<Option<EmojiSuggestion>>,
+    #[prop(required)] on_pick: Rc<dyn Fn(&EmojiSuggestion)>,
+) -> Element {
+    let cells: Vec<_> = emoji.into_iter().enumerate().collect();
+    ui! {
+        view(style = StyleRules {
+            flex_direction: Some(FlexDirection::Row),
+            column_gap: Some(px(gap)),
+            padding_left: Some(px(PICKER_EDGE_PX)),
+            ..Default::default()
+        }) {
+            for cell in cells, key = cell.0 {
+                EmojiCell(emoji = cell.1, marked = marked && cell.0 == 0, pointed = pointed, on_pick = on_pick.clone())
+            }
+        }
+    }
+}
+
+#[component]
+fn EmojiCell(
+    #[prop(required)] emoji: EmojiSuggestion,
+    #[prop(static)] marked: bool,
+    #[prop(required)] pointed: Signal<Option<EmojiSuggestion>>,
+    #[prop(required)] on_pick: Rc<dyn Fn(&EmojiSuggestion)>,
+) -> Element {
+    let test_id = if emoji.is_custom() { "custom-emoji-cell" } else { "emoji-cell" };
+    let (face, name, under) = (emoji.face(FACE_PX), format!(":{}:", emoji.name()), emoji.clone());
+    pressable(vec![face], move || on_pick(&emoji))
+        .preserves_focus(true)
+        .on_hover(move |over| {
+            if over {
+                pointed.set(Some(under.clone()));
+            }
+        })
+        .with_style(EmojiCellBox().marked(if marked { EmojiCellBoxMarked::Yes } else { EmojiCellBoxMarked::No }))
+        .a11y_label(name)
+        .test_id(test_id)
+        .into_element()
 }
 
 thread_local! {
@@ -606,6 +436,14 @@ pub fn place_card(at: (f32, f32), w: f32, h: f32, vw: f32, vh: f32) -> (f32, f32
 mod tests {
     use super::*;
 
+    fn own(name: &str) -> EmojiSuggestion {
+        EmojiSuggestion::Custom { name: name.into(), id: 1, image: String::new() }
+    }
+
+    fn names(lines: &[Line]) -> Vec<&'static str> {
+        lines.iter().filter_map(|line| if let Line::Title(name) = line { Some(*name) } else { None }).collect()
+    }
+
     #[test]
     fn card_opens_beside_the_press_and_stays_inside() {
         // Room on the left: the card ends 12px left of the press.
@@ -617,57 +455,75 @@ mod tests {
     }
 
     #[test]
-    fn full_sections_order() {
-        let s = full_sections(&[]);
-        // No recent: exactly the 9 categories, in tab order.
-        assert_eq!(s.len(), emoji_data::CATEGORIES.len());
-        for (i, c) in emoji_data::CATEGORIES.iter().enumerate() {
-            assert_eq!(s[i].label, c.label);
-            assert_eq!(s[i].emojis, c.emojis.iter().collect::<Vec<_>>());
+    fn a_line_fills_the_room_it_has() {
+        assert_eq!(columns(348.0), (8, 4.0));
+        let (count, gap) = columns(298.0);
+        assert_eq!(count, 6);
+        assert!((count as f32 * EMOJI_CELL_PX + 5.0 * gap - 298.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_section_without_emoji_is_left_out() {
+        let categories: Vec<_> = emoji_data::CATEGORIES.iter().map(|c| c.label).collect();
+        assert_eq!(names(&lines_of(&sections(&[], &[], EmojiSet::Server), 8)), categories);
+        let recent = [EmojiSuggestion::from(&emoji_data::CATEGORIES[0].emojis[2])];
+        let all = lines_of(&sections(&recent, &[own("party")], EmojiSet::Server), 8);
+        assert_eq!(names(&all)[..3], [RECENT, OWN, categories[0]]);
+        let plain = lines_of(&sections(&recent, &[own("party")], EmojiSet::Plain), 8);
+        assert_eq!(names(&plain)[..2], [RECENT, categories[0]]);
+    }
+
+    #[test]
+    fn every_emoji_stands_in_its_section() {
+        let all = lines_of(&sections(&[], &[], EmojiSet::Plain), 8);
+        let shown: usize = all.iter().map(|line| if let Line::Emoji { emoji, .. } = line { emoji.len() } else { 0 }).sum();
+        assert_eq!(shown, emoji_data::all_emojis().count());
+    }
+
+    #[test]
+    fn the_top_of_a_section_is_where_the_list_shows_it() {
+        let lines = lines_of(&sections(&[], &[], EmojiSet::Plain), 8);
+        assert_eq!(top_of(&lines, "Smileys & People"), Some(0.0));
+        for name in names(&lines) {
+            let top = top_of(&lines, name).unwrap();
+            assert_eq!(section_at(&lines, top), Some(name));
+            // Half a pixel short of it after rounding.
+            assert_eq!(section_at(&lines, top - 0.5), Some(name));
+            assert_eq!(section_at(&lines, top + LINE_PX), Some(name));
         }
+        assert_eq!(section_at(&lines, 1e9), Some("Flags"));
+        assert_eq!(top_of(&lines, OWN), None);
     }
 
     #[test]
-    fn full_sections_with_recent() {
-        let r: Vec<&'static emoji_data::Emoji> =
-            emoji_data::CATEGORIES[0].emojis.iter().take(3).collect();
-        let s = full_sections(&r);
-        assert_eq!(s.len(), 1 + emoji_data::CATEGORIES.len());
-        assert_eq!(s[0].label, "Recently Used");
-        assert_eq!(s[0].emojis.len(), 3);
+    fn a_search_has_the_servers_own_first_and_marks_one() {
+        let found = lines_for("Heart", &[own("two_hearts_here"), own("party")], EmojiSet::Server, 8);
+        assert_eq!(first(&found), Some(own("two_hearts_here")));
+        assert!(names(&found).is_empty());
+        assert_eq!(section_at(&found, 0.0), None);
+        let marked = found.iter().filter(|line| matches!(line, Line::Emoji { marked: true, .. })).count();
+        assert_eq!(marked, 1);
+        assert!(lines_for("zzz_no_such_emoji_zzz", &[own("party")], EmojiSet::Server, 8).is_empty());
     }
 
     #[test]
-    fn search_sections_filters() {
-        let s = search_sections("thumbs");
-        // Non-empty for a known keyword; only sections with hits appear.
-        assert!(!s.is_empty());
-        for sec in &s {
-            assert!(!sec.emojis.is_empty());
-        }
-        // A nonsense query yields no sections.
-        assert!(search_sections("zzz_no_such_emoji_zzz").is_empty());
+    fn a_reaction_has_no_letter_or_digit() {
+        let shown = |lines: &[Line]| -> Vec<String> {
+            let emoji = lines.iter().filter_map(|line| if let Line::Emoji { emoji, .. } = line { Some(emoji) } else { None });
+            emoji.flatten().map(|emoji| emoji.token()).collect()
+        };
+        let all = shown(&lines_of(&sections(&[], &[own("party")], EmojiSet::Reaction), 8));
+        assert!(all.iter().any(|token| token == "👍"));
+        assert!(!all.iter().any(|token| token == "1️⃣" || token.contains("party")));
+        assert!(shown(&lines_for("party", &[own("party")], EmojiSet::Reaction, 8)).iter().all(|token| !token.contains("party")));
     }
 
     #[test]
-    fn section_for_scroll_maps_to_block() {
-        let s = full_sections(&[]);
-        // y=0 -> section 0.
-        assert_eq!(section_for_scroll(0.0, &s), 0);
-        // A large y -> the last section.
-        assert_eq!(section_for_scroll(1e9, &s), s.len() - 1);
-        // The offset of the last section maps back to itself.
-        let off = scroll_offset_for(&s, s.len() - 1);
-        assert_eq!(section_for_scroll(off + 1.0, &s), s.len() - 1);
-    }
-
-    #[test]
-    fn scroll_offset_for_accumulates() {
-        let s = full_sections(&[]);
-        // Monotonic and strictly increasing across sections.
-        let o0 = scroll_offset_for(&s, 0);
-        let o1 = scroll_offset_for(&s, 1);
-        let o2 = scroll_offset_for(&s, 2);
-        assert!(o0 < o1 && o1 < o2);
+    fn lines_that_show_something_else_have_another_key() {
+        let lines = lines_of(&sections(&[], &[own("party")], EmojiSet::Server), 8);
+        let mut keys: Vec<_> = lines.iter().map(Line::key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), lines.len());
     }
 }

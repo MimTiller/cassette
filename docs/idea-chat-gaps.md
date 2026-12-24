@@ -26,8 +26,7 @@ on this server" sentence · **missing** = idea-chat has no route/frame for it
 | set_avatar | `set_avatar` + upload triplet | client sniffs inline bytes (`emoji_upload::sniff_mime`) and PUTs the presigned slot |
 | get_user_profile | — **state** | no profile-read RPC for arbitrary users; assembled from the reducer's visible `User` rows |
 | set_profile | `update_profile` | display name + bio |
-| set_avatar_decoration | — **missing** | no decoration anywhere in the model |
-| set_profile_effect | — **missing** | ditto |
+| set_avatar_decoration / set_profile_effect | `set_cosmetics` | the server keeps the one that is sent unset; the art lives in the client |
 
 ## Spaces as servers / channels — ServersApi + InvitesApi
 
@@ -37,14 +36,14 @@ on this server" sentence · **missing** = idea-chat has no route/frame for it
 | create_server | `create_space` | |
 | list_channels | — **state** | `State.channels` filtered by `Channel.space`, in position order |
 | create_channel | `create_channel` | RWND's `private` flag dropped: visibility here is by role (`view`/`post`) |
-| rename_channel | `rename_channel` | |
+| rename_channel | `update_channel` | a space's channel: category/topic/view/post restated unchanged; needs `ManageSpaceSettings`, as `delete_channel` does |
 | delete_channel | `delete_channel` | |
 | rename_server | `rename_space` | |
 | set_server_icon | `set_space_icon` | upload triplet |
 | transfer_server_ownership | `transfer_space` | |
 | leave_server | `leave_space` | |
 | create_invite | `create_invite` | RWND's epoch-seconds expiry becomes whole hours from now |
-| redeem_invite | `invite_preview` + `join_space` | the preview-then-join pair |
+| redeem_invite | `join_space` | answers the space, also to a member |
 | (idea-chat-only) | `order_channels`, `create_category`/`rename_category`/`delete_category`, `set_archived`, `create_thread` | no RWND screen asks for these yet |
 
 ## Messages — MessagesApi
@@ -57,8 +56,8 @@ on this server" sentence · **missing** = idea-chat has no route/frame for it
 | delete | `delete` | |
 | add_reaction / remove_reaction | `react` (add= bool) | the fresh total rides `ReactionChanged` |
 | unread_counts | — **state** (client-side because E2EE) | the reducer's `reads` map vs each channel's `last_message`; no unread RPC in chat-api — **wire-doc fix**: the study called this RWND-only; the state supports it faithfully (0/1 + mention tally, not an exact row count) |
-| mark_read | `mark_read` | `Read` event folds with no frame |
-| pin_message / unpin_message / list_pinned / pinned_count | — **missing** | no pinned flag on a message (Q6) |
+| mark_read | `mark_read` | `Read` event lands as the `ChannelRead` frame, on every device of the reader |
+| pin_message / unpin_message / list_pinned / pinned_count | `pin` / `unpin` / `pins` / `pin_count` | no event tells of somebody else's pin |
 
 ## DMs — DmsApi
 
@@ -71,17 +70,16 @@ on this server" sentence · **missing** = idea-chat has no route/frame for it
 | create_group_dm | `create_group` | |
 | add_group_dm_member | `add_to_group` | |
 | remove_group_dm_member | `leave_group` | only the caller's own removal — no verb drops an arbitrary member from someone else's group |
-| rename_group_dm | `update_channel` | name; topic/view/post restated unchanged |
-| (idea-chat-only) | `close_conversation` | |
+| rename_group_dm | `rename_channel` | any member may; the verb takes threads and group conversations only |
+| close_dm | `close_conversation` | for the caller alone; the next message brings a conversation back, and so does `open_direct` |
 
 ## Members / presence / roster — MembersApi + EventStreamApi
 
 | method | route | notes |
 |---|---|---|
 | list_members (live roster) | — **state** | `Space.members` × `User` rows × presence map; `MemberJoined`/`MemberLeft`/`SpaceUpserted` events keep it fresh; presence doubles as socket lifecycle (first socket online, last close offline) |
-| add_member | — **missing** (as a direct verb) | joining is invite redemption, which joins the caller, not a named person; the invite flow covers the user journey honestly |
 | remove_member | `remove_member` | |
-| ban_member / timeout_member | — **missing** | no moderation state (Q6) |
+| ban_member / timeout_member | `ban_member` / `timeout_member` | no screen lifts a ban (`unban_member`) yet |
 | presence | `set_status` (API) + `PresenceChanged` (live) | chat-model `Presence` is Online/Idle/Busy/Offline — **wire-doc fix**: the study said no DND/Invisible; pinned rev has `Busy` = do-not-disturb, so dnd rides it; invisible rides offline (policy note in live.rs) |
 | typing dots | `Up::Action Typing` + `Event::Typing` | clean |
 | connect (live) | `live_ticket` + `/_srv/_ws/live` | reducer fold, duplicate/gap handling in live.rs |

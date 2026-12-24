@@ -50,28 +50,39 @@ impl AccountApi for IdeaChatBackend {
         }
     }
 
-    // The wire answers a fresh `Session`; RWND's result just confirms the
-    // change went through (the client re-reads its own bearer from here).
+    // The old sessions end with the old password, this device's too. It goes
+    // on with the one in the answer: a browser holds that as a cookie, every
+    // other client gets its token.
     async fn change_password(current_password: String, new_password: String) -> Result<ChangePasswordResult, ServerError> {
         let mut args = Vec::new();
         args.push(client::arg(&current_password));
         args.push(client::arg(&new_password));
-        match client::post("change_password", args).await {
-            Err(e) => Err(e),
-            Ok(_) => Ok(ChangePasswordResult {}),
+        let session = client::call_as::<model::Session>("change_password", args).await?;
+        if let Some(token) = session.token {
+            crate::auth::set_token(&token);
         }
+        Ok(ChangePasswordResult {})
     }
 
     // This pinned rev's `auth.rs` carries `set_handle` (the wire study,
     // written against an older checkout, listed username change as RWND-only
     // — see its §7 Q4). The answer's `User` is the renamed account.
+    //
+    // An account without a display name of its own has its handle there (see
+    // `shown_or_none`). That one goes along, or the old username would be left
+    // as a name that nobody chose.
     async fn change_username(new_username: String) -> Result<ChangeUsernameResult, ServerError> {
-        let mut args = Vec::new();
-        args.push(client::arg(&new_username));
-        match client::call_as::<User>("set_handle", args).await {
-            Err(e) => Err(e),
-            Ok(user) => Ok(ChangeUsernameResult { username: user.handle }),
+        let old_username = crate::auth::current_username();
+        let user = client::call_as::<User>("set_handle", Vec::from([client::arg(&new_username)])).await?;
+        live::told([&user]);
+        if user.display_name == old_username {
+            let args = Vec::from([client::arg(&user.handle), client::arg(None::<String>)]);
+            // The username is changed, whatever comes of this.
+            if let Ok(user) = client::call_as::<User>("update_profile", args).await {
+                live::told([&user]);
+            }
         }
+        Ok(ChangeUsernameResult { username: user.handle })
     }
 
     // RWND holds one opaque token from the emailed reset link; idea-chat takes
@@ -113,10 +124,10 @@ impl AccountApi for IdeaChatBackend {
         args.push(client::arg(upload));
         match client::call_as::<User>("set_avatar", args).await {
             Err(e) => Err(e),
-            Ok(user) => Ok(AvatarResult {
-                user_id: live::see(user.id),
-                avatar_url: user.avatar,
-            }),
+            Ok(user) => {
+                live::told([&user]);
+                Ok(AvatarResult { user_id: live::see(user.id), avatar_url: user.avatar })
+            }
         }
     }
 
@@ -126,7 +137,7 @@ impl AccountApi for IdeaChatBackend {
         let world = live::snapshot();
         let uuid = live::wire_of(user_id);
         let user = match world.users.get(&uuid) {
-            None => return Err(ServerError::failed("that person is not on this server")),
+            None => return Err(ServerError::failed("You share no server with this person any more.")),
             Some(user) => user.clone(),
         };
         let role = match server_id {
@@ -180,6 +191,7 @@ impl AccountApi for IdeaChatBackend {
             avatar_url: user.avatar.clone(),
             avatar_decoration: user.avatar_decoration.clone(),
             profile_effect: user.profile_effect.clone(),
+            profile_banner: user.profile_banner.clone(),
             created_at: 0,
             server_role: role,
             joined_server_at: joined,
@@ -189,17 +201,18 @@ impl AccountApi for IdeaChatBackend {
         })
     }
 
-    // `update_profile(display_name?, bio?)`: an empty RWND field means unset.
-    async fn set_profile(display_name: String, about: String) -> Result<ProfileFields, ServerError> {
+    // `update_profile(display_name?, bio?)`: the server keeps a field that the
+    // caller leaves out. An empty display name means none.
+    async fn set_profile(display_name: Option<String>, about: Option<String>) -> Result<ProfileFields, ServerError> {
         let mut args = Vec::new();
-        args.push(client::arg(optional_text(display_name)));
-        args.push(client::arg(optional_text(about)));
+        args.push(client::arg(display_name.map(|name| name_to_show(name, crate::auth::current_username()))));
+        args.push(client::arg(about));
         match client::call_as::<User>("update_profile", args).await {
             Err(e) => Err(e),
-            Ok(user) => Ok(ProfileFields {
-                display_name: shown_or_none(user.clone()),
-                about: user.bio,
-            }),
+            Ok(user) => {
+                live::told([&user]);
+                Ok(ProfileFields { display_name: shown_or_none(user.clone()), about: user.bio })
+            }
         }
     }
 
@@ -224,6 +237,20 @@ impl AccountApi for IdeaChatBackend {
             Err(e) => Err(e),
             Ok(user) => Ok(user.profile_effect),
         }
+    }
+
+    // `set_profile_banner(id?)`: a catalog id sets, unset clears. A picture
+    // goes through the upload triplet first, and `set_banner_picture` takes the
+    // upload.
+    async fn set_profile_banner(banner: Option<String>) -> Result<Option<String>, ServerError> {
+        let user = match banner {
+            Some(picture) if picture.starts_with("data:") => {
+                let upload = live::upload_data_url("banner".to_string(), picture, model::Purpose::Banner).await?;
+                client::call_as::<User>("set_banner_picture", vec![client::arg(upload)]).await?
+            }
+            banner => client::call_as::<User>("set_profile_banner", vec![client::arg(banner)]).await?,
+        };
+        Ok(user.profile_banner)
     }
 }
 
@@ -433,13 +460,11 @@ pub(crate) fn shown_or_none(user: User) -> Option<String> {
     }
 }
 
-/// An empty RWND field means "unset" for the wire's `Option<String>`.
-fn optional_text(text: String) -> Option<String> {
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+/// The display name to store for an account called `handle`. The server needs
+/// one, so an account without a name of its own has its handle there, which
+/// [`shown_or_none`] reads as none.
+fn name_to_show(display_name: String, handle: String) -> String {
+    if display_name.trim().is_empty() { handle } else { display_name }
 }
 
 /// A cosmetics choice maps to the wire's `set_cosmetics` semantics: `None`
@@ -494,7 +519,7 @@ mod tests {
             display_name: "nick".to_string(),
             avatar: None,
             bio: "".to_string(),
-            avatar_decoration: None, profile_effect: None,
+            avatar_decoration: None, profile_effect: None, profile_banner: None,
         }), None);
         assert_eq!(shown_or_none(User {
             id: Id::from_u128(1),
@@ -502,14 +527,14 @@ mod tests {
             display_name: "Nick Jr".to_string(),
             avatar: None,
             bio: "".to_string(),
-            avatar_decoration: None, profile_effect: None,
+            avatar_decoration: None, profile_effect: None, profile_banner: None,
         }), Some("Nick Jr".to_string()));
     }
 
     #[test]
-    fn an_empty_field_is_unset_on_the_wire() {
-        assert_eq!(optional_text("".to_string()), None);
-        assert_eq!(optional_text("hi".to_string()), Some("hi".to_string()));
+    fn an_emptied_display_name_gives_way_to_the_handle() {
+        assert_eq!(name_to_show(" ".to_string(), "nick".to_string()), "nick");
+        assert_eq!(name_to_show("Nick Jr".to_string(), "nick".to_string()), "Nick Jr");
     }
 
     #[test]
@@ -525,6 +550,5 @@ mod tests {
             Err(e) => panic!("bad fixture: {e:?}"),
             Ok(body) => assert_eq!(crate::errors::friendly(&model::decode_error(body.clone())), "Those aren't our records. Try signing up?"),
         }
-        assert_eq!(crate::errors::friendly(&model::not_supported()), "not supported on this server");
     }
 }

@@ -1,7 +1,7 @@
 //! The account's custom colour themes: palettes a person imported or made
 //! for themselves, stored per account so they follow the person to another
 //! device. A theme is a name, the built-in palette it started from (a
-//! `base` of "dark" or "light"), and one hex colour per theme role in the
+//! `base` of "dark" or "light"), and one colour per theme role in the
 //! app's role order. The client fills missing roles from the base and
 //! warns about contrast; this layer re-validates and caps size.
 
@@ -59,11 +59,32 @@ pub fn name_ok(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b' ')
 }
 
-/// A `#rrggbb` hex colour.
+/// A colour as the built-in palettes write theirs: `#rrggbb`, or
+/// `rgba(r, g, b, a)` for one that lets what is behind it through.
 pub fn color_ok(value: &str) -> bool {
+    hex_ok(value) || rgba_ok(value)
+}
+
+/// A `#rrggbb` hex colour.
+pub fn hex_ok(value: &str) -> bool {
     value.len() == 7
         && value.starts_with("#")
         && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// `rgba(r, g, b, a)`: channels of 0 to 255 and an opacity of 0 to 1.
+fn rgba_ok(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix("rgba(").and_then(|rest| rest.strip_suffix(")")) else {
+        return false;
+    };
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    let [r, g, b, alpha] = parts[..] else {
+        return false;
+    };
+    let channel = |part: &str| part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u8>().is_ok();
+    [r, g, b].into_iter().all(channel)
+        && alpha.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && alpha.parse::<f32>().is_ok_and(|a| a <= 1.0)
 }
 
 /// Everything a request's palette must satisfy; the message is user-facing.
@@ -75,7 +96,7 @@ pub fn palette_ok(colors: &[String]) -> Result<(), String> {
     if colors.into_iter().all(|c| color_ok(c)) {
         Ok(())
     } else {
-        Err("every colour must be a #rrggbb hex".into())
+        Err("every colour must look like #5865f2 or rgba(88, 101, 242, 0.5)".into())
     }
 }
 
@@ -298,5 +319,13 @@ mod tests {
         assert!(!color_ok("aabbcc"));
         assert!(!color_ok("#gggggg"));
         assert!(!color_ok(""));
+        assert!(color_ok("rgba(0, 0, 0, 0.6)"));
+        assert!(color_ok("rgba(88,101,242,1)"));
+        assert!(!color_ok("rgba(0, 0, 0)"));
+        assert!(!color_ok("rgba(256, 0, 0, 0.5)"));
+        assert!(!color_ok("rgba(+1, 0, 0, 0.5)"));
+        assert!(!color_ok("rgba(0, 0, 0, 2)"));
+        assert!(!color_ok("rgba(0, 0, 0, )"));
+        assert!(!color_ok("rgba(0, 0, 0, 0.5); x: y"));
     }
 }

@@ -1,131 +1,38 @@
-//! `reply_preview_bar` — the "Replying to …" strip for the Discord clone.
-//! Rendered directly above the composer while the user is composing a reply:
-//! it names the message the user is replying to ("Replying to <author>:
-//! <snippet>") with a small "×" cancel control at the right.
-//!
-//! Data-driven: the bar reads a `Signal<Option<(String, String)>>` — `None`
-//! while no reply is active (the strip renders nothing), `Some((author,
-//! snippet))` while one is (the strip shows). Tapping the "×" calls the
-//! `on_cancel` callback, which the caller (the composer in `app.rs`) backs by
-//! clearing the same signal.
-//!
-//! Idioms, each verified against this crate's `app.rs` (`emoji_popover` /
-//! `reaction_picker_overlay` / `create_server_modal`):
-//! - the show/hide is a `match` on `reply.get()` inside `ui!`: the macro
-//!   lowers it to the reactive `switch`, whose arm closure is *plain Rust*,
-//!   so the `Some((author, snippet))` pattern binds the two local `String`s
-//!   (the line text is built with `format!` from them, and re-runs whenever
-//!   the caller repoints the reply context — the `reaction_area` rebuild
-//!   idiom, no reactive f-string slot needed), and the `on_cancel` `Rc` is
-//!   cloned in the arm (branch-local, owned) so its `move` handler can own
-//!   it;
-//! - the `view` + `.on_touch(|ev| …)` "×" box is the app's standard click
-//!   pattern (the runtime's `button` helper takes a fixed `label` prop, which
-//!   doesn't fit a small square "×" glyph button);
-//! - every style is written INLINE in `style = …` (created fresh per
-//!   evaluation) — the crate's universal style idiom.
-use crate::theme;
-use std::rc::Rc;
+//! What a message will answer, as the top of the box it is written in.
 
-use crate::style_helpers::{col, px, rounded};
-use runtime_core::{
-    ui, AlignItems, Element, FlexDirection, JustifyContent, Signal, StyleRules, Tokenized,
-    TouchPhase, TouchResponse,
-};
+use runtime_core::{component, ui, Element, Signal};
 
-// `StyleRules::flex_grow` is `Option<Tokenized<f32>>` — the one-line local
-// helper `app.rs` defines, kept local so this file stays self-contained.
-fn grow(v: f32) -> Tokenized<f32> {
-    Tokenized::Literal(v)
-}
+use crate::icon_button::{IconButton, IconButtonSize, Press};
+use crate::styles::{ReplyStrip, ReplyText, ReplyTextPart};
 
-// Discord palette — kept local so the component is self-contained. The bar
-// sits over the chat surface, so it takes a slightly lighter fill than the
-// chat background with a hairline bottom border to read as an inset strip.
-
-/// The "Replying to <author>: <snippet>" strip with a "×" cancel control.
-/// Shown while `reply` is `Some((author, snippet))`; the "×" calls `on_cancel`
-/// (the caller clears `reply`). Renders nothing while `reply` is `None`.
-pub fn reply_preview_bar(
-    reply: Signal<Option<(String, String)>>,
-    on_cancel: Rc<dyn Fn()>,
+/// "Replying to <name>", the start of that message, and a ✕ that takes the
+/// answer back. Nothing while no message is being answered.
+#[component]
+pub fn ReplyBar(
+    /// The author and the start of the message that is answered.
+    #[prop(required)] reply: Signal<Option<(String, String)>>,
+    #[prop(static)] on_cancel: Press,
 ) -> Element {
     ui! {
         match reply.get() {
-            // The arm body is a double-brace block: the outer braces are the
-            // arm, the inner block is one expression node running before the
-            // bar element, so the `Rc` clone stays branch-local and owned.
+            None => {},
             Some((author, snippet)) => {{
-                let cancel = on_cancel.clone();
+                let (author, snippet, cancel) = (crate::auth::shown_name(author), snippet.clone(), on_cancel.clone());
                 ui! {
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Row),
-                        align_items: Some(AlignItems::Center),
-                        padding_left: Some(px(12.0)),
-                        padding_right: Some(px(12.0)),
-                        padding_top: Some(px(6.0)),
-                        padding_bottom: Some(px(6.0)),
-                        gap: Some(px(8.0)),
-                        background: Some(col(theme::BG_SECONDARY)),
-                        // A hairline bottom border so the bar reads as an inset
-                        // strip above the composer. Border *width* fields are
-                        // `Tokenized<f32>` (not a `Length`), so the value goes
-                        // through `Tokenized::Literal` rather than the `px`
-                        // length helper.
-                        border_bottom_width: Some(Tokenized::Literal(1.0)),
-                        border_bottom_color: Some(col(theme::BG_TERTIARY)),
-                        ..Default::default()
-                    }) {
-                        // The "Replying to <author>: <snippet>" line. Built with
-                        // `format!` from the two arm-local `String`s: this arm
-                        // re-runs whenever `reply` changes (the
-                        // `reaction_area` rebuild idiom), so the line is always
-                        // fresh without any reactive f-string slot.
-                        text(style = StyleRules {
-                            font_size: Some(px(13.0)),
-                            color: Some(col(theme::TEXT_NORMAL)),
-                            ..Default::default()
-                        }) { format!("Replying to {}: {}", crate::auth::shown_name(&author), snippet) }
-
-                        // Spacer pushing the "×" control to the right edge.
-                        view(style = StyleRules {
-                            flex_grow: Some(grow(1.0)),
-                            ..Default::default()
-                        }) {}
-
-                        // The small "×" cancel control: an 18px disc with a
-                        // centered glyph. The `move` closure captures a branch-
-                        // local `Clone` of `on_cancel` (so it stays `Fn` and
-                        // callable on every press); the `TouchPhase::Ended`
-                        // guard + `CONSUMED` response is the crate's standard
-                        // click pattern.
-                        view(style = StyleRules {
-                            width: Some(px(18.0)),
-                            height: Some(px(18.0)),
-                            align_items: Some(AlignItems::Center),
-                            justify_content: Some(JustifyContent::Center),
-                            background: Some(col(theme::BG_SELECTED)),
-                            ..rounded(9.0)
-                        }) {
-                            text(style = StyleRules {
-                                font_size: Some(px(12.0)),
-                                color: Some(col(theme::TEXT_STRONG)),
-                                ..Default::default()
-                            }) { "×".to_string() }
-                        }
-                        .on_touch(move |ev| {
-                            if ev.phase == TouchPhase::Ended {
-                                cancel();
-                            }
-                            TouchResponse::CONSUMED
-                        })
+                    view(style = ReplyStrip()) {
+                        text(style = ReplyText()) { "Replying to" }
+                        text(style = ReplyText().part(ReplyTextPart::Name)) { author }
+                        text(style = ReplyText().part(ReplyTextPart::Snippet)) { snippet }
+                        IconButton(
+                            test_id = "reply-cancel",
+                            label = "Cancel Reply",
+                            glyph = icons_lucide::X,
+                            size = IconButtonSize::Small,
+                            on_press = cancel,
+                        )
                     }
                 }
             }},
-            // No active reply: the macro's out-of-flow placeholder keeps the
-            // strip from affecting the composer's layout (the `emoji_popover`
-            // zero-size idiom, supplied by the lowering for a missing arm).
-            None => {}
         }
     }
 }

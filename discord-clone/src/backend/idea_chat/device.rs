@@ -4,8 +4,11 @@
 //! under one — so the live socket names this browser's device when the
 //! registration lands. The secret never leaves the browser.
 //!
-//! The key is made once and persisted (`discord-clone:chat-device` /
-//! `device_key`), so a reload registers the same device again; a corrupt
+//! Each account that signs in here has a key of its own: the server gives a key
+//! to the account that publishes it first, and refuses it from any other.
+//!
+//! The key is made once and persisted (`idea_chat.device_key.<handle>`), so a
+//! reload registers the same device again; a corrupt
 //! stored value makes a fresh key rather than failing the run. A failed
 //! registration (offline, an old server without the verb) leaves the live
 //! socket device-less exactly as before, so chat keeps working.
@@ -17,8 +20,7 @@ use chat_model::{Device, Id};
 
 use crate::backend::idea_chat::client;
 
-const DEVICE_NS: &str = "discord-clone:chat-device";
-const DEVICE_KEY: &str = "device_key";
+const KEY_PREFIX: &str = "idea_chat.device_key.";
 const DEVICE_NAME: &str = "This browser";
 
 /// The device id this run registered, kept for the live ticket and the call
@@ -33,6 +35,21 @@ fn device_id_cell() -> &'static std::sync::Mutex<Option<Id>> {
 /// while it has none — the live ticket then rides without a device.
 pub(crate) fn device_id() -> Option<Id> {
     *device_id_cell().lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The account has signed out: its device is not the next one's.
+pub(crate) fn forget() {
+    *device_id_cell().lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Where the key of the account with this handle is stored.
+fn place(handle: &str) -> String {
+    KEY_PREFIX.to_owned() + handle
+}
+
+/// The account called `from` is called `to` now, and keeps its key.
+pub(crate) fn username_changed(from: &str, to: &str) {
+    crate::auth::move_stored(&place(from), &place(to));
 }
 
 /// The stored text read back: a corrupt value makes a fresh key from
@@ -60,11 +77,12 @@ fn register_args(name: &str, public: &str) -> Vec<Value> {
 /// Load or create the key, publish the public half, and keep the answer's
 /// id for the run. `None` when the server refuses or is unreachable.
 pub(crate) async fn register() -> Option<Id> {
-    let store = storage::platform_storage(DEVICE_NS);
-    let stored = store.get_now(&DEVICE_KEY).ok().flatten().unwrap_or_default();
+    let store = crate::auth::store();
+    let place = place(&crate::auth::current_username());
+    let stored = store.get_now(&place).ok().flatten().unwrap_or_default();
     let key = key_from_stored(&stored, random_bytes());
     let public = key.public().as_text();
-    let _ = store.set_now(&DEVICE_KEY, &key.to_text());
+    let _ = store.set_now(&place, &key.to_text());
     match client::call_as::<Device>("register_device", register_args(DEVICE_NAME, &public)).await {
         Ok(device) => {
             let id = device.id;

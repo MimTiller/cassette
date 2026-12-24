@@ -1,712 +1,616 @@
-//! `friends_view` — the LIVE friends-list panel, opened from the "Friends"
-//! entry at the top of the live DM list column.
+//! The friends page: a bar with its tabs over the people of the open tab, or
+//! over the form that asks somebody to be a friend. And the "Friends" row that
+//! opens it, over the list of conversations.
 //!
-//! Layout: a column — a "Friends" header line (icon + title), a row of tab
-//! pills (Online / All / Pending / Add Friend) INLINE in one header row, then
-//! the active tab's rows inside a scrollable list. Each friend row is ONE
-//! line: avatar chip, username on the left, and the actions (Message / Remove
-//! for accepted, Accept / Decline for incoming, Cancel for outgoing) on the
-//! right, with even row spacing.
-//!
-//! State convention (mirrors `live_dm_view` / app.rs's live idiom): `snap` is
-//! a `Signal<Vec<FriendRow>>` snapshot of `list_friends`, flat + tagged so the
-//! panel's `switch` can key on the whole vector. The ACTOR half of the
-//! server's sync path: every mutating RPC here re-fetches and `snap.set()`s
-//! the refreshed list (which rebuilds the switch). The OTHER user's half lives
-//! in app.rs's `gateway_incoming_effect`: its `FriendChanged` branch re-fetches
-//! `list_friends` and sets the same signal — the snapshot IS the rebuild key,
-//! so no extra revision counter is needed.
-//!
-//! Online tab: presence comes from the app_shell `live_presence` map
-//! (`Presence` frames). "Online" = accepted friends whose recorded status is
-//! NOT `offline`; a friend with no entry yet falls in, because presence frames
-//! only reach members of shared servers and friends need not share one — so
-//! Online is a subset of All that only ever hides known-offline rows.
-//! `presence_rev` is folded into the `switch` key so a status change
-//! re-renders. (Report note: the app already tracks presence — Online is NOT
-//! just a copy of All.)
-//!
-//! Rows carry: avatar chip (uploaded image once the shared client avatar
-//! registry knows the user — fed by `crate::backend` on every list landing —
-//! else the initial), username, and actions: accepted rows get Message
-//! (opens/creates the DM through the existing live-DM functions via the
-//! app_shell `on_message` callback) and Remove; incoming rows get Accept /
-//! Decline; outgoing rows get Cancel. The Add Friend tab is a username input +
-//! Send button; the server's error text (`user not found`, `cannot friend
-//! yourself`, ...) shows inline under the input on failure.
+//! The list of friends and requests is the shell's. It is read when a
+//! connection has its first state and with every change (see [`load`]), so the
+//! page only shows it.
 
-use crate::theme;
-use std::cell::RefCell;
+use std::future::Future;
 use std::rc::Rc;
-use std::collections::HashMap;
 
+use icons_lucide::{CHECK, MESSAGE_SQUARE, USERS, X};
+use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::{
-    AlignItems, Element, FlexDirection, FontWeight, JustifyContent, KeyEvent,
-    KeyOutcome, Overflow, Signal, StyleRules, Tokenized, TouchEvent,
-    TouchPhase, TouchResponse, signal, ui,
+    component, icon, memo, pressable, rx, signal, ui, Element, IntoElement, Memo, Signal, StyleRules,
 };
-use runtime_core::icon;
-use icons_lucide::{PLUS, USERS};
 
-use crate::avatar_chip::{avatar_chip, avatar_chip_url, registered_avatar, mountable_avatar_url};
-use crate::backend::{FriendList};
-use crate::style_helpers::{col, px, rounded};
+use crate::avatar_chip::avatar_chip;
+use crate::backend::FriendList;
+use crate::controls::{on_enter, on_press_or_menu};
+use crate::count_badge::CountBadge;
+use crate::hint::Hint;
+use crate::icon_button::{IconButton, IconButtonSize, Press};
+use crate::more_button::MoreButton;
+use crate::presence_dot::{presence_status_role, PresenceDot};
+use crate::search_field::SearchField;
+use crate::skeleton::{Skeleton, SkeletonKind};
+use crate::style_helpers::{borderless_input, col, px};
+use crate::styles::{
+    AddFriendBox, AddFriendBoxMood, AddFriendForm, AddFriendLine, AddFriendLineTone, AddFriendTitle,
+    FriendHandle, FriendLineBox, FriendName, FriendNameLine, FriendRule, FriendStatus, FriendTexts, FriendsBar,
+    FriendsBody, FriendsDivider, FriendsHeading, FriendsListBox, FriendsPane, FriendsScroll, FriendsSearch,
+    FriendsTabBox, FriendsTabBoxFill, FriendsTabText, FriendsTabTextTone, FriendsTitle, HomeRow, HomeRowFill, HomeRowName,
+    HomeRowNameTone, HomeRowTall, HomeRowTexts, RowActions, RowActionsReady, RowFace,
+};
+use crate::text_button::{ButtonKind, ButtonSize, TextButton};
+use crate::theme;
 
-// --- palette (same Discord dark palette as live_dm_view.rs) ------------------
+/// Somebody the user has to do with, as `(tag, user_id, username)`. The tag is
+/// one of [`INCOMING`], [`OUTGOING`] and [`FRIEND`].
+pub type FriendRow = (u8, i64, String);
+/// They asked the user to be a friend.
+pub const INCOMING: u8 = 0;
+/// The user asked them.
+pub const OUTGOING: u8 = 1;
+pub const FRIEND: u8 = 2;
 
-fn grow(v: f32) -> Tokenized<f32> {
-    Tokenized::Literal(v)
-}
-
-/// One row of the panel snapshot: `(tag, user_id, username, avatar_url)` with
-/// tag 0 = incoming, 1 = outgoing, 2 = accepted.
-pub type FriendRow = (u8, i64, String, Option<String>);
-
-/// Flatten a wire [`FriendList`] into the panel snapshot.
+/// Flatten a wire [`FriendList`] into rows.
 pub fn snapshot(list: FriendList) -> Vec<FriendRow> {
-    let mut out: Vec<FriendRow> = Vec::new();
-    for group in [
-        (0u8, list.incoming.into_iter()),
-        (1u8, list.outgoing.into_iter()),
-        (2u8, list.accepted.into_iter()),
-    ] {
-        for u in group.1 {
-            out.push((group.0, u.user_id, u.username, u.avatar_url));
+    let tagged = [(INCOMING, list.incoming), (OUTGOING, list.outgoing), (FRIEND, list.accepted)];
+    tagged.into_iter().flat_map(|(tag, people)| people.into_iter().map(move |u| (tag, u.user_id, u.username))).collect()
+}
+
+/// Read the relations into `rows`.
+pub fn load(rows: Signal<Vec<FriendRow>>) {
+    runtime_core::spawn_then_in(&crate::app::shell_alive(), crate::backend::list_friends(), move |list| {
+        if let Ok(list) = list {
+            rows.set(snapshot(list));
+        }
+    });
+}
+
+/// How many people wait for an answer from the user.
+pub fn requests_in(rows: &[FriendRow]) -> i64 {
+    rows.iter().filter(|row| row.0 == INCOMING).count() as i64
+}
+
+/// What the page shows under its bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FriendsTab {
+    Online,
+    #[default]
+    All,
+    Pending,
+    Add,
+}
+
+impl FriendsTab {
+    /// Over the list, before the number of people in it.
+    fn heading(self) -> &'static str {
+        match self {
+            FriendsTab::Online => "Online",
+            FriendsTab::All => "All friends",
+            FriendsTab::Pending => "Pending",
+            FriendsTab::Add => "Add Friend",
         }
     }
-    out
-}
 
-// --- shared styles ------------------------------------------------------------
-fn pill_style() -> StyleRules {
-    StyleRules {
-        height: Some(px(28.0)),
-        padding_left: Some(px(14.0)),
-        padding_right: Some(px(14.0)),
-        background: Some(col(theme::BG_SECONDARY)),
-        color: Some(col(theme::TEXT_STRONG)),
-        align_items: Some(AlignItems::Center),
-        justify_content: Some(JustifyContent::Center),
-        flex_shrink: Some(grow(0.0)),
-        ..rounded(8.0)
-    }
-}
-
-fn action_style() -> StyleRules {
-    StyleRules {
-        height: Some(px(26.0)),
-        padding_left: Some(px(10.0)),
-        padding_right: Some(px(10.0)),
-        background: Some(col(theme::BG_SECONDARY)),
-        color: Some(col(theme::TEXT_STRONG)),
-        align_items: Some(AlignItems::Center),
-        justify_content: Some(JustifyContent::Center),
-        flex_shrink: Some(grow(0.0)),
-        ..rounded(6.0)
-    }
-}
-
-// One friend row: a fixed-height line laid out left-to-right (`flex_direction:
-// Row` — the framework default is Column, and a Column row is what stacked the
-// chip, name, and buttons on top of each other). The name grows and the action
-// pills are pinned after it, so every row reads as one line at even spacing.
-fn row_style() -> StyleRules {
-    StyleRules {
-        height: Some(px(52.0)),
-        margin_left: Some(px(8.0)),
-        margin_right: Some(px(8.0)),
-        padding_left: Some(px(10.0)),
-        padding_right: Some(px(10.0)),
-        flex_direction: Some(FlexDirection::Row),
-        align_items: Some(AlignItems::Center),
-        gap: Some(px(10.0)),
-        ..rounded(8.0)
-    }
-}
-
-fn name_style() -> StyleRules {
-    StyleRules {
-        font_size: Some(px(15.0)),
-        font_weight: Some(FontWeight::SemiBold),
-        color: Some(col(theme::TEXT_STRONG)),
-        flex_grow: Some(grow(1.0)),
-        ..Default::default()
-    }
-}
-
-/// The avatar chip: the uploaded image (round-cropped) when the shared client
-/// avatar registry (`crate::auth::avatar_for`, fed by `crate::backend` on
-/// every list landing) carries a RESOLVABLE URL, else the initial-letter
-/// circle. The snapshot's own `avatar_url` is consulted only as a fallback —
-/// the web backend refuses to mount an unresolvable src (broken-image
-/// placeholder + leaking alt text), so the shared helper's registry gate is
-/// what prevents that class of bug.
-fn friend_avatar_chip(name: &str, avatar: Option<String>) -> Element {
-    if let Some(url) = registered_avatar(name) {
-        avatar_chip_url(name, url.as_str(), 34.0)
-    } else if let Some(url) = avatar {
-        // The row's own snapshot URL, gated the same way: only data:/http(s):
-        // with a non-empty base64 body may mount.
-        if mountable_avatar_url(url.as_str()) {
-            avatar_chip_url(name, url.as_str(), 34.0)
-        } else {
-            avatar_chip(name, theme::ACCENT, 34.0)
+    /// In place of the list while nobody is in it: why, and what to do.
+    fn empty_hint(self) -> &'static str {
+        match self {
+            FriendsTab::Online => "No friends are online right now.",
+            FriendsTab::Pending => "No pending friend requests.",
+            _ => "You have no friends yet. Use Add Friend to send a request.",
         }
-    } else {
-        avatar_chip(name, theme::ACCENT, 34.0)
     }
 }
 
-/// One tab pill (Online / All / Pending / Add Friend) in the friends
-/// header row: a tap sets `active_tab` to this pill's tab. Keyed by the tab
-/// value in the caller's loop so a tap's state stays on the right pill.
-fn friends_tab_pill(label: String, tab: u8, id_str: &'static str, active_tab: Signal<u8>) -> Element {
-    let set_tab = {
-        let t = active_tab.clone();
-        let v = tab;
-        move |ev: &TouchEvent| {
-            if ev.phase == TouchPhase::Ended {
-                t.set(v);
-            }
-            TouchResponse::CONSUMED
-        }
-    };
-    ui! {
-        view(style = pill_style(), test_id = id_str) {
-            text(
-                style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    font_weight: Some(FontWeight::SemiBold),
-                    ..Default::default()
-                },
-            ) { label }
-        }
-        .on_touch(set_tab)
+/// The people `tab` lists: requests to the user before their own, then by the
+/// name they are shown under. `query` is looked for in that name and in the
+/// username.
+fn listed(
+    rows: &[FriendRow],
+    tab: FriendsTab,
+    query: &str,
+    is_online: impl Fn(i64) -> bool,
+    shown: impl Fn(&str) -> String,
+) -> Vec<FriendRow> {
+    let query = query.trim().to_lowercase();
+    let mut people: Vec<(u8, String, FriendRow)> = rows
+        .iter()
+        .filter(|row| match tab {
+            FriendsTab::Online => row.0 == FRIEND && is_online(row.1),
+            FriendsTab::All => row.0 == FRIEND,
+            FriendsTab::Pending => row.0 != FRIEND,
+            FriendsTab::Add => false,
+        })
+        .map(|row| (row.0, shown(&row.2).to_lowercase(), row.clone()))
+        .filter(|(_, name, row)| name.contains(&query) || row.2.to_lowercase().contains(&query))
+        .collect();
+    people.sort();
+    people.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// The line under somebody's name: whether they are there, or who asked whom.
+fn status_line(tag: u8, presence: &str) -> &'static str {
+    match (tag, presence) {
+        (INCOMING, _) => "Incoming friend request",
+        (OUTGOING, _) => "Outgoing friend request",
+        (_, "online") => "Online",
+        (_, "idle" | "away") => "Idle",
+        (_, "dnd" | "do_not_disturb") => "Do Not Disturb",
+        _ => "Offline",
     }
 }
 
-/// A small action button whose click runs `click` (keyed `test_id` by label so
-/// the Robot tools can target it; the friend it acts on is the button's row).
-fn friend_action(label: &str, id: i64, click: Rc<dyn Fn()>) -> Element {
-    let _ = id; // ids disambiguate rows visually; test_id stays label-static
-    ui! {
-        button(
-            label = label.to_string(),
-            on_click = move || (click)(),
-            style = action_style(),
-            test_id = "friends-act",
+/// Ask the server to change what the user is to somebody. `waiting` is on until
+/// it has answered. A refusal is said in a toast.
+fn ask(
+    waiting: Signal<bool>,
+    rows: Signal<Vec<FriendRow>>,
+    asking: impl Future<Output = Result<FriendList, String>> + 'static,
+) {
+    if waiting.get() {
+        return;
+    }
+    waiting.set(true);
+    runtime_core::spawn_then_in(&crate::app::shell_alive(), asking, move |answer| {
+        match answer {
+            Ok(list) => rows.set(snapshot(list)),
+            Err(why) => crate::toast::failed(why),
+        }
+        if waiting.is_alive() {
+            waiting.set(false);
+        }
+    });
+}
+
+/// The "Friends" row over the conversations, with the number of `requests`
+/// that wait for an answer.
+#[component]
+pub fn FriendsEntry(open: bool, requests: i64, #[prop(static)] on_press: Press) -> Element {
+    let hovered = signal(false);
+    let (fill, tone) = {
+        let (filled, bright) = (open.clone(), open.clone());
+        (
+            rx!(match (filled.get(), hovered.get()) {
+                (true, _) => HomeRowFill::Open,
+                (false, true) => HomeRowFill::Lit,
+                (false, false) => HomeRowFill::Rest,
+            }),
+            rx!(if bright.get() || hovered.get() { HomeRowNameTone::Bright } else { HomeRowNameTone::Rest }),
         )
-    }
-}
-
-/// One friend row: avatar chip, username, then the caller-supplied actions —
-/// all inline (the row's `flex_direction: Row`, set in `row_style`).
-fn friend_row(name: String, avatar: Option<String>, actions: Vec<Element>) -> Element {
-    let chip = friend_avatar_chip(name.as_str(), avatar.clone());
-    ui! {
-        view(style = row_style()) {
-            { chip }
-            text(style = name_style()) { crate::auth::shown_name(&name) }
-            { actions }
-        }
-    }
-}
-
-/// The explanatory sentence for a tab's empty state, so every tab says why it
-/// is empty and what the user can do next.
-fn empty_hint_text(tab: u8) -> &'static str {
-    match tab {
-        0 => "No friends are online right now.",
-        1 => "You have no friends yet. Use Add Friend to send a request.",
-        _ => "No pending friend requests.",
-    }
-}
-
-/// A centered muted hint with an icon above it (shown when a tab or list is
-/// empty): the glyph gives the empty space something to say beyond a bare
-/// sentence. `glyph` is an `icons_lucide` name.
-fn centered_hint(glyph: runtime_core::IconData, text: String) -> Element {
-    ui! {
-        view(style = StyleRules {
-            flex_grow: Some(grow(1.0)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            padding_top: Some(px(16.0)),
-            ..Default::default()
-        }) {
-            view(style = StyleRules {
-                width: Some(px(56.0)),
-                height: Some(px(56.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                ..Default::default()
-            }) {
-                icon(glyph)
-                    .color(move || theme::live(theme::TEXT_MUTED))
-                    .size(28.0)
+    };
+    let tint = move || theme::live(if open.get() || hovered.get() { theme::TEXT_STRONG } else { theme::TEXT_MUTED });
+    let content = vec![
+        icon(USERS).color(tint).size(20.0).into_element(),
+        ui! {
+            view(style = HomeRowTexts()) {
+                text(style = HomeRowName().tone(tone)) { "Friends" }
             }
-            text(
-                style = StyleRules {
-                    margin_top: Some(px(12.0)),
-                    font_size: Some(px(14.0)),
-                    color: Some(col(theme::TEXT_MUTED)),
-                    ..Default::default()
-                },
-            ) { text }
+        },
+        ui! { CountBadge(count = requests, test_id = "friends-entry-count") },
+    ];
+    pressable(content, move || on_press.run())
+        .on_hover(move |over| hovered.set(over))
+        .with_style(HomeRow().fill(fill).tall(rx!(if crate::app::mobile::is_phone() { HomeRowTall::Yes } else { HomeRowTall::No })))
+        .test_id("friends-entry")
+        .into_element()
+}
+
+/// What the page needs of the shell.
+#[derive(Clone)]
+pub struct Friends {
+    pub rows: Signal<Vec<FriendRow>>,
+    /// `rows` are known, even if there are none.
+    pub loaded: Signal<bool>,
+    pub tab: Signal<FriendsTab>,
+    /// Somebody's presence as the gateway words it, live.
+    pub presence: Rc<dyn Fn(i64) -> String>,
+    /// Open the conversation with somebody.
+    pub on_message: Rc<dyn Fn(i64)>,
+    /// Open somebody's card at a place in the window, or with `true` their menu.
+    pub on_person: Rc<dyn Fn(i64, f32, f32, bool)>,
+}
+
+#[component]
+pub fn FriendsPage(#[prop(required)] page: Friends) -> Element {
+    let (tab, rows) = (page.tab, page.rows);
+    ui! {
+        view(style = FriendsPane()) {
+            view(style = FriendsBar()) {
+                { crate::app::mobile::back_button("friends-mobile-back", || crate::app::mobile::show(crate::app::mobile::Pane::List)) }
+                icon(USERS).color(|| theme::live(theme::TEXT_MUTED)).size(20.0)
+                text(style = FriendsTitle()) { "Friends" }
+                view(style = FriendsDivider()) {}
+                TabButton(test_id = "friends-tab-online", label = "Online", shows = FriendsTab::Online, open = tab)
+                TabButton(test_id = "friends-tab-all", label = "All", shows = FriendsTab::All, open = tab)
+                TabButton(
+                    test_id = "friends-tab-pending",
+                    label = "Pending",
+                    shows = FriendsTab::Pending,
+                    open = tab,
+                    count = rx!(requests_in(&rows.get())),
+                )
+                TabButton(test_id = "friends-tab-add", label = "Add Friend", shows = FriendsTab::Add, open = tab)
+            }
+            if tab.get() == FriendsTab::Add {
+                AddFriend(rows = rows)
+            } else {
+                FriendsList(page = page.clone())
+            }
         }
     }
 }
 
-/// Trim the Add Friend draft into the username to send: `None` when the
-/// trimmed draft is empty (the Send handler then shows `ADD_USERNAME_PROMPT`
-/// inline), `Some` with the trimmed username otherwise.
-fn add_username_draft(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// The inline message the Add Friend form shows when Send gets a draft that
-/// trims to empty: ask for a username instead of sending nothing.
-const ADD_USERNAME_PROMPT: &str = "Enter a username.";
-
-/// The inline line the Add Friend form shows after the server accepted a
-/// friend request for `username`.
-fn add_friend_sent_line(username: &str) -> String {
-    format!("Friend request sent to {}.", username)
-}
-
-/// The whole friends area: header + tab pills + the active tab's rows.
-///
-/// `snap` is the fetched list snapshot (set by the actor's RPC re-fetches here
-/// AND by app.rs's gateway `FriendChanged` branch for the other user);
-/// `active_tab` 0 = Online, 1 = All, 2 = Pending, 3 = Add Friend; `add_username`
-/// / `add_error` the Add Friend draft + inline server error (owned in app_shell
-/// scope so the draft survives rebuilds); `presence` / `presence_rev` the
-/// app_shell live-presence map + revision; `on_message(uid)` the app_shell
-/// callback that opens/creates the live DM with `uid` through the existing
-/// live-DM functions.
-pub fn friends_screen(
-    snap: Signal<Vec<FriendRow>>,
-    active_tab: Signal<u8>,
-    add_username: Signal<String>,
-    add_error: Signal<String>,
-    presence: Rc<RefCell<HashMap<i64, String>>>,
-    presence_rev: Signal<u32>,
-    on_message: Rc<dyn Fn(i64)>,
+/// One tab in the bar: filled while it is open. The one that adds a friend is
+/// green, and once open it only keeps its green letters.
+#[component]
+fn TabButton(
+    #[prop(static)] test_id: &'static str,
+    #[prop(static)] label: &'static str,
+    #[prop(static)] shows: FriendsTab,
+    #[prop(required)] open: Signal<FriendsTab>,
+    count: i64,
 ) -> Element {
-    // --- tab pills (built once; a tap sets active_tab) ----------------------
-    // One inline header row: the container's `flex_direction: Row` (below, in
-    // the assembled ui!) places the four pills side by side — stacked full-
-    // width bars was the Column-default bug. Keyed by the tab value (its own
-    // stable id, so a tap's hover stays on the right pill).
-    let tab_read = active_tab.clone();
-    let tab_pills: Vec<(String, u8, &str)> = [
-        ("Online".to_string(), 0u8, "friends-tab-online"),
-        ("All".to_string(), 1u8, "friends-tab-all"),
-        ("Pending".to_string(), 2u8, "friends-tab-pending"),
-        ("Add Friend".to_string(), 3u8, "friends-tab-add"),
-    ].into_iter().collect();
+    let hovered = signal(false);
+    let adds = shows == FriendsTab::Add;
+    let fill = rx!(match (adds, open.get() == shows, hovered.get()) {
+        (true, true, _) => FriendsTabBoxFill::Rest,
+        (true, false, false) => FriendsTabBoxFill::Add,
+        (true, false, true) => FriendsTabBoxFill::AddLit,
+        (false, true, _) => FriendsTabBoxFill::Open,
+        (false, false, true) => FriendsTabBoxFill::Lit,
+        (false, false, false) => FriendsTabBoxFill::Rest,
+    });
+    let tone = rx!(match (adds, open.get() == shows, hovered.get()) {
+        (true, true, _) => FriendsTabTextTone::Green,
+        (true, false, _) => FriendsTabTextTone::OnFill,
+        (false, false, false) => FriendsTabTextTone::Rest,
+        _ => FriendsTabTextTone::Bright,
+    });
+    let content = vec![
+        ui! { text(style = FriendsTabText().tone(tone)) { label } },
+        ui! { CountBadge(count = count, test_id = "friends-tab-count") },
+    ];
+    pressable(content, move || open.set(shows))
+        .on_hover(move |over| hovered.set(over))
+        .with_style(FriendsTabBox().fill(fill))
+        .test_id(test_id)
+        .a11y_role(Role::Tab)
+        .a11y_state(move || if open.get() == shows { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() })
+        .into_element()
+}
 
-    // The Add Friend tab's inline success line. Local to this screen (unlike
-    // the draft/error signals the app_shell owns): the confirmation only has
-    // to live while the panel is on screen, and a rebuilt panel shows a fresh
-    // form.
-    let add_success: Signal<String> = signal(String::new());
-
-    // --- body: one switch over (tab, snapshot, error, success, presence_rev) -
-    // Presence is read at build time; presence_rev in the key re-renders the
-    // Online tab when any tracked user's status changes.
-    let pres_map = presence.clone();
-    let render =
-        move |key: &(u8, Vec<FriendRow>, String, String, u32)| -> Element {
-            let (tab, rows, err, ok, _rev) = key;
-            let pres = pres_map.borrow().clone();
-            let on_msg = on_message.clone();
-
-            // Build one row (with its actions) for a snapshot entry.
-            // The row handlers' RPCs run in spawn_then_in futures anchored on
-            // the app shell: the calls happen in the future and every signal
-            // write lands in the callback, so a rebuilt or dismissed row
-            // scope drops the writes instead of touching freed slots.
-            let row_el =
-                move |row: &FriendRow| -> Element {
-                    let (tag, id, name, avatar) = row.clone();
-                    let actions: Vec<Element> =
-                        match tag {
-                            // incoming: Accept + Decline
-                            0u8 => {
-                                let accept = {
-                                    let s = snap.clone();
-                                    let uid = id;
-                                    move || {
-                                        runtime_core::spawn_then_in(
-                                            &crate::app::shell_alive(),
-                                            crate::backend::accept_friend_request(uid),
-                                            move |result| {
-                                                if let Ok(list) = result {
-                                                    s.set(snapshot(list));
-                                                }
-                                            },
-                                        );
-                                    }
-                                };
-                                let decline = {
-                                    let s = snap.clone();
-                                    let uid = id;
-                                    move || {
-                                        runtime_core::spawn_then_in(
-                                            &crate::app::shell_alive(),
-                                            crate::backend::decline_or_cancel(uid),
-                                            move |result| {
-                                                if let Ok(list) = result {
-                                                    s.set(snapshot(list));
-                                                }
-                                            },
-                                        );
-                                    }
-                                };
-                                vec![
-                                    friend_action("Accept", id, Rc::new(accept)),
-                                    friend_action("Decline", id, Rc::new(decline)),
-                                ]
-                            }
-                            // outgoing: Cancel
-                            1u8 => {
-                                let cancel = {
-                                    let s = snap.clone();
-                                    let uid = id;
-                                    move || {
-                                        runtime_core::spawn_then_in(
-                                            &crate::app::shell_alive(),
-                                            crate::backend::decline_or_cancel(uid),
-                                            move |result| {
-                                                if let Ok(list) = result {
-                                                    s.set(snapshot(list));
-                                                }
-                                            },
-                                        );
-                                    }
-                                };
-                                vec![friend_action("Cancel", id, Rc::new(cancel))]
-                            }
-                            // accepted: Message + Remove
-                            _ => {
-                                let msg = {
-                                    let f = on_msg.clone();
-                                    let uid = id;
-                                    move || {
-                                        (f)(uid);
-                                    }
-                                };
-                                let remove = {
-                                    let s = snap.clone();
-                                    let uid = id;
-                                    move || {
-                                        runtime_core::spawn_then_in(
-                                            &crate::app::shell_alive(),
-                                            crate::backend::remove_friend(uid),
-                                            move |result| {
-                                                if let Ok(list) = result {
-                                                    s.set(snapshot(list));
-                                                }
-                                            },
-                                        );
-                                    }
-                                };
-                                vec![
-                                    friend_action("Message", id, Rc::new(msg)),
-                                    friend_action("Remove", id, Rc::new(remove)),
-                                ]
-                            }
-                        };
-                    friend_row(name, avatar, actions)
-                };
-
-            if *tab == 3u8 {
-                // --- Add Friend: username input + Send + inline messages --
-                let do_send = {
-                    let name_read = add_username.clone();
-                    let err_sig = add_error.clone();
-                    let ok_sig = add_success.clone();
-                    let s = snap.clone();
-                    move || {
-                        let raw = name_read.get();
-                        let username = match add_username_draft(&raw) {
-                            Some(u) => u,
-                            None => {
-                                ok_sig.set(String::new());
-                                err_sig.set(ADD_USERNAME_PROMPT.to_string());
-                                return;
-                            }
-                        };
-                        runtime_core::spawn_then_in(
-                            &crate::app::shell_alive(),
-                            crate::backend::send_friend_request(username.clone()),
-                            move |result| {
-                                match result {
-                                    Ok(list) => {
-                                        err_sig.set(String::new());
-                                        ok_sig.set(add_friend_sent_line(&username));
-                                        name_read.set(String::new());
-                                        s.set(snapshot(list));
-                                    }
-                                    Err(reason) => {
-                                        ok_sig.set(String::new());
-                                        err_sig.set(reason);
-                                    }
-                                }
-                            },
-                        );
-                    }
-                };
-                let on_enter = {
-                    let send = do_send.clone();
-                    move |ev: &KeyEvent| {
-                        if ev.key == "Enter"
-                            && !ev.shift
-                            && !ev.ctrl
-                            && !ev.alt
-                            && !ev.meta
-                        {
-                            (send)();
-                            KeyOutcome::PreventDefault
-                        } else {
-                            KeyOutcome::Default
-                        }
-                    }
-                };
-                return ui! {
-                    view(style = StyleRules {
-                        flex_grow: Some(grow(1.0)),
-                        overflow: Some(Overflow::Hidden),
-                        ..Default::default()
-                    }) {
-                        view(style = StyleRules {
-                            flex_grow: Some(grow(1.0)),
-                            flex_direction: Some(FlexDirection::Column),
-                            align_items: Some(AlignItems::Center),
-                            justify_content: Some(JustifyContent::Center),
-                            padding_top: Some(px(24.0)),
-                            gap: Some(px(10.0)),
-                            ..Default::default()
-                        }) {
-                            view(style = StyleRules {
-                                flex_direction: Some(FlexDirection::Row),
-                                align_items: Some(AlignItems::Center),
-                                justify_content: Some(JustifyContent::Center),
-                                gap: Some(px(10.0)),
-                                ..Default::default()
-                            }) {
-                                icon(PLUS).color(|| theme::live(theme::TEXT_MUTED)).size(18.0)
-                                text_input(
-                                    value = add_username,
-                                    on_change = move |s: String| {
-                                        add_username.set(s);
-                                    },
-                                    placeholder = "username",
-                                    style = StyleRules {
-                                        ..crate::style_helpers::text_field_style()
-                                    },
-                                    test_id = "friends-add-username",
-                                ).on_key_down(on_enter)
-                                button(
-                                    label = "Send".to_string(),
-                                    on_click = {
-                                        let send = do_send.clone();
-                                        move || (send)()
-                                    },
-                                    style = StyleRules {
-                                        height: Some(px(32.0)),
-                                        padding_left: Some(px(14.0)),
-                                        padding_right: Some(px(14.0)),
-                                        background: Some(col(theme::ACCENT)),
-                                        color: Some(col(theme::TEXT_STRONG)),
-                                        align_items: Some(AlignItems::Center),
-                                        justify_content: Some(JustifyContent::Center),
-                                        ..rounded(6.0)
-                                    },
-                                    test_id = "friends-add-send",
-                                )
-                            }
-                            view(style = StyleRules {
-                                align_items: Some(AlignItems::FlexStart),
-                                ..Default::default()
-                            }) {
-                                text(
-                                    style = StyleRules {
-                                        font_size: Some(px(13.0)),
-                                        color: Some(col(theme::DANGER)),
-                                        ..Default::default()
-                                    },
-                                ) { err.clone() }
-                            }
-                            view(style = StyleRules {
-                                align_items: Some(AlignItems::FlexStart),
-                                ..Default::default()
-                            }) {
-                                text(
-                                    style = StyleRules {
-                                        font_size: Some(px(13.0)),
-                                        color: Some(col(theme::SUCCESS)),
-                                        ..Default::default()
-                                    },
-                                ) { ok.clone() }
-                            }
-                        }
-                    }
-                };
+/// The people of the open tab, with a field that finds one of them.
+#[component]
+fn FriendsList(#[prop(required)] page: Friends) -> Element {
+    let query = signal(String::new());
+    let (tab, loaded) = (page.tab, page.loaded);
+    let people = {
+        let page = page.clone();
+        memo(move || {
+            crate::mentions::people_revision();
+            listed(
+                &page.rows.get(),
+                tab.get(),
+                &query.get(),
+                |id| (page.presence)(id) != "offline",
+                crate::auth::shown_name,
+            )
+        })
+    };
+    let hint = memo(move || {
+        let typed = query.get().trim().to_string();
+        if typed.is_empty() { tab.get().empty_hint().to_string() } else { format!("Nobody here is called \u{201c}{typed}\u{201d}.") }
+    });
+    ui! {
+        view(style = FriendsBody()) {
+            view(style = FriendsSearch()) {
+                SearchField(
+                    test_id = "friends-search",
+                    query = query,
+                    placeholder = "Search",
+                    label = "Search your friends",
+                )
             }
-
-            let row_elems: Vec<Element> = {
-                let mut out: Vec<Element> = Vec::new();
-                for row in rows.iter() {
-                    let keep =
-                        match *tab {
-                            // Online: accepted, not known-offline
-                            0u8 =>
-                                row.0 == 2u8
-                                    && match pres.get(&row.1) {
-                                        Some(status) => status.as_str() != "offline",
-                                        None => true,
-                                    },
-                            // All: every accepted friend
-                            1u8 => row.0 == 2u8,
-                            // Pending: incoming + outgoing
-                            _ => row.0 == 0u8 || row.0 == 1u8,
-                        };
-                    if keep {
-                        out.push((row_el)(row));
-                    }
+            if !loaded.get() {
+                Skeleton(kind = SkeletonKind::Friends)
+            } else {{
+                let page = page.clone();
+                ui! {
+                    if people.get().is_empty() {
+                        Hint(text = hint, glyph = Some(USERS))
+                    } else {{
+                        let page = page.clone();
+                        ui! { FriendLines(people = people, page = page) }
+                    }}
                 }
-                out
-            };
-            if row_elems.is_empty() {
-                let hint = empty_hint_text(*tab).to_string();
-                return ui! {
-                    view(style = StyleRules {
-                        flex_grow: Some(grow(1.0)),
-                        overflow: Some(Overflow::Hidden),
-                        ..Default::default()
-                    }) {
-                        centered_hint(USERS, hint)
-                    }
-                };
+            }}
+        }
+    }
+}
+
+/// `people` under the name of their tab and how many they are.
+#[component]
+fn FriendLines(#[prop(required)] people: Memo<Vec<FriendRow>>, #[prop(required)] page: Friends) -> Element {
+    let tab = page.tab;
+    ui! {
+        view(style = FriendsListBox()) {
+            text(style = FriendsHeading()) { move || format!("{} — {}", tab.get().heading(), people.get().len()) }
+            scroll_view(style = FriendsScroll()) {
+                for row in people, key = format!("{}-{}", row.0, row.1) {
+                    FriendLine(row = row, page = page.clone())
+                }
             }
+        }
+    }
+}
+
+/// Somebody in the list. A press opens the conversation with a friend, and the
+/// card of somebody who is none yet. A right press opens their menu.
+#[component]
+fn FriendLine(#[prop(required)] row: FriendRow, #[prop(required)] page: Friends) -> Element {
+    let (tag, id, handle) = row;
+    let hovered = signal(false);
+    let waiting = signal(false);
+    let rows = page.rows;
+    let face = avatar_chip(&handle, theme::ACCENT, 32.0);
+    let shown = {
+        let handle = handle.clone();
+        memo(move || {
+            crate::mentions::people_revision();
+            crate::auth::shown_name(&handle)
+        })
+    };
+    // The username of somebody shown under another name, for the pointer.
+    let username = memo(move || if hovered.get() && shown.get() != handle { handle.clone() } else { String::new() });
+    let status = {
+        let presence = page.presence.clone();
+        move || status_line(tag, &presence(id)).to_string()
+    };
+    let dot = (tag == FRIEND).then(|| {
+        let presence = page.presence.clone();
+        ui! {
+            PresenceDot(
+                role = rx!(presence_status_role(&presence(id))),
+                ring = rx!(if hovered.get() { theme::BG_HOVER } else { theme::BG_PRIMARY }),
+            )
+        }
+    });
+    let actions = match tag {
+        INCOMING => vec![
             ui! {
-                view(style = StyleRules {
-                    flex_grow: Some(grow(1.0)),
-                    overflow: Some(Overflow::Hidden),
-                    ..Default::default()
-                }) {
-                    scroll_view(style = StyleRules {
-                        flex_grow: Some(grow(1.0)),
-                        ..Default::default()
-                    }) {
-                        view(style = StyleRules {
-                            flex_direction: Some(FlexDirection::Column),
-                            ..Default::default()
-                        }) { row_elems }
-                    }
-                }
-            }
-        };
-    let body = ui! {
-        match (
-            active_tab.get(),
-            snap.get(),
-            add_error.get(),
-            add_success.get(),
-            presence_rev.get(),
-        ) {
-            key => {{ (render)(&key) }},
+                IconButton(
+                    test_id = "friends-act",
+                    label = "Accept",
+                    glyph = CHECK,
+                    size = IconButtonSize::Touch,
+                    round = true,
+                    lit = theme::SUCCESS,
+                    on_press = move || ask(waiting, rows, crate::backend::accept_friend_request(id)),
+                )
+            },
+            ui! {
+                IconButton(
+                    test_id = "friends-act",
+                    label = "Decline",
+                    glyph = X,
+                    size = IconButtonSize::Touch,
+                    round = true,
+                    lit = theme::DANGER,
+                    on_press = move || ask(waiting, rows, crate::backend::decline_or_cancel(id)),
+                )
+            },
+        ],
+        OUTGOING => vec![ui! {
+            IconButton(
+                test_id = "friends-act",
+                label = "Cancel",
+                glyph = X,
+                size = IconButtonSize::Touch,
+                round = true,
+                lit = theme::DANGER,
+                on_press = move || ask(waiting, rows, crate::backend::decline_or_cancel(id)),
+            )
+        }],
+        _ => {
+            let (message, person) = (page.on_message.clone(), page.on_person.clone());
+            let menu: Rc<dyn Fn(f32, f32)> = Rc::new(move |x, y| person(id, x, y, true));
+            vec![
+                ui! {
+                    IconButton(
+                        test_id = "friends-act",
+                        label = "Message",
+                        glyph = MESSAGE_SQUARE,
+                        size = IconButtonSize::Touch,
+                        round = true,
+                        on_press = move || message(id),
+                    )
+                },
+                ui! { MoreButton(test_id = "friends-more", open = menu) },
+            ]
         }
     };
-
-    // The outer column carries NO explicit width: it flex-grows into the main
-    // area the live DM screen gives it (pct-based fills would pin it narrow —
-    // the narrow-column clipping bug class).
+    let (message, person, menu) = (page.on_message, page.on_person.clone(), page.on_person);
+    let press = move |x, y| {
+        if tag == FRIEND {
+            message(id);
+        } else {
+            person(id, x, y, false);
+        }
+    };
+    let ready = rx!(if waiting.get() { RowActionsReady::Off } else { RowActionsReady::On });
     ui! {
-        view(style = StyleRules {
-            flex_grow: Some(grow(1.0)),
-            background: Some(col(theme::BG_PRIMARY)),
-            flex_direction: Some(FlexDirection::Column),
-            overflow: Some(Overflow::Hidden),
-            ..Default::default()
-        }) {
-            view(style = StyleRules {
-                align_items: Some(AlignItems::Center),
-                gap: Some(px(10.0)),
-                flex_direction: Some(FlexDirection::Row),
-                padding_left: Some(px(16.0)),
-                padding_bottom: Some(px(8.0)),
-                ..Default::default()
-            }) {
-                icon(USERS).color(|| theme::live(theme::TEXT_MUTED)).size(18.0)
-                text(
-                    style = StyleRules {
-                        font_size: Some(px(16.0)),
-                        font_weight: Some(FontWeight::Bold),
-                        color: Some(col(theme::TEXT_STRONG)),
-                        ..Default::default()
-                    },
-                ) { "Friends".to_string() }
-            }
-            view(style = StyleRules {
-                margin_top: Some(px(10.0)),
-                margin_bottom: Some(px(10.0)),
-                gap: Some(px(8.0)),
-                flex_direction: Some(FlexDirection::Row),
-                align_items: Some(AlignItems::Center),
-                padding_left: Some(px(16.0)),
-                padding_right: Some(px(16.0)),
-                ..Default::default()
-            }) {
-                for (label, tab, id_str) in tab_pills.iter(), key = *tab {
-                    { friends_tab_pill(label.clone(), *tab, *id_str, tab_read) }
+        view {
+            view(style = FriendRule()) {}
+            view(style = FriendLineBox(), test_id = "friends-row") {
+                view(style = RowFace()) {
+                    { face }
+                    { dot.into_iter().collect::<Vec<Element>>() }
                 }
+                view(style = FriendTexts()) {
+                    view(style = FriendNameLine()) {
+                        text(style = FriendName()) { move || shown.get() }
+                        if !username.get().is_empty() {
+                            text(style = FriendHandle()) { move || username.get() }
+                        }
+                    }
+                    text(style = FriendStatus()) { status }
+                }
+                view(style = RowActions().ready(ready)) { actions }
             }
-            { body }
+                .on_hover(move |over| hovered.set(over))
+                .on_touch(on_press_or_menu(press, move |x, y| menu(id, x, y, true)))
+        }
+    }
+}
+
+/// What came of the last request.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Sent {
+    #[default]
+    NotYet,
+    To(String),
+    Refused(String),
+}
+
+impl Sent {
+    fn line(&self) -> String {
+        match self {
+            Sent::NotYet => String::new(),
+            Sent::To(username) => format!("Friend request sent to {username}."),
+            Sent::Refused(why) => why.clone(),
+        }
+    }
+}
+
+/// The username somebody typed or pasted, with or without the @ in front.
+fn typed_username(typed: &str) -> &str {
+    let typed = typed.trim();
+    typed.strip_prefix('@').unwrap_or(typed)
+}
+
+/// Ask somebody to be a friend, by their username.
+#[component]
+fn AddFriend(#[prop(required)] rows: Signal<Vec<FriendRow>>) -> Element {
+    let name = signal(String::new());
+    let waiting = signal(false);
+    let sent = signal(Sent::NotYet);
+    let send = move || {
+        let to = typed_username(&name.get()).to_string();
+        if to.is_empty() || waiting.get() {
+            return;
+        }
+        waiting.set(true);
+        let asking = crate::backend::send_friend_request(to.clone());
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), asking, move |answer| {
+            let outcome = match answer {
+                Ok(list) => {
+                    rows.set(snapshot(list));
+                    Sent::To(to)
+                }
+                Err(why) => Sent::Refused(why),
+            };
+            if !sent.is_alive() {
+                return;
+            }
+            if matches!(outcome, Sent::To(_)) {
+                name.set(String::new());
+            }
+            sent.set(outcome);
+            waiting.set(false);
+        });
+    };
+    let mood = rx!(match sent.get() {
+        Sent::NotYet => AddFriendBoxMood::Plain,
+        Sent::To(_) => AddFriendBoxMood::Good,
+        Sent::Refused(_) => AddFriendBoxMood::Bad,
+    });
+    let tone = memo(move || if matches!(sent.get(), Sent::To(_)) { AddFriendLineTone::Good } else { AddFriendLineTone::Bad });
+    ui! {
+        view(style = AddFriendForm()) {
+            text(style = AddFriendTitle()) { "Add Friend" }
+            text(style = AddFriendLine()) { "You can add friends with their username." }
+            view(style = AddFriendBox().mood(mood)) {
+                text_input(
+                    value = name,
+                    on_change = move |typed: String| {
+                        name.set(typed);
+                        sent.set(Sent::NotYet);
+                    },
+                    placeholder = "Enter a username",
+                    autofocus = true,
+                    test_id = "friends-add-username",
+                    style = StyleRules {
+                        width: Some(px(0.0)),
+                        flex_grow: Some(crate::avatar_chip::grow(1.0)),
+                        background: Some(col("transparent")),
+                        font_size: Some(px(15.0)),
+                        color: Some(col(theme::TEXT_STRONG)),
+                        ..borderless_input()
+                    },
+                )
+                    .a11y_label("Username")
+                    .on_key_down(on_enter(send))
+                TextButton(
+                    test_id = "friends-add-send",
+                    label = rx!(if waiting.get() { "Sending…" } else { "Send Friend Request" }.to_string()),
+                    kind = ButtonKind::Primary,
+                    size = ButtonSize::Small,
+                    disabled = rx!(waiting.get() || typed_username(&name.get()).is_empty()),
+                    on_press = send,
+                )
+            }
+            if sent.get() != Sent::NotYet {
+                text(style = AddFriendLine().tone(tone)) { move || sent.get().line() }
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{add_friend_sent_line, add_username_draft, empty_hint_text, ADD_USERNAME_PROMPT};
+    use super::*;
 
-    // Send trims the draft, asks for a username when it trims to empty (the
-    // backend call never carries a blank username), and confirms an accepted
-    // request with the name it was sent to.
-    #[test]
-    fn add_username_trim_and_validate() {
-        assert_eq!(add_username_draft("alice").as_deref(), Some("alice"));
-        assert_eq!(
-            add_username_draft("  bob the builder  ").as_deref(),
-            Some("bob the builder")
-        );
-        assert_eq!(add_username_draft(""), None);
-        assert_eq!(add_username_draft("   "), None);
-        assert_eq!(add_username_draft("\t\n"), None);
-        assert_eq!(ADD_USERNAME_PROMPT, "Enter a username.");
-        assert_eq!(
-            add_friend_sent_line("alice"),
-            "Friend request sent to alice."
-        );
+    fn rows() -> Vec<FriendRow> {
+        vec![
+            (OUTGOING, 1, "abe".to_string()),
+            (FRIEND, 2, "zed".to_string()),
+            (FRIEND, 3, "bo".to_string()),
+            (INCOMING, 4, "yan".to_string()),
+        ]
     }
 
-    // Each tab's empty state carries its own explanatory sentence.
+    fn ids(tab: FriendsTab, query: &str) -> Vec<i64> {
+        // "zed" is shown as "Amy", and is the only one online.
+        let shown = |handle: &str| if handle == "zed" { "Amy".to_string() } else { handle.to_string() };
+        listed(&rows(), tab, query, |id| id == 2, shown).into_iter().map(|row| row.1).collect()
+    }
+
     #[test]
-    fn empty_hint_text_per_tab() {
-        assert_eq!(empty_hint_text(0), "No friends are online right now.");
-        assert_eq!(
-            empty_hint_text(1),
-            "You have no friends yet. Use Add Friend to send a request."
-        );
-        assert_eq!(empty_hint_text(2), "No pending friend requests.");
-        assert_eq!(empty_hint_text(9), "No pending friend requests.");
+    fn each_tab_lists_its_own_people() {
+        assert_eq!(ids(FriendsTab::Online, ""), [2]);
+        assert_eq!(ids(FriendsTab::All, ""), [2, 3], "by the name they are shown under");
+        assert_eq!(ids(FriendsTab::Pending, ""), [4, 1], "a request to the user comes first");
+        assert!(ids(FriendsTab::Add, "").is_empty());
+    }
+
+    #[test]
+    fn a_search_finds_the_shown_name_and_the_username() {
+        assert_eq!(ids(FriendsTab::All, " AM"), [2]);
+        assert_eq!(ids(FriendsTab::All, "ze"), [2]);
+        assert!(ids(FriendsTab::All, "yan").is_empty(), "not a friend yet");
+    }
+
+    #[test]
+    fn only_requests_to_the_user_are_counted() {
+        assert_eq!(requests_in(&rows()), 1);
+        assert_eq!(requests_in(&[]), 0);
+    }
+
+    #[test]
+    fn a_pasted_handle_loses_its_at_sign() {
+        assert_eq!(typed_username(" @zed "), "zed");
+        assert_eq!(typed_username("zed"), "zed");
+        assert_eq!(typed_username(" @ "), "");
+    }
+
+    #[test]
+    fn a_name_shows_its_presence_or_the_open_request() {
+        assert_eq!(status_line(FRIEND, "dnd"), "Do Not Disturb");
+        assert_eq!(status_line(FRIEND, "offline"), "Offline");
+        assert_eq!(status_line(INCOMING, "online"), "Incoming friend request");
     }
 }

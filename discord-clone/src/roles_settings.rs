@@ -1,76 +1,193 @@
-//! The "Roles" section of Server Settings: the server's named roles (colour,
-//! name, whether anyone may @mention it) with delete and reorder, a row to
-//! create one, and @everyone pinned at the bottom. Selecting a role (or
-//! @everyone) opens its permissions below the list. Anyone with Manage Roles
-//! edits roles below their own; everyone else sees the list. Members are
-//! given roles from their profile card.
+//! The "Roles" page of the server's settings: a line that makes a role, and
+//! the roles from the highest down with @everyone under them. A press on one
+//! opens what can be changed about it, which is little for a role that is not
+//! below the user's own. Members are given their roles from their profile card.
 
-use crate::style_helpers::{col, px, rounded};
-use crate::theme;
-use discord_server::permissions::Rank;
-use crate::backend::CustomRole;
-use crate::backend::Permissions;
+use std::rc::Rc;
+
+use discord_server::server_roles::{CustomRole, RolesSnapshot};
+use icons_lucide::{ARROW_DOWN, ARROW_UP, CHEVRON_DOWN, CHEVRON_RIGHT, TRASH_2};
+use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::{
-    signal, ui, AlignItems, Element, FlexDirection, FlexWrap, FontWeight, JustifyContent,
-    Signal, StyleRules, Tokenized, TouchPhase, TouchResponse,
+    component, icon, memo, pressable, rx, signal, ui, untrack, Element, IntoElement, Memo, Signal, StyleRules,
 };
 
-/// Discord's role colour presets; "" is no colour.
-const COLORS: [&str; 11] = [
-    "", "#1abc9c", "#2ecc71", "#3498db", "#9b59b6", "#e91e63", "#f1c40f", "#e67e22", "#e74c3c",
-    "#95a5a6", "#607d8b",
+use crate::backend::Permissions;
+use crate::choice::{look, ChoiceColor};
+use crate::confirm::Question;
+use crate::controls::on_enter;
+use crate::dialog::DialogPart;
+use crate::icon_button::{IconButton, Press};
+use crate::mentions::{can, reaches};
+use crate::role_chip::tint;
+use crate::style_helpers::{px, rounded, text_field_style};
+use crate::styles::{
+    ChoiceAbout, ChoiceRow, DialogList, RoleBox, RoleCard, RoleGap, RoleHead, RoleHeadFill, RoleNote, RoleNoteTone,
+    RoleOpener, RoleTools, RolesBox, RolesList,
+};
+use crate::switch_row::SwitchRow;
+use crate::text_button::TextButton;
+use crate::theme;
+use crate::unsaved_bar::UnsavedBar;
+
+/// The colours to pick from: the colour ("" is none), what it is called, and
+/// its test id.
+const COLORS: [(&str, &str, &str); 11] = [
+    ("", "No colour", "role-swatch-none"),
+    ("#1abc9c", "Teal", "role-swatch-teal"),
+    ("#2ecc71", "Green", "role-swatch-green"),
+    ("#3498db", "Blue", "role-swatch-blue"),
+    ("#9b59b6", "Purple", "role-swatch-purple"),
+    ("#e91e63", "Pink", "role-swatch-pink"),
+    ("#f1c40f", "Yellow", "role-swatch-yellow"),
+    ("#e67e22", "Orange", "role-swatch-orange"),
+    ("#e74c3c", "Red", "role-swatch-red"),
+    ("#95a5a6", "Grey", "role-swatch-grey"),
+    ("#607d8b", "Slate", "role-swatch-slate"),
 ];
 
-/// Which entry's permissions are open.
+const DOT_PX: f32 = 12.0;
+const ARROW_PX: f32 = 16.0;
+const NAME_PX: f32 = 15.0;
+
+/// What a line of the list stands for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Selected {
     Role(i64),
     Everyone,
 }
 
-fn radius(r: f32) -> StyleRules {
-    StyleRules {
-        ..rounded(r)
+/// What the parts of the page share.
+#[derive(Clone, Copy)]
+struct Page {
+    server: i64,
+    /// The server's roles as they are now: somebody else may change them too.
+    roles: Memo<RolesSnapshot>,
+    /// The line that is open.
+    open: Signal<Option<Selected>>,
+    /// Two roles are changing places.
+    moving: Signal<bool>,
+}
+
+/// What can be changed about a role. @everyone has `permissions` only.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Draft {
+    name: String,
+    color: String,
+    mentionable: bool,
+    hoist: bool,
+    permissions: Permissions,
+}
+
+impl Draft {
+    /// `which` as it is now; nothing for a role that is gone.
+    fn of(roles: &RolesSnapshot, which: Selected) -> Option<Draft> {
+        let Selected::Role(id) = which else {
+            return Some(Draft { permissions: roles.everyone_permissions, ..Draft::default() });
+        };
+        roles.roles.iter().find(|role| role.id == id).map(|role| Draft {
+            name: role.name.clone(),
+            color: role.color.clone(),
+            mentionable: role.mentionable,
+            hoist: role.hoist,
+            permissions: role.permissions,
+        })
+    }
+
+    /// As the server stores it: a name has no space around it.
+    fn trimmed(&self) -> Draft {
+        Draft { name: self.name.trim().to_string(), ..self.clone() }
+    }
+
+    /// This draft of `before` once that became `now`: what was changed here
+    /// stays, and the rest follows.
+    fn onto(&self, before: &Draft, now: &Draft) -> Draft {
+        fn pick<T: Clone + PartialEq>(mine: &T, before: &T, now: &T) -> T {
+            if mine == before { now.clone() } else { mine.clone() }
+        }
+        let given = self.permissions.minus(before.permissions);
+        let taken = before.permissions.minus(self.permissions);
+        Draft {
+            name: pick(&self.name, &before.name, &now.name),
+            color: pick(&self.color, &before.color, &now.color),
+            mentionable: pick(&self.mentionable, &before.mentionable, &now.mentionable),
+            hoist: pick(&self.hoist, &before.hoist, &now.hoist),
+            permissions: now.permissions.minus(taken).union(given),
+        }
+    }
+
+    fn has(&self, flag: Permissions) -> bool {
+        self.permissions.contains(flag)
+    }
+
+    /// Whether `flag` comes with Administrator, which is on.
+    fn comes_along(&self, flag: Permissions) -> bool {
+        flag != Permissions::ADMINISTRATOR && self.has(Permissions::ADMINISTRATOR)
+    }
+
+    fn flipped(&self, flag: Permissions) -> Draft {
+        let permissions = if self.has(flag) { self.permissions.minus(flag) } else { self.permissions.union(flag) };
+        Draft { permissions, ..self.clone() }
     }
 }
 
-fn dot(color: &str, size: f32) -> Element {
-    let fill = if color.is_empty() { col(theme::TEXT_MUTED) } else { theme::fixed(color) };
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(size)),
-            height: Some(px(size)),
-            flex_shrink: Some(Tokenized::Literal(0.0)),
-            background: Some(fill),
-            ..radius(size / 2.0)
-        }) {}
+/// Why the signed-in user can't change `which`, if they can't.
+fn refusal(roles: &RolesSnapshot, which: Selected) -> Option<&'static str> {
+    let Selected::Role(id) = which else { return None };
+    let below = roles.roles.iter().find(|role| role.id == id).is_some_and(|role| reaches(role.position));
+    (!below).then_some("Only roles below your highest role can be changed.")
+}
+
+/// Send what is different between `was` and `now`.
+async fn write(server: i64, which: Selected, was: Draft, now: Draft) -> Result<(), String> {
+    let Selected::Role(id) = which else {
+        return crate::backend::set_everyone_permissions(server, now.permissions).await.map(|_| ());
+    };
+    if now.hoist != was.hoist {
+        crate::backend::set_role_hoist(id, now.hoist).await?;
     }
+    let rest = Draft { hoist: was.hoist, ..now };
+    if rest != was {
+        let Draft { name, color, mentionable, permissions, .. } = rest;
+        crate::backend::update_role(id, name, color, mentionable, Some(permissions)).await?;
+    }
+    Ok(())
 }
 
-/// Reload the list, @everyone's permissions and the app's role colours
-/// after a change. The reply lands in the caller's signals, so the fetch
-/// runs in `spawn_then_in`'s future and every write in its callback,
-/// anchored on the caller's scope: if that is torn down mid-flight the
-/// callback is simply dropped.
-fn reload(server_id: i64, roles: Signal<Vec<CustomRole>>, everyone: Signal<Permissions>, alive: runtime_core::ScopeAlive) {
-    runtime_core::spawn_then_in(
-        &alive,
-        crate::backend::server_roles(server_id),
-        move |result| {
-            if let Ok(snap) = result {
-                roles.set(snap.roles);
-                everyone.set(snap.everyone_permissions);
-            }
-            crate::mentions::load_roles(server_id);
-        },
-    );
+/// A role's id and position. A higher position stands further up.
+type Place = (i64, i64);
+
+/// The roles over and under `id` in the list, which is sorted from the top.
+fn around(roles: &[CustomRole], id: i64) -> (Option<Place>, Option<Place>) {
+    let Some(at) = roles.iter().position(|role| role.id == id) else { return (None, None) };
+    let place = |role: &CustomRole| (role.id, role.position);
+    (at.checked_sub(1).and_then(|over| roles.get(over)).map(place), roles.get(at + 1).map(place))
 }
 
-/// Whether the signed-in user may edit a role at `position`: the owner may
-/// edit any; others only roles below their own.
-fn editable(position: i64) -> bool {
-    let mine = crate::mentions::my_rank();
-    mine == Rank::Owner || mine.outranks(Rank::Role(position))
+/// The new positions of the role that goes up and of the one that goes down
+/// when the two change places. Two roles may share a position.
+fn swapped(rising: i64, sinking: i64) -> (i64, i64) {
+    if rising == sinking { (rising + 1, sinking) } else { (sinking, rising) }
+}
+
+fn change_places(moving: Signal<bool>, rising: Place, sinking: Place) {
+    if moving.get() {
+        return;
+    }
+    moving.set(true);
+    let (up, down) = swapped(rising.1, sinking.1);
+    let both = async move {
+        crate::backend::move_role(rising.0, up).await?;
+        crate::backend::move_role(sinking.0, down).await
+    };
+    runtime_core::spawn_then_in(&crate::app::shell_alive(), both, move |moved| {
+        if moving.is_alive() {
+            moving.set(false);
+        }
+        if let Err(why) = moved {
+            crate::toast::failed(why);
+        }
+    });
 }
 
 /// A test-id slug: the role name lowercased with every run of
@@ -90,581 +207,426 @@ fn role_slug(name: &str) -> String {
     out
 }
 
-/// A small square text button (the reorder arrows, delete). `test_id` is
-/// leaked once per mount so the robot can address each role's own button.
-fn icon_button(glyph: &'static str, enabled: bool, test_id: String, on_tap: impl Fn() + 'static) -> Element {
-    ui! {
-        view(test_id = test_id.leak() as &'static str, style = StyleRules {
-            width: Some(px(22.0)),
-            height: Some(px(22.0)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            opacity: Some(Tokenized::Literal(if enabled { 1.0 } else { 0.3 })),
-            ..Default::default()
-        }) {
-            text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { glyph.to_string() }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended && enabled {
-                on_tap();
-            }
-            TouchResponse::CONSUMED
-        })
-    }
-}
-
-/// Robot anchors for the role list and its swatches: the colour dots by index
-/// (the suite picks one and checks the created role's colour), and the
-/// create-role name input.
-pub fn swatch_id(color: &'static str) -> &'static str {
-    match color {
-        "" => "role-swatch-none",
-        "#1abc9c" => "role-swatch-teal",
-        "#2ecc71" => "role-swatch-green",
-        "#3498db" => "role-swatch-blue",
-        "#9b59b6" => "role-swatch-purple",
-        "#e91e63" => "role-swatch-pink",
-        "#f1c40f" => "role-swatch-yellow",
-        "#e67e22" => "role-swatch-orange",
-        "#e74c3c" => "role-swatch-red",
-        "#95a5a6" => "role-swatch-grey",
-        "#607d8b" => "role-swatch-slate",
-        _ => "role-swatch-other",
-    }
-}
-
-/// The section's state every list row reaches into.
-#[derive(Clone)]
-struct RolesCx {
-    sid: i64,
-    manage: bool,
-    roles: Signal<Vec<CustomRole>>,
-    everyone: Signal<Permissions>,
-    selected: Signal<Option<Selected>>,
-    draft: Signal<Permissions>,
-    error: Signal<String>,
-    /// Replies anchor on the section's scope: dropped if it is torn down.
-    alive: runtime_core::ScopeAlive,
-}
-
-fn small(c: &'static str) -> StyleRules {
-    StyleRules { font_size: Some(px(12.0)), color: Some(col(c)), ..Default::default() }
-}
-
-/// Open `which`'s permissions in the editor with `current` as the draft, or
-/// close the editor when `which` is already open.
-fn select(selected: Signal<Option<Selected>>, draft: Signal<Permissions>, which: Selected, current: Permissions) {
-    if selected.get() == Some(which) {
-        selected.set(None);
-    } else {
-        draft.set(current);
-        selected.set(Some(which));
-    }
-}
-
-/// One custom role: its colour and name (tap to open its permissions), who may
-/// @mention it, and for managers the move and delete buttons. `i` is its place
-/// in `list`; the arrows swap it with the neighbour above or below.
-fn role_row(cx: &RolesCx, list: &[CustomRole], i: usize, sel: Option<Selected>) -> Element {
-    let (sid, manage, roles, everyone, selected, draft, error) =
-        (cx.sid, cx.manage, cx.roles, cx.everyone, cx.selected, cx.draft, cx.error);
-    let r = &list[i];
-    let slug = role_slug(&r.name);
-    let role = r.clone();
-    let toggle = role.clone();
-    let can_edit = manage && editable(r.position);
-    let name_color = if r.color.is_empty() { col(theme::TEXT_NORMAL) } else { theme::fixed(&r.color) };
-    let mention_label = if r.mentionable { "@ anyone" } else { "@ mods only" };
-    let hoist_label = if r.hoist { "own section" } else { "with everyone" };
-    let hoist_toggle = role.clone();
-    let al_hoist = cx.alive.clone();
-    let al_row = cx.alive.clone();
-    // Swapping with the neighbour above (`up`) or below: each takes the
-    // other's position.
-    let swap = |other: Option<&CustomRole>| {
-        let other = other.cloned();
-        let me = role.clone();
-        let al_swap = al_row.clone();
-        move || {
-            let Some(other) = other.clone() else { return };
-            let (a, b) = (me.clone(), other);
-            let (pa, pb) = if a.position == b.position { (b.position + 1, a.position) } else { (b.position, a.position) };
-            let al = al_swap.clone();
-            runtime_core::spawn_then_in(
-                &al.clone(),
-                async move {
-                    let first = crate::backend::move_role(a.id, pa).await;
-                    match first {
-                        Ok(_) => crate::backend::move_role(b.id, pb).await.map(|_| ()),
-                        Err(e) => Err(e),
-                    }
-                },
-                move |second| {
-                    if let Err(e) = second {
-                        error.set(e);
-                    }
-                    reload(sid, roles, everyone, al);
-                },
-            );
-        }
+#[component]
+pub fn RolesPage(#[prop(static)] server: i64) -> Element {
+    let page = Page {
+        server,
+        roles: memo(|| {
+            crate::mentions::revision();
+            crate::mentions::roles()
+        }),
+        open: signal(None),
+        moving: signal(false),
     };
-    let above = if i > 0 { list.get(i - 1) } else { None };
-    let below = list.get(i + 1);
-    let up_ok = can_edit && above.is_some_and(|a| editable(a.position));
-    let down_ok = can_edit && below.is_some();
-    let up = swap(above);
-    let down = swap(below);
-    let perms = r.permissions;
-    let id = r.id;
-    // Each handler owns its own copy of the token (ScopeAlive is Clone, not
-    // Copy).
-    let al_toggle = al_row.clone();
-    let al_del = al_row.clone();
+    let ids = memo(move || page.roles.with(|all| all.roles.iter().map(|role| role.id).collect::<Vec<i64>>()));
     ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(8.0)),
-            height: Some(px(34.0)),
-            padding_left: Some(px(6.0)),
-            padding_right: Some(px(4.0)),
-            background: Some(crate::style_helpers::selected_fill(sel == Some(Selected::Role(id)), false)),
-            ..radius(4.0)
-        }) {
-            { dot(&r.color, 12.0) }
-            view(style = StyleRules {
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                ..Default::default()
-            }) {
-                text(style = StyleRules {
-                    font_size: Some(px(14.0)),
-                    font_weight: Some(FontWeight::SemiBold),
-                    color: Some(name_color),
-                    ..Default::default()
-                }) { r.name.clone() }
+        view(style = RolesBox()) {
+            text(style = ChoiceAbout()) {
+                "Roles colour names, can be @mentioned and grant permissions. Higher roles outrank lower ones. Press a role to see what it lets people do; give a member a role from their profile card."
             }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    select(selected, draft, Selected::Role(id), perms);
+            NewRole(page = page)
+            view(style = RolesList()) {
+                for id in ids, key = id {
+                    RoleLine(page = page, which = Selected::Role(id))
                 }
-                TouchResponse::CONSUMED
-            })
-            view(style = StyleRules {
-                height: Some(px(22.0)),
-                padding_left: Some(px(8.0)),
-                padding_right: Some(px(8.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                background: Some(col(theme::BG_TERTIARY)),
-                ..radius(4.0)
-            }) {
-                text(style = small(theme::TEXT_MUTED)) { mention_label.to_string() }
-            }
-            view(style = StyleRules {
-                height: Some(px(22.0)),
-                padding_left: Some(px(8.0)),
-                padding_right: Some(px(8.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                background: Some(col(theme::BG_TERTIARY)),
-                ..radius(4.0)
-            }, test_id = "role-hoist") {
-                text(style = small(theme::TEXT_MUTED)) { hoist_label.to_string() }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended && can_edit {
-                    let t = hoist_toggle.clone();
-                    let al = al_hoist.clone();
-                    runtime_core::spawn_then_in(
-                        &al.clone(),
-                        crate::backend::set_role_hoist(t.id, !t.hoist),
-                        move |result| {
-                            match result {
-                                Ok(_) => reload(sid, roles, everyone, al),
-                                Err(e) => error.set(e),
-                            }
-                        },
-                    );
-                }
-                TouchResponse::CONSUMED
-            })
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended && can_edit {
-                    let t = toggle.clone();
-                    let al = al_toggle.clone();
-                    runtime_core::spawn_then_in(
-                        &al.clone(),
-                        crate::backend::update_role(t.id, t.name.clone(), t.color.clone(), !t.mentionable, None),
-                        move |result| {
-                            match result {
-                                Ok(_) => reload(sid, roles, everyone, al),
-                                Err(e) => error.set(e),
-                            }
-                        },
-                    );
-                }
-                TouchResponse::CONSUMED
-            })
-            if manage {
-                { icon_button("▲", up_ok, format!("role-up-{slug}"), up) }
-                { icon_button("▼", down_ok, format!("role-down-{slug}"), down) }
-                {
-                    icon_button("×", can_edit, format!("role-delete-{slug}"), move || {
-                        let al = al_del.clone();
-                        runtime_core::spawn_then_in(
-                            &al.clone(),
-                            crate::backend::delete_role(id),
-                            move |result| {
-                                match result {
-                                    Ok(()) => {
-                                        if selected.get() == Some(Selected::Role(id)) {
-                                            selected.set(None);
-                                        }
-                                        reload(sid, roles, everyone, al);
-                                    }
-                                    Err(e) => error.set(e),
-                                }
-                            },
-                        );
-                    })
-                }
+                RoleLine(page = page, which = Selected::Everyone)
             }
         }
     }
 }
 
-/// @everyone, pinned under the roles: permissions only.
-fn everyone_row(cx: &RolesCx, sel: Option<Selected>, everyone_perms: Permissions) -> Element {
-    let (selected, draft) = (cx.selected, cx.draft);
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(8.0)),
-            height: Some(px(34.0)),
-            padding_left: Some(px(6.0)),
-            background: Some(crate::style_helpers::selected_fill(sel == Some(Selected::Everyone), false)),
-            ..radius(4.0)
-        }) {
-            { dot("", 12.0) }
-            text(style = StyleRules {
-                font_size: Some(px(14.0)),
-                font_weight: Some(FontWeight::SemiBold),
-                color: Some(col(theme::TEXT_NORMAL)),
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                ..Default::default()
-            }) { "@everyone".to_string() }
-            text(style = small(theme::TEXT_MUTED)) { "every member".to_string() }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                select(selected, draft, Selected::Everyone, everyone_perms);
-            }
-            TouchResponse::CONSUMED
-        })
-    }
-}
-
-/// One permission in the editor: its name and description, and a switch that
-/// flips it in the draft.
-fn permission_row(flag: Permissions, label: &'static str, about: &'static str, on: bool, can_edit: bool, draft: Signal<Permissions>) -> Element {
-    let warn = if flag == Permissions::ADMINISTRATOR {
-        "This grants every permission and overrides channel settings. Give it only to people you trust."
-    } else {
-        ""
-    };
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Column),
-            padding_top: Some(px(8.0)),
-            padding_bottom: Some(px(8.0)),
-            gap: Some(px(2.0)),
-            ..Default::default()
-        }) {
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                align_items: Some(AlignItems::Center),
-                gap: Some(px(12.0)),
-                ..Default::default()
-            }) {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Column),
-                    flex_grow: Some(Tokenized::Literal(1.0)),
-                    flex_shrink: Some(Tokenized::Literal(1.0)),
-                    ..Default::default()
-                }) {
-                    text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_NORMAL)), ..Default::default() }) { label.to_string() }
-                    text(style = small(theme::TEXT_MUTED)) { about.to_string() }
-                }
-                {
-                    crate::controls::toggle(on, can_edit, move || {
-                        let now = draft.get();
-                        draft.set(if now.contains(flag) { now.minus(flag) } else { now.union(flag) });
-                    })
-                }
-            }
-            if !warn.is_empty() {
-                text(style = small(theme::WARNING)) { warn.to_string() }
-            }
-        }
-    }
-}
-
-/// One colour preset for a new role, ringed while it is the picked one.
-fn swatch(c: &'static str, color: Signal<String>) -> Element {
-    ui! {
-        view(style = move || {
-            let on = color.get() == c;
-            let ring = col(if on { theme::TEXT_STRONG } else { theme::BG_SECONDARY });
-            StyleRules {
-                width: Some(px(22.0)),
-                height: Some(px(22.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                border_top_width: Some(Tokenized::Literal(2.0)),
-                border_right_width: Some(Tokenized::Literal(2.0)),
-                border_bottom_width: Some(Tokenized::Literal(2.0)),
-                border_left_width: Some(Tokenized::Literal(2.0)),
-                border_top_color: Some(ring.clone()),
-                border_right_color: Some(ring.clone()),
-                border_bottom_color: Some(ring.clone()),
-                border_left_color: Some(ring),
-                ..radius(11.0)
-            }
-        }, test_id = swatch_id(c)) {
-            { dot(c, 14.0) }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                color.set(c.to_string());
-            }
-            TouchResponse::CONSUMED
-        })
-    }
-}
-
-pub fn roles_section(server_id: Option<i64>) -> Element {
-    let Some(sid) = server_id else {
-        return ui! { view {} };
-    };
-    let manage = crate::mentions::can(Permissions::MANAGE_ROLES);
-    let snap = crate::mentions::roles();
-    let roles: Signal<Vec<CustomRole>> = signal(snap.roles);
-    let everyone: Signal<Permissions> = signal(snap.everyone_permissions);
+/// A name and a colour, and the button that makes a role of them. The new role
+/// opens in the list.
+#[component]
+fn NewRole(#[prop(required)] page: Page) -> Element {
     let name = signal(String::new());
     let color = signal(String::new());
+    let busy = signal(false);
     let error = signal(String::new());
-    let selected: Signal<Option<Selected>> = signal(None);
-    // The permissions being edited, and whose they are.
-    let draft: Signal<Permissions> = signal(Permissions::NONE);
-    // Replies to these signals belong to this section's scope: tasks anchor
-    // on it, and if it is torn down mid-flight the callback is simply dropped.
-    // Handlers built per row take their own copy (ScopeAlive is Clone, not
-    // Copy).
-    let alive = runtime_core::ScopeAlive::current();
-    reload(sid, roles, everyone, alive.clone());
-
-    let cx = RolesCx { sid, manage, roles, everyone, selected, draft, error, alive: alive.clone() };
-    let render_list =
-        move |(list, everyone_perms, sel): &(Vec<CustomRole>, Permissions, Option<Selected>)| -> Element {
-            let (everyone_perms, sel) = (*everyone_perms, *sel);
-            let cx = cx.clone();
-            ui! {
-                view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(2.0)), ..Default::default() }) {
-                    for (i, r) in list.iter().enumerate(), key = r.id {
-                        { role_row(&cx, list, i, sel) }
-                    }
-                    { everyone_row(&cx, sel, everyone_perms) }
-                }
-            }
-        };
-    let list = ui! {
-        match (roles.get(), everyone.get(), selected.get(), crate::mentions::revision()) {
-            key => {{
-                // A role can change from outside this screen (another admin, the API): a live RolesChanged frame
-                // refetches the shared store and bumps its revision, so draw the store's copy, not this screen's
-                // own (loaded once, and after its own edits).
-                let (_, _, sel, _) = key;
-                let snap = crate::mentions::roles();
-                (render_list)(&(snap.roles, snap.everyone_permissions, *sel))
-            }},
+    let make = Press::from(move || {
+        if busy.get() {
+            return;
         }
-    };
-
-    let al_editor = alive.clone();
-    // The selected entry's permissions: one switch per flag, then Save.
-    let render_editor =
-        move |(sel, perms, list): &(Option<Selected>, Permissions, Vec<CustomRole>)| -> Element {
-            let Some(sel) = *sel else {
-                return ui! { view {} };
-            };
-            let (title, role, can_edit) = match sel {
-                Selected::Everyone => ("@everyone".to_string(), None, manage),
-                Selected::Role(id) => match list.iter().find(|r| r.id == id) {
-                    Some(r) => (r.name.clone(), Some(r.clone()), manage && editable(r.position)),
-                    None => return ui! { view {} },
-                },
-            };
-            let perms = *perms;
-            // @everyone can't be made an administrator.
-            let flags: Vec<(Permissions, &'static str, &'static str)> = Permissions::FLAGS
-                .iter()
-                .copied()
-                .filter(|(flag, ..)| !(sel == Selected::Everyone && *flag == Permissions::ADMINISTRATOR))
-                .collect();
-            let note = if can_edit {
-                String::new()
-            } else if !manage {
-                "You need Manage Roles to change these.".to_string()
-            } else {
-                "Only roles below your highest role can be edited.".to_string()
-            };
-            let note_el = (!note.is_empty()).then(|| ui! { text(style = small(theme::TEXT_MUTED)) { note } });
-            let al_save = al_editor.clone();
-            let save = crate::controls::button_view("Save Changes", crate::controls::ButtonKind::Primary, move || {
-                let perms = draft.get();
-                let role = role.clone();
-                let al = al_save.clone();
-                runtime_core::spawn_then_in(
-                    &al.clone(),
-                    async move {
-                        match role {
-                            Some(r) => crate::backend::update_role(r.id, r.name, r.color, r.mentionable, Some(perms))
-                            .await
-                            .map(|_| ()),
-                            None => crate::backend::set_everyone_permissions(sid, perms)
-                                .await
-                                .map(|_| ()),
-                        }
-                    },
-                    move |result| {
-                        match result {
-                            Ok(()) => {
-                                error.set(String::new());
-                                reload(sid, roles, everyone, al);
-                            }
-                            Err(e) => error.set(e),
-                        }
-                    },
-                );
-            });
-            let save_el = can_edit.then_some(save);
-            ui! {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Column),
-                    padding_top: Some(px(12.0)),
-                    padding_bottom: Some(px(12.0)),
-                    padding_left: Some(px(14.0)),
-                    padding_right: Some(px(14.0)),
-                    background: Some(col(theme::BG_SECONDARY)),
-                    ..radius(8.0)
-                }) {
-                    // Save sits by the title so it stays in view above the
-                    // long list.
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Row),
-                        align_items: Some(AlignItems::Center),
-                        gap: Some(px(12.0)),
-                        ..Default::default()
-                    }) {
-                        text(style = StyleRules {
-                            font_size: Some(px(16.0)),
-                            font_weight: Some(FontWeight::SemiBold),
-                            color: Some(col(theme::TEXT_STRONG)),
-                            flex_grow: Some(Tokenized::Literal(1.0)),
-                            ..Default::default()
-                        }) { format!("Permissions — {title}") }
-                        if let Some(b) = save_el {
-                            b
-                        }
-                    }
-                    if let Some(n) = note_el {
-                        n
-                    }
-                    for f in flags.iter(), key = f.0.0 {
-                        { permission_row(f.0, f.1, f.2, perms.contains(f.0), can_edit, draft) }
-                    }
-                }
+        busy.set(true);
+        error.set(String::new());
+        let asked = crate::backend::create_role(page.server, name.get(), color.get(), true);
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), asked, move |made| {
+            let here = busy.is_alive();
+            if here {
+                busy.set(false);
             }
-        };
-    let editor = ui! {
-        match (selected.get(), draft.get(), roles.get()) {
-            key => {{ (render_editor)(&key) }},
-        }
-    };
-
-    let create: Element = if manage {
-        let al_create = alive.clone();
-        ui! {
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(8.0)), margin_bottom: Some(px(8.0)), ..Default::default() }) {
-                view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), ..Default::default() }) {
-                    text_input(value = name, on_change = move |v: String| name.set(v), placeholder = "New role name", style = StyleRules {
-                       flex_grow: Some(Tokenized::Literal(1.0)),
-                       flex_shrink: Some(Tokenized::Literal(1.0)),
-                       min_width: Some(px(0.0)),
-                       ..crate::style_helpers::text_field_style()
-                    }, test_id = "role-create-name-input")
-                    view(style = StyleRules {
-                        height: Some(px(34.0)),
-                        padding_left: Some(px(14.0)),
-                        padding_right: Some(px(14.0)),
-                        align_items: Some(AlignItems::Center),
-                        justify_content: Some(JustifyContent::Center),
-                        background: Some(col(theme::ACCENT)),
-                        ..radius(8.0)
-                    }, test_id = "create-role") {
-                        text(style = StyleRules { font_size: Some(px(14.0)), font_weight: Some(FontWeight::SemiBold), color: Some(col(theme::TEXT_ON_ACCENT)), ..Default::default() }) { "Create".to_string() }
-                    }
-                    .on_touch(move |ev| {
-                        if ev.phase == TouchPhase::Ended {
-                            let al = al_create.clone();
-                            runtime_core::spawn_then_in(
-                                &al.clone(),
-                                crate::backend::create_role(sid, name.get(), color.get(), true),
-                                move |result| {
-                                    match result {
-                                        Ok(_) => {
-                                            name.set(String::new());
-                                            error.set(String::new());
-                                            reload(sid, roles, everyone, al);
-                                        }
-                                        Err(e) => error.set(e),
-                                    }
-                                },
-                            );
-                        }
-                        TouchResponse::CONSUMED
-                    })
+            match made {
+                Ok(role) if here => {
+                    name.set(String::new());
+                    page.open.set(Some(Selected::Role(role.id)));
                 }
-                view(style = StyleRules { flex_direction: Some(FlexDirection::Row), flex_wrap: Some(FlexWrap::Wrap), gap: Some(px(6.0)), ..Default::default() }) {
-                    for c in COLORS.iter(), key = *c {
-                        { swatch(c, color) }
-                    }
-                }
+                Ok(_) => {}
+                Err(why) if here => error.set(why),
+                Err(why) => crate::toast::failed(why),
             }
-        }
-    } else {
-        ui! { view {} }
+        });
+    });
+    let enter = make.clone();
+    let field = StyleRules {
+        flex_grow: Some(crate::avatar_chip::grow(1.0)),
+        flex_shrink: Some(crate::avatar_chip::grow(1.0)),
+        min_width: Some(px(0.0)),
+        ..text_field_style()
     };
-
     ui! {
-        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(16.0)), max_width: Some(px(660.0)), ..Default::default() }) {
-            text(style = small(theme::TEXT_MUTED)) {
-                "Roles colour names, can be @mentioned and grant permissions. Higher roles outrank lower ones. Select a role to see its permissions; give a member a role from their profile card.".to_string()
+        DialogPart(label = "New role", error = error) {
+            view(style = RoleTools()) {
+                text_input(
+                    value = name,
+                    on_change = move |typed: String| name.set(typed),
+                    placeholder = "New role name",
+                    style = field,
+                    test_id = "role-create-name-input",
+                )
+                    .a11y_label("New role name")
+                    .on_key_down(on_enter(move || enter.run()))
+                TextButton(test_id = "create-role", label = "Create", disabled = busy, on_press = make)
             }
-            { create }
-            { list }
-            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::DANGER)), ..Default::default() }) {
-                move || error.get()
+            RoleColors(picked = color, on_pick = Rc::new(move |picked: &str| color.set(picked.to_string())) as Rc<dyn Fn(&str)>)
+        }
+    }
+}
+
+/// The colours to pick from, `picked` among them marked.
+#[component]
+fn RoleColors(picked: String, #[prop(required)] on_pick: Rc<dyn Fn(&str)>) -> Element {
+    let picked = memo(move || picked.get());
+    ui! {
+        view(style = ChoiceRow()) {
+            for preset in COLORS.iter(), key = preset.2 {{
+                let (color, label, test_id) = *preset;
+                let on_pick = on_pick.clone();
+                ui! {
+                    ChoiceColor(
+                        test_id = test_id,
+                        label = label,
+                        color = tint(color, theme::TEXT_MUTED),
+                        chosen = rx!(picked.with(|picked| picked == color)),
+                        on_press = move || on_pick(color),
+                    )
+                }
+            }}
+        }
+        .a11y_role(Role::RadioGroup)
+    }
+}
+
+/// A role as the server has it, and as it was changed here.
+#[derive(Clone, Copy)]
+struct Edit {
+    stored: Signal<Draft>,
+    draft: Signal<Draft>,
+    /// Something is not saved.
+    changed: Memo<bool>,
+}
+
+impl Edit {
+    fn of(page: Page, which: Selected) -> Edit {
+        let now = memo(move || page.roles.with(|all| Draft::of(all, which)).unwrap_or_default());
+        let (stored, draft) = (signal(now.peek()), signal(now.peek()));
+        let edit = Edit { stored, draft, changed: memo(move || stored.get() != draft.with(Draft::trimmed)) };
+        // Somebody else may change the role too.
+        runtime_core::effect!({
+            let now = now.get();
+            untrack(move || edit.is_now(&stored.get(), now));
+        });
+        edit
+    }
+
+    fn change(&self, how: impl FnOnce(&Draft) -> Draft) {
+        self.draft.update(how);
+    }
+
+    /// The server has `now` in the place of `before`.
+    fn is_now(&self, before: &Draft, now: Draft) {
+        self.draft.update(|mine| mine.onto(before, &now));
+        self.stored.set(now);
+    }
+}
+
+/// A line of the list. A press opens what can be changed about the role under
+/// it, and a second one shuts it; what is not saved is kept.
+#[component]
+fn RoleLine(#[prop(required)] page: Page, #[prop(required)] which: Selected) -> Element {
+    let edit = Edit::of(page, which);
+    let mine = memo(move || page.roles.with(|all| refusal(all, which)).is_none());
+    let hovered = signal(false);
+    let chosen = memo(move || page.open.get() == Some(which));
+    let waits = memo(move || edit.changed.get() && !chosen.get());
+    let fill = rx!(look(chosen, hovered, RoleHeadFill::Open, RoleHeadFill::Lit, RoleHeadFill::Rest));
+    let color = move |plain| edit.stored.with(|role| tint(&role.color, plain));
+    let dot = move || StyleRules {
+        width: Some(px(DOT_PX)),
+        height: Some(px(DOT_PX)),
+        flex_shrink: Some(crate::avatar_chip::grow(0.0)),
+        background: Some(color(theme::TEXT_MUTED)),
+        ..rounded(DOT_PX / 2.0)
+    };
+    let said = move || StyleRules {
+        min_width: Some(px(0.0)),
+        max_lines: Some(1),
+        font_size: Some(px(NAME_PX)),
+        font_weight: Some(runtime_core::FontWeight::SemiBold),
+        color: Some(color(theme::TEXT_NORMAL)),
+        ..Default::default()
+    };
+    let name = move || match which {
+        Selected::Everyone => "@everyone".to_string(),
+        Selected::Role(_) => edit.stored.with(|role| role.name.clone()),
+    };
+    let content = vec![
+        icon(CHEVRON_RIGHT)
+            .data(move || if chosen.get() { CHEVRON_DOWN } else { CHEVRON_RIGHT })
+            .color(|| theme::live(theme::TEXT_MUTED))
+            .size(ARROW_PX)
+            .into_element(),
+        ui! { view(style = dot) {} },
+        ui! { text(style = said) { name } },
+    ];
+    let opener = pressable(content, move || {
+        page.open.update(|open| if *open == Some(which) { None } else { Some(which) });
+    })
+    .with_style(RoleOpener())
+    .test_id("role-line")
+    .a11y_state(move || if chosen.get() { AccessibilityTraits::EXPANDED } else { AccessibilityTraits::COLLAPSED })
+    .into_element();
+    ui! {
+        view(style = RoleBox()) {
+            view(style = RoleHead().fill(fill)) {
+                opener
+                if waits.get() {
+                    text(style = RoleNote().tone(RoleNoteTone::Unsaved)) { "unsaved" }
+                }
+                match which {
+                    Selected::Everyone => { text(style = RoleNote()) { "every member" } }
+                    Selected::Role(id) => {
+                        if mine.get() {
+                            RoleButtons(page = page, id = id)
+                        }
+                    }
+                }
             }
-            { editor }
+            .on_hover(move |over| hovered.set(over))
+            if chosen.get() {
+                RoleEditor(page = page, which = which, edit = edit)
+            }
+        }
+    }
+}
+
+#[component]
+fn RoleButtons(#[prop(required)] page: Page, #[prop(static)] id: i64) -> Element {
+    let me = memo(move || page.roles.with(|all| all.roles.iter().find(|role| role.id == id).cloned()));
+    let next = memo(move || page.roles.with(|all| around(&all.roles, id)));
+    let rises = memo(move || next.get().0.is_some_and(|(_, position)| reaches(position)));
+    let sinks = memo(move || next.get().1.is_some());
+    let place = move || me.with(|me| me.as_ref().map(|me| (me.id, me.position)));
+    let up = move || {
+        if let (Some(me), (Some(over), _)) = (place(), next.get()) {
+            change_places(page.moving, me, over);
+        }
+    };
+    let down = move || {
+        if let (Some(me), (_, Some(under))) = (place(), next.get()) {
+            change_places(page.moving, under, me);
+        }
+    };
+    let delete = move || {
+        let Some(role) = me.get() else { return };
+        let text = format!(
+            "Delete {}? Whoever has it loses its colour and what it lets them do, and this can't be undone.",
+            role.name,
+        );
+        crate::confirm::ask(Question::new("Delete Role", "Deleting…", text, move || crate::backend::delete_role(id)));
+    };
+    // Named after the role, so a test can reach one role's own buttons.
+    let slug = me.with(|me| me.as_ref().map(|me| role_slug(&me.name)).unwrap_or_default());
+    let named = |button: &str| -> &'static str { format!("role-{button}-{slug}").leak() };
+    let (up_id, down_id, delete_id) = (named("up"), named("down"), named("delete"));
+    ui! {
+        view(style = RoleTools()) {
+            if rises.get() {
+                IconButton(test_id = up_id, label = "Move Up", glyph = ARROW_UP, on_press = up)
+            } else {
+                view(style = RoleGap()) {}
+            }
+            if sinks.get() {
+                IconButton(test_id = down_id, label = "Move Down", glyph = ARROW_DOWN, on_press = down)
+            } else {
+                view(style = RoleGap()) {}
+            }
+            IconButton(test_id = delete_id, label = "Delete Role", glyph = TRASH_2, lit = theme::DANGER, on_press = delete)
+        }
+    }
+}
+
+/// What can be changed about `which`. Nothing is sent before "Save Changes".
+#[component]
+fn RoleEditor(
+    #[prop(required)] page: Page,
+    #[prop(required)] which: Selected,
+    #[prop(required)] edit: Edit,
+) -> Element {
+    let Edit { stored, draft, changed } = edit;
+    let refused = memo(move || page.roles.with(|all| refusal(all, which)));
+    let locked = memo(move || refused.get().is_some());
+    let busy = signal(false);
+    let error = signal(String::new());
+    // What the server said is about changes that may be taken back since.
+    runtime_core::effect!({
+        if !changed.get() {
+            error.set(String::new());
+        }
+    });
+
+    let reset = move || draft.set(stored.get());
+    let save = move || {
+        if busy.get() || !changed.get() {
+            return;
+        }
+        busy.set(true);
+        error.set(String::new());
+        let typed = draft.get();
+        let sent = typed.trimmed();
+        let writes = write(page.server, which, stored.get(), sent.clone());
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), writes, move |answer| {
+            let here = busy.is_alive();
+            if here {
+                busy.set(false);
+            }
+            match answer {
+                Ok(()) => {
+                    crate::toast::done("Changes saved");
+                    // The line outlives this card.
+                    if stored.is_alive() {
+                        edit.is_now(&typed, sent);
+                    }
+                }
+                Err(why) if here => error.set(why),
+                Err(why) => crate::toast::failed(why),
+            }
+        });
+    };
+
+    let is_role = which != Selected::Everyone;
+    let renames = memo(move || is_role && !locked.get());
+    // @everyone can't be made an administrator.
+    let flags: Vec<_> =
+        Permissions::FLAGS.into_iter().filter(|(flag, ..)| is_role || *flag != Permissions::ADMINISTRATOR).collect();
+    // The server takes no role with a permission that its author lacks.
+    let has_all = memo(|| Permissions::FLAGS.iter().all(|(flag, ..)| can(*flag)));
+    ui! {
+        view(style = RoleCard(), test_id = "role-editor") {
+            if locked.get() {
+                text(style = ChoiceAbout()) { move || refused.get().unwrap_or_default().to_string() }
+            }
+            if renames.get() {
+                RoleLook(edit = edit, on_enter = save)
+            }
+            if is_role {
+                SwitchRow(
+                    test_id = "role-hoist",
+                    label = "Display members separately",
+                    about = "They stand in a section of their own in the member list.",
+                    on = rx!(draft.with(|role| role.hoist)),
+                    disabled = locked,
+                    on_press = move || edit.change(|role| Draft { hoist: !role.hoist, ..role.clone() }),
+                )
+                SwitchRow(
+                    test_id = "role-mentionable",
+                    label = "Allow anyone to @mention this role",
+                    about = "Without this, only members who may mention @everyone can.",
+                    on = rx!(draft.with(|role| role.mentionable)),
+                    disabled = locked,
+                    on_press = move || edit.change(|role| Draft { mentionable: !role.mentionable, ..role.clone() }),
+                )
+            }
+            DialogPart(label = "Permissions") {
+                if !has_all.get() && !locked.get() {
+                    text(style = ChoiceAbout()) { "You can only give permissions that you have yourself." }
+                }
+                view(style = DialogList()) {
+                    for entry in flags.iter(), key = entry.1 {{
+                        let (flag, label, about) = *entry;
+                        let is_on = memo(move || draft.with(|role| role.has(flag)));
+                        let lacks = memo(move || !can(flag));
+                        let warning = rx!(if is_on.get() && lacks.get() && !locked.get() {
+                            Some("You don't have this permission. The role can only be saved without it.")
+                        } else if flag == Permissions::ADMINISTRATOR {
+                            Some("This grants every permission and overrides channel settings. Give it only to people you trust.")
+                        } else {
+                            None
+                        });
+                        ui! {
+                            SwitchRow(
+                                test_id = "role-permission",
+                                label = label,
+                                about = about,
+                                warning = warning,
+                                on = rx!(is_on.get() || draft.with(|role| role.comes_along(flag))),
+                                disabled = rx!(
+                                    locked.get() || lacks.get() && !is_on.get() || draft.with(|role| role.comes_along(flag))
+                                ),
+                                on_press = move || edit.change(|role| role.flipped(flag)),
+                            )
+                        }
+                    }}
+                }
+            }
+            if changed.get() {
+                UnsavedBar(error = error, busy = busy, on_reset = reset, on_save = save)
+            }
+        }
+    }
+}
+
+/// What a role is called and its colour.
+#[component]
+fn RoleLook(#[prop(required)] edit: Edit, #[prop(static)] on_enter: Press) -> Element {
+    let name = memo(move || edit.draft.with(|role| role.name.clone()));
+    let color = rx!(edit.draft.with(|role| role.color.clone()));
+    let recolor = move |picked: &str| edit.change(|role| Draft { color: picked.to_string(), ..role.clone() });
+    ui! {
+        view(style = DialogList()) {
+            DialogPart(label = "Role name") {
+                text_input(
+                    value = name,
+                    on_change = move |typed: String| edit.change(|role| Draft { name: typed, ..role.clone() }),
+                    placeholder = "Role name",
+                    style = text_field_style(),
+                    test_id = "role-name",
+                )
+                    .a11y_label("Role name")
+                    .on_key_down(crate::controls::on_enter(move || on_enter.run()))
+            }
+            DialogPart(label = "Role colour") {
+                RoleColors(picked = color, on_pick = Rc::new(recolor) as Rc<dyn Fn(&str)>)
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::role_slug;
+    use super::*;
+
+    fn role(id: i64, position: i64) -> CustomRole {
+        CustomRole {
+            id,
+            server_id: 1,
+            name: format!("role {id}"),
+            color: String::new(),
+            mentionable: false,
+            hoist: false,
+            position,
+            permissions: Permissions::NONE,
+        }
+    }
 
     #[test]
     fn role_slug_lowercases_and_collapses_runs_of_non_alphanumerics() {
@@ -674,21 +636,58 @@ mod tests {
     }
 
     #[test]
-    fn every_preset_colour_has_its_own_swatch_anchor() {
-        use super::{swatch_id, COLORS};
-        // The robot suite picks a preset by its anchor; each of the 11
-        // presets must map to a distinct id, and "" (no colour) is its own.
-        let mut seen: Vec<&str> = Vec::new();
-        for color in COLORS {
-            let id = swatch_id(color);
-            assert!(id != "role-swatch-other", "preset {color:?} fell through to the fallback");
-            assert!(!seen.contains(&id), "preset {color:?} shares {id}");
-            seen.push(id);
+    fn every_preset_colour_has_its_own_name_and_anchor() {
+        for (i, (color, label, test_id)) in COLORS.iter().enumerate() {
+            for (other, its_label, its_id) in &COLORS[i + 1..] {
+                assert!(color != other && label != its_label && test_id != its_id, "{label} and {its_label}");
+            }
         }
-        assert_eq!(seen.len(), COLORS.len());
-        assert_eq!(swatch_id(""), "role-swatch-none");
-        assert_eq!(swatch_id("#1abc9c"), "role-swatch-teal");
-        // A colour outside the presets (a custom theme's) gets the fallback.
-        assert_eq!(swatch_id("#123456"), "role-swatch-other");
+    }
+
+    #[test]
+    fn a_role_moves_between_its_neighbours() {
+        let roles = [role(7, 9), role(5, 4), role(6, 4)];
+        assert_eq!(around(&roles, 7), (None, Some((5, 4))));
+        assert_eq!(around(&roles, 5), (Some((7, 9)), Some((6, 4))));
+        assert_eq!(around(&roles, 6), (Some((5, 4)), None));
+        assert_eq!(around(&roles, 8), (None, None));
+
+        assert_eq!(swapped(4, 9), (9, 4));
+        // Two at one position: the one that goes up takes the place over it.
+        assert_eq!(swapped(4, 4), (5, 4));
+    }
+
+    #[test]
+    fn administrator_brings_every_permission_and_leaves_what_was_picked() {
+        let picked = Draft { permissions: Permissions::MANAGE_ROLES, ..Draft::default() };
+        let admin = picked.flipped(Permissions::ADMINISTRATOR);
+        assert!(admin.comes_along(Permissions::MANAGE_CHANNELS) && !admin.has(Permissions::MANAGE_CHANNELS));
+        assert!(!admin.comes_along(Permissions::ADMINISTRATOR));
+        assert_eq!(admin.flipped(Permissions::ADMINISTRATOR), picked);
+    }
+
+    #[test]
+    fn a_space_around_a_name_is_no_change() {
+        let role = Draft { name: "Crew".to_string(), ..Draft::default() };
+        let typed = Draft { name: " Crew ".to_string(), ..role.clone() };
+        assert_eq!(typed.trimmed(), role);
+    }
+
+    #[test]
+    fn a_draft_keeps_its_changes_and_follows_the_rest() {
+        let role = |name: &str, color: &str, permissions| Draft {
+            name: name.to_string(),
+            color: color.to_string(),
+            permissions,
+            ..Draft::default()
+        };
+        let (invite, kick) = (Permissions::CREATE_INVITE, Permissions::KICK_MEMBERS);
+        let before = role("Crew", "", Permissions::SPEAK.union(invite));
+        // Here the name was changed, Speak taken away and Kick given; somebody
+        // else gave it a colour, and Connect in the place of the invites.
+        let mine = role("Team", "", invite.union(kick));
+        let now = role("Crew", "#e74c3c", Permissions::SPEAK.union(Permissions::CONNECT));
+        assert_eq!(mine.onto(&before, &now), role("Team", "#e74c3c", kick.union(Permissions::CONNECT)));
+        assert_eq!(before.onto(&before, &now), now);
     }
 }

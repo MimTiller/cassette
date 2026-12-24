@@ -135,9 +135,9 @@ stored data goes through the API so it can have a reply.
 begin_upload(name, size, content_type, purpose) → Slot{id, put_url, content_type}
 PUT <put_url>                                    (presigned, ~10 min, send Content-Type)
 finish_upload(id, width?, height?)               → Attachment{url, …}
-send(..., attachments=[id])                      or set_avatar(id) / set_space_icon(space, id)
+send(..., attachments=[id])                      or set_avatar(id) / set_banner_picture(id) / set_space_icon(space, id)
 ```
-`purpose` is `message|avatar|icon`. Files are fetched at `Attachment.url`
+`purpose` is `message|avatar|banner|icon|emoji|sticker`. Files are fetched at `Attachment.url`
 (`/f/<key>` → short-lived signed redirect; the key is the capability).
 Maxes: `MAX_UPLOAD`, `MAX_IMAGE` (`srv.rs`); 60 uploads/min.
 
@@ -200,7 +200,7 @@ field for it); "adapt" = a call exists but shape or semantics differ.
 | `server_settings::set_server_icon` | `set_space_icon` | clean |
 | `server_settings::transfer_server_ownership` | `transfer_space` | clean |
 | `server_settings::create_channel` | `create_channel` | clean |
-| `server_settings::rename_channel` | `rename_channel` | clean |
+| `server_settings::rename_channel` | `update_channel` (`rename_channel` refuses a space's channel) | clean |
 | `server_settings::delete_channel` | `delete_channel` | clean |
 | (no RWND equivalent) | `order_channels`, `create_thread`, `set_archived`, `create_category`/`rename_category`/`delete_category` | idea-chat-only (threads, archives, categories in `Channel` model) |
 | `server_settings::add_member` | `join_space(code)` (needs invite) or none direct | **adapt** |
@@ -212,13 +212,14 @@ field for it); "adapt" = a call exists but shape or semantics differ.
 | `server_settings::mark_read` | `mark_read(channel,last_read)` + `Read` event | clean |
 | `server_settings::unread_counts` | none — compute from last-read ids client-side | **adapt** |
 | `invites::create_invite` | `create_invite(space,max_uses?,hours?)` | clean |
-| `invites::redeem_invite` | `invite_preview` + `join_space` pair | **adapt** (preview first, then join) |
+| `invites::redeem_invite` | `join_space` | **adapt** (answers the space's id only) |
 | `dms::start_dm` | `open_direct(with)` | clean |
 | `dms::send_dm_message` | `send(channel,body,…)` (a DM is a channel) | clean |
 | `dms::list_dm_messages` | `history(channel, Window)` | clean (paging via `Latest/Before/After/Around`, not `limit+offset`) |
 | `dms::create_group_dm` | `create_group(with,name)` | clean |
-| `dms::add_group_dm_member`/`remove_group_dm_member`/`rename_group_dm` | `add_to_group`/`leave_group`/`update_channel` | clean |
+| `dms::add_group_dm_member`/`remove_group_dm_member`/`rename_group_dm` | `add_to_group`/`leave_group`/`rename_channel` | clean |
 | `dms::list_dms` | snapshot (DM channels appear as channels) | **adapt** |
+| — (`DmsApi::close_dm`) | `close_conversation` + `ChannelRemoved` event | clean |
 | `friends::send_friend_request` | `add_friend(handle)` (mutual→friends; request state in `Relation`) | **adapt** |
 | `friends::accept_friend_request` | `accept_friend(other)` | clean |
 | `friends::decline_or_cancel` | `remove_relation(other)` | **adapt** (one verb for decline/cancel/unfriend) |

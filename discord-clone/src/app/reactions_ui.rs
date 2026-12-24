@@ -2,8 +2,13 @@
 //! Split out of `app.rs`; `use super::*` keeps app.rs's imports and shared
 //! colors/helpers in scope.
 
-use crate::theme;
+use crate::controls::CloseLayer;
+use crate::emoji_picker::EmojiSet;
+use crate::icon_button::{IconButton, IconButtonSize};
+use crate::picture::Picture;
 use super::*;
+use runtime_core::accessibility::AccessibilityTraits;
+use runtime_core::{pressable, IntoElement};
 
 // --- message reactions (mock session-local + live persisted/synced) --------
 // Per-message reaction state shared by BOTH the MOCK and the LIVE (gateway)
@@ -40,9 +45,9 @@ pub(super) type ReactionMap = HashMap<MessageKey, Vec<Reaction>>;
 /// and broadcast a `ReactionAdd` / `ReactionRemove` frame to every connected
 /// member (the caller's own echo included), so the pill map is updated in
 /// `gateway_incoming_effect` — never optimistically here. A rejected call
-/// leaves no UI change (no optimistic pill to roll back). Also closes the
-/// picker overlay when one was open for this message. MOCK rows never call
-/// this (they stay session-local demo state).
+/// leaves the pills as they are (no optimistic one to roll back) and says why
+/// in a toast. Also closes the picker overlay when one was open for this
+/// message. MOCK rows never call this (they stay session-local demo state).
 pub(super) fn request_live_reaction(
     key: MessageKey,
     emoji: String,
@@ -53,14 +58,17 @@ pub(super) fn request_live_reaction(
         MessageKey::Live { id } => id,
     };
     picker.set(None);
-    // Fire-and-forget: the pill isn't written here — the server broadcasts a
-    // ReactionAdd/ReactionRemove frame that gateway_incoming_effect applies.
-    // The request must outlive this row's handler, so it stays detached.
-    runtime_core::driver::spawn_detached(async move {
+    let request = async move {
         if remove {
-            let _ = crate::backend::remove_reaction(id, emoji).await;
+            crate::backend::remove_reaction(id, emoji).await
         } else {
-            let _ = crate::backend::add_reaction(id, emoji).await;
+            crate::backend::add_reaction(id, emoji).await
+        }
+    };
+    // The pill that was pressed may be gone when the answer comes.
+    runtime_core::spawn_then_in(&crate::app::shell_alive(), request, |answer| {
+        if let Err(why) = answer {
+            crate::toast::failed(why);
         }
     });
 }
@@ -110,17 +118,8 @@ pub(super) fn apply_reaction(
     changed
 }
 
-/// The reaction strip under one message row: existing reaction pills on the
-/// left, a spacer, and an "add reaction" button (the Lucide SMILE_PLUS glyph)
-/// on the right — the add button only appears when the message already has at
-/// least one reaction (Discord's behavior); a message with no reactions gets
-/// an empty zero-height strip so rows sit closer together. Tapping the add
-/// button opens the picker for this message; tapping a pill toggles the current user's reaction on it
-/// (increment + highlight, or decrement + un-highlight, dropping the pill at 0).
-/// Each clickable node is a `view(...)` builder with `.on_touch` chained on the
-/// builder inside `ui!` (the `ac_el` / composer-emoji-cell idiom) — `Element`
-/// itself has no `on_touch` method, so the handler must live on the builder,
-/// not on the returned `Element`.
+/// The reactions under a message, and a button to add another one. A message
+/// without reactions gets neither: the bar over a message offers the first.
 pub(super) fn reaction_area(
     key: MessageKey,
     reactions: Rc<RefCell<ReactionMap>>,
@@ -135,19 +134,26 @@ pub(super) fn reaction_area(
         return ui! { view(style = StyleRules { ..Default::default() }) {} };
     }
 
-    let add = picker;
-    let add_key = key;
-    let add_button = crate::mentions::can_here(discord_server::permissions::Permissions::ADD_REACTIONS).then(|| ui! {
-        view(style = crate::styles::AddReactionButton()) {
-            icon(SMILE_PLUS).color(|| theme::live(TEXT_MUTED)).size(15.0)
+    // The picker opens under the button.
+    let place: Ref<ViewHandle> = Ref::new();
+    let add = move || {
+        if let Some(button) = AnchorTarget::from(place).rect() {
+            crate::emoji_picker::set_anchor(button.x, button.y + button.height);
         }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                crate::emoji_picker::set_anchor(ev.window_position.x, ev.window_position.y);
-                add.set(Some(add_key));
-            }
-            TouchResponse::CONSUMED
-        })
+        picker.set(Some(key));
+    };
+    let add_button = crate::mentions::can_here(discord_server::permissions::Permissions::ADD_REACTIONS).then(|| ui! {
+        view {
+            IconButton(
+                test_id = "reaction-add",
+                label = "Add Reaction",
+                glyph = SMILE_PLUS,
+                size = IconButtonSize::Small,
+                round = true,
+                on_press = add,
+            )
+        }
+        .bind(place)
     });
 
     ui! {
@@ -155,7 +161,6 @@ pub(super) fn reaction_area(
             for (emoji, count, reacted) in list.iter(), key = emoji.to_string() {
                 { reaction_pill(emoji, *count, *reacted, key, picker) }
             }
-            view(style = crate::styles::Spacer()) {}
             if let Some(button) = add_button {
                 button
             }
@@ -169,40 +174,31 @@ pub(super) fn reaction_area(
 /// pills appear and disappear as reactions change.
 fn reaction_pill(emoji: &str, count: u32, reacted_by_me: bool, key: MessageKey, picker: Signal<Option<MessageKey>>) -> Element {
     let em = emoji.to_string();
-    let em_close = em.clone();
-    let face = match crate::custom_emoji::token_emoji(&em) {
-        Some(e) => ui! {
-            image(
-                src = crate::auth::media_url(e.image.clone()),
-                alt = format!(":{}:", e.name),
-                style = StyleRules {
-                    width: Some(px(18.0)),
-                    height: Some(px(18.0)),
-                    object_fit: Some(ObjectFit::Contain),
-                    ..Default::default()
-                },
-            )
-        },
-        None => ui! { text(style = crate::styles::ReactionEmoji()) { em.clone() } },
+    // The glyph, or the `:name:` of a server's own emoji.
+    let word = crate::custom_emoji::plain(&em);
+    let said = word.clone();
+    let face = ui! {
+        Picture(
+            test_id = "reaction-emoji",
+            src = crate::custom_emoji::token_emoji(&em).map(|e| e.image).unwrap_or_default(),
+            alt = word,
+            style = StyleRules {
+                width: Some(px(18.0)),
+                height: Some(px(18.0)),
+                object_fit: Some(ObjectFit::Contain),
+                ..Default::default()
+            },
+            instead = move || ui! { text(style = crate::styles::ReactionEmoji()) { said.clone() } },
+        )
     };
-    let cnt = count;
-    let will_remove = reacted_by_me;
     let reacted = if reacted_by_me { crate::styles::ReactionPillReacted::On } else { crate::styles::ReactionPillReacted::Off };
-    ui! {
-        view(style = crate::styles::ReactionPill().reacted(reacted), test_id = "reaction-pill") {
-            { face }
-            text(style = crate::styles::ReactionCount()) { cnt.to_string() }
-        }
-        .on_touch(move |ev| {
-            // LIVE row: route the tap through the backend RPC so the pill
-            // updates from the server's echo frame rather than an optimistic
-            // local mutation.
-            if ev.phase == TouchPhase::Ended {
-                request_live_reaction(key, em_close.clone(), will_remove, picker)
-            }
-            TouchResponse::CONSUMED
-        })
-    }
+    let content = vec![face, ui! { text(style = crate::styles::ReactionCount()) { count.to_string() } }];
+    // The pill follows from the server's echo, not from the press.
+    pressable(content, move || request_live_reaction(key, em.clone(), reacted_by_me, picker))
+        .with_style(crate::styles::ReactionPill().reacted(reacted))
+        .a11y_state(move || if reacted_by_me { AccessibilityTraits::PRESSED } else { AccessibilityTraits::UNPRESSED })
+        .test_id("reaction-pill")
+        .into_element()
 }
 
 /// The add-reaction picker: a full-window overlay (opaque backdrop + centered
@@ -258,11 +254,11 @@ pub(super) fn reaction_picker_overlay(
             // Transparent full-window layer (dismiss-on-outside-tap) with the
             // emoji picker card beside the button that opened it (centered
             // when no press was recorded); the chat stays visible behind it.
-            let backdrop_close = picker;
             let vp = viewport_size().get();
+            let (width, height) = (crate::picker_card::card_width(), crate::picker_card::CARD_H);
             let (card_left, card_top) = match crate::emoji_picker::anchor() {
-                Some(at) => crate::emoji_picker::place_card(at, 420.0, 440.0, vp.width, vp.height),
-                None => ((vp.width - 420.0) / 2.0, (vp.height - 440.0) / 2.0),
+                Some(at) => crate::emoji_picker::place_card(at, width, height, vp.width, vp.height),
+                None => ((vp.width - width) / 2.0, (vp.height - height) / 2.0),
             };
             ui! {
                 view(style = StyleRules {
@@ -274,24 +270,17 @@ pub(super) fn reaction_picker_overlay(
                     background: Some(col("transparent")),
                     ..Default::default()
                 }) {
+                    CloseLayer(on_press = move || picker.set(None))
                     view(style = StyleRules {
                         position: Some(Position::Absolute),
                         left: Some(px(card_left)),
                         top: Some(px(card_top)),
-                        background: Some(col(BG_ELEVATED)),
-                        overflow: Some(Overflow::Hidden),
-                        ..rounded(10.0)
+                        ..Default::default()
                     }) {
-                        EmojiPicker(on_pick = Some(pick_cb))
+                        EmojiPicker(on_pick = Some(pick_cb), set = EmojiSet::Reaction)
                     }
+                    .on_touch(|_| TouchResponse::CONSUMED)
                 }
-                .on_touch(move |ev| {
-                    // Tap on the backdrop (not a glyph) closes the picker.
-                    if ev.phase == TouchPhase::Ended {
-                        backdrop_close.set(None);
-                    }
-                    TouchResponse::CONSUMED
-                })
             }
         },
     )

@@ -1,30 +1,95 @@
-//! The channel permissions dialog: whether a channel is private, who can see
-//! it, and what @everyone, a role or a member may do there (allow, neutral or
-//! deny per channel-scoped permission). A channel's menu opens it for anyone
-//! with Manage Channels there; the server enforces the same rules.
+//! The channel permissions dialog: what a role may do in one channel where that
+//! differs from the server's settings. Each permission is allowed, denied or
+//! left as it is there. A channel's menu opens it for the owner and for
+//! administrators, whose rules the server takes.
+//!
+//! On a backend with private channels the dialog also has the switch for that
+//! and the list of who is let in, and @everyone and members beside the roles.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use discord_server::permissions::{Overwrite, Permissions, Rank, Target};
-use runtime_core::{
-    signal, ui, AlignItems, Element, FlexDirection, FlexWrap, FontWeight,
-    JustifyContent, Overflow, Position, Signal, StyleRules, Tokenized, TouchPhase, TouchResponse,
+use discord_server::server_roles::CustomRole;
+use icons_lucide::{CHECK, SLASH, X};
+use runtime_core::accessibility::{AccessibilityTraits, Role};
+use runtime_core::{component, icon, memo, pressable, rx, signal, ui, Element, IconData, IntoElement, Memo, Signal};
+
+use crate::app::mobile;
+use crate::choice::ChoiceChip;
+use crate::dialog::{Dialog, DialogPart, DialogSize};
+use crate::icon_button::IconButton;
+use crate::styles::{
+    ChoiceAbout, ChoiceName, ChoiceRow, ChoiceText, DialogList, DialogRow, DialogText, RuleButton, RuleButtonFill,
+    RuleButtonTall, RuleButtons, RuleLine,
 };
-
-use crate::style_helpers::{col, pct, px, rounded};
+use crate::switch_row::SwitchRow;
+use crate::text_button::{ButtonKind, ButtonSize, TextButton};
 use crate::theme;
+use crate::tooltip::Tooltip;
 
-/// The dialog's state, shared by [`open_for`] and [`dialog`].
+const GLYPH_PX: f32 = 16.0;
+const ABOUT: &str = "What it may do here where that differs from the server's settings.";
+
+/// The state of the dialog, which goes on without it: what was pressed last is
+/// still sent after it is closed.
 #[derive(Clone, Copy)]
 struct State {
-    /// The channel being edited and its name; `None` = closed.
+    /// The channel it is about and its name; `None` = closed.
     open: Signal<Option<(i64, String)>>,
-    overwrites: Signal<Vec<Overwrite>>,
-    /// Whose permissions the lower half edits.
-    selected: Signal<Target>,
-    /// The "Add role or member" picker is showing.
-    adding: Signal<bool>,
-    error: Signal<String>,
+    /// The channel's rules, with what was pressed and is on its way.
+    rules: Signal<Vec<Overwrite>>,
+    /// Whose rules are shown, once somebody was picked.
+    picked: Signal<Option<Target>>,
+    /// Changes and their channel. The first is sent once the one before it is
+    /// through: each holds all of its target's rules, so a later one that
+    /// arrived first would be undone.
+    waiting: Signal<Vec<(i64, Overwrite)>>,
+    sending: Signal<Option<(i64, Overwrite)>>,
+}
+
+impl State {
+    /// Read the rules of `channel` as they are now. What is on its way there
+    /// goes on top.
+    fn load(self, channel: i64) {
+        let read = crate::backend::channel_overwrites(channel);
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), read, move |answer| match answer {
+            Ok(rules) => {
+                let on_its_way = self.sending.get().into_iter().chain(self.waiting.get()).filter(|(at, _)| *at == channel);
+                self.rules.set(on_its_way.fold(rules, |rules, (_, rule)| with_rule(&rules, rule)));
+            }
+            Err(why) => crate::toast::failed(why),
+        });
+    }
+
+    /// Show `rule` and send it.
+    fn change(self, channel: i64, rule: Overwrite) {
+        self.rules.update(|rules| with_rule(rules, rule));
+        self.waiting.update(|waiting| {
+            let same = |(at, waits): &(i64, Overwrite)| *at == channel && waits.target == rule.target;
+            let mut waiting: Vec<_> = waiting.iter().filter(|&waits| !same(waits)).copied().collect();
+            waiting.push((channel, rule));
+            waiting
+        });
+    }
+
+    fn send_next(self) {
+        let next = self.waiting.with(|waiting| waiting.first().copied());
+        let (Some((channel, rule)), None) = (next, self.sending.get()) else { return };
+        self.sending.set(next);
+        self.waiting.update(|waiting| waiting[1..].to_vec());
+        let sent = crate::backend::set_channel_overwrite(channel, rule.target, rule.allow, rule.deny);
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), sent, move |answer| {
+            self.sending.set(None);
+            let Err(why) = answer else { return };
+            // What waits was made on top of what is refused.
+            self.waiting.update(|waiting| waiting.iter().filter(|(at, _)| *at != channel).copied().collect());
+            crate::toast::failed(why);
+            if self.open.with(|open| open.as_ref().is_some_and(|(id, _)| *id == channel)) {
+                self.load(channel);
+            }
+        });
+    }
 }
 
 thread_local! {
@@ -39,12 +104,13 @@ fn state() -> State {
 pub(crate) fn install() {
     let s = State {
         open: signal(None),
-        overwrites: signal(Vec::new()),
-        selected: signal(Target::Everyone),
-        adding: signal(false),
-        error: signal(String::new()),
+        rules: signal(Vec::new()),
+        picked: signal(None),
+        waiting: signal(Vec::new()),
+        sending: signal(None),
     };
     STATE.with(|c| c.set(Some(s)));
+    runtime_core::effect!({ s.send_next() });
 }
 
 /// The open/closed signal, for Escape (see `app::popups`).
@@ -52,474 +118,416 @@ pub(crate) fn open_signal() -> Signal<Option<(i64, String)>> {
     state().open
 }
 
-/// Open the dialog for `channel_id` and load its overwrites.
+/// Open the dialog for `channel_id`.
 pub(crate) fn open_for(channel_id: i64, name: String) {
     let s = state();
-    s.overwrites.set(Vec::new());
-    s.selected.set(Target::Everyone);
-    s.adding.set(false);
-    s.error.set(String::new());
+    s.rules.set(Vec::new());
+    s.picked.set(None);
     s.open.set(Some((channel_id, name)));
-    // The dialog's state is app-shell state: the RPC happens in the future,
-    // every write in the callback, anchored on the shell so a torn-down
-    // scope can't land a write on a freed slot.
-    runtime_core::spawn_then_in(
-        &crate::app::shell_alive(),
-        crate::backend::channel_overwrites(channel_id),
-        move |result| {
-            match result {
-                Ok(list) => s.overwrites.set(list),
-                Err(e) => s.error.set(e),
-            }
-        },
-    );
+    s.load(channel_id);
 }
 
-/// `target`'s allow and deny on the open channel.
-fn find(list: &[Overwrite], target: Target) -> (Permissions, Permissions) {
-    list.iter().find(|o| o.target == target).map_or((Permissions::NONE, Permissions::NONE), |o| (o.allow, o.deny))
-}
-
-async fn put(channel_id: i64, target: Target, allow: Permissions, deny: Permissions) -> Result<Vec<Overwrite>, String> {
-    crate::backend::set_channel_overwrite(channel_id, target, allow, deny).await
-}
-
-/// Save one target's overwrite and show the result.
-fn save(channel_id: i64, target: Target, allow: Permissions, deny: Permissions) {
+/// Something about a server or its channels changed, here or elsewhere: show the
+/// rules as they are now, unless the dialog's channel is gone.
+pub(crate) fn read_again() {
     let s = state();
-    // Shell state again: the RPC is the future, the writes its callback.
-    runtime_core::spawn_then_in(
-        &crate::app::shell_alive(),
-        put(channel_id, target, allow, deny),
-        move |result| {
-            match result {
-                Ok(list) => {
-                    s.error.set(String::new());
-                    s.overwrites.set(list);
-                }
-                Err(e) => s.error.set(e),
-            }
-        },
-    );
+    let Some((channel, _)) = s.open.get() else { return };
+    if crate::backend::channel_gone(channel) {
+        s.open.set(None);
+    } else {
+        s.load(channel);
+    }
 }
 
-/// Make the channel private or public. Going private first lets the acting
-/// user in by name, unless they are the owner or an administrator, so they
-/// don't lock themselves out.
-fn set_private(channel_id: i64, private: bool) {
-    let s = state();
-    let list = s.overwrites.get();
-    let (allow, deny) = find(&list, Target::Everyone);
-    let me = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
-    let let_me_in = private
-        && crate::mentions::my_rank() != Rank::Owner
-        && !crate::mentions::can(Permissions::ADMINISTRATOR);
-    let (my_allow, my_deny) = find(&list, Target::Member(me));
-    // Shell state: both RPCs happen in the future and every write in the
-    // callback, anchored on the shell so a torn-down scope drops the writes.
-    runtime_core::spawn_then_in(
-        &crate::app::shell_alive(),
-        async move {
-            let mut result = Ok(Vec::new());
-            if let_me_in {
-                result = put(channel_id, Target::Member(me), my_allow.union(Permissions::VIEW_CHANNEL), my_deny.minus(Permissions::VIEW_CHANNEL)).await;
-            }
-            if result.is_ok() {
-                let deny = if private { deny.union(Permissions::VIEW_CHANNEL) } else { deny.minus(Permissions::VIEW_CHANNEL) };
-                result = put(channel_id, Target::Everyone, allow.minus(Permissions::VIEW_CHANNEL), deny).await;
-            }
-            result
-        },
-        move |result| {
-            match result {
-                Ok(list) => {
-                    s.error.set(String::new());
-                    s.overwrites.set(list);
-                }
-                Err(e) => s.error.set(e),
-            }
-        },
-    );
+/// `target`'s rules: what it is allowed, and what it is denied.
+fn rules_of(rules: &[Overwrite], target: Target) -> Overwrite {
+    let known = rules.iter().find(|rule| rule.target == target).copied();
+    known.unwrap_or(Overwrite { target, allow: Permissions::NONE, deny: Permissions::NONE })
+}
+
+fn with_rule(rules: &[Overwrite], rule: Overwrite) -> Vec<Overwrite> {
+    let mut rules: Vec<_> = rules.iter().filter(|known| known.target != rule.target).copied().collect();
+    rules.push(rule);
+    rules
+}
+
+/// What a channel says about one permission.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Rule {
+    Deny,
+    AsServer,
+    Allow,
+}
+
+impl Rule {
+    /// The buttons of a permission: what each stands for, its name and test id.
+    const ALL: [(Rule, &'static str, &'static str, IconData); 3] = [
+        (Rule::Deny, "Deny", "rule-deny", X),
+        (Rule::AsServer, "As in the server", "rule-as-server", SLASH),
+        (Rule::Allow, "Allow", "rule-allow", CHECK),
+    ];
+
+    fn of(rules: &Overwrite, flag: Permissions) -> Rule {
+        if rules.allow.contains(flag) {
+            Rule::Allow
+        } else if rules.deny.contains(flag) {
+            Rule::Deny
+        } else {
+            Rule::AsServer
+        }
+    }
+
+    /// `rules` with this for `flag`.
+    fn put(self, flag: Permissions, rules: &Overwrite) -> Overwrite {
+        let (allow, deny) = (rules.allow.minus(flag), rules.deny.minus(flag));
+        let (allow, deny) = match self {
+            Rule::Deny => (allow, deny.union(flag)),
+            Rule::AsServer => (allow, deny),
+            Rule::Allow => (allow.union(flag), deny),
+        };
+        Overwrite { allow, deny, ..*rules }
+    }
+
+    fn fill(self) -> RuleButtonFill {
+        match self {
+            Rule::Deny => RuleButtonFill::Deny,
+            Rule::AsServer => RuleButtonFill::AsServer,
+            Rule::Allow => RuleButtonFill::Allow,
+        }
+    }
+}
+
+/// Whose rules can be set, the ones that have some first: the server's `roles`,
+/// and with `everybody` @everyone and the members named in `rules` too.
+fn targets(everybody: bool, rules: &[Overwrite], roles: &[CustomRole]) -> Vec<Target> {
+    let roles = roles.iter().map(|role| Target::Role(role.id));
+    if !everybody {
+        return roles.collect();
+    }
+    let mut targets = vec![Target::Everyone];
+    for target in rules.iter().map(|rule| rule.target).chain(roles) {
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+/// Tells the lines of a list of targets apart.
+fn key_of(target: Target) -> i64 {
+    target.db_parts().1
+}
+
+fn role(target: Target) -> Option<CustomRole> {
+    let Target::Role(id) = target else { return None };
+    crate::mentions::revision();
+    crate::mentions::roles().roles.into_iter().find(|role| role.id == id)
 }
 
 /// A role's or member's name for the dialog.
 fn target_name(target: Target) -> String {
     match target {
         Target::Everyone => "@everyone".to_string(),
-        Target::Role(id) => crate::mentions::roles()
-            .roles
-            .iter()
-            .find(|r| r.id == id)
-            .map(|r| r.name.clone())
-            .unwrap_or_else(|| "(deleted role)".to_string()),
-        Target::Member(id) => crate::mentions::username_of(id)
-            .map(|u| crate::auth::shown_name(&u))
-            .unwrap_or_else(|| format!("user {id}")),
-    }
-}
-
-fn small(color: &'static str) -> StyleRules {
-    StyleRules { font_size: Some(px(12.0)), color: Some(col(color)), ..Default::default() }
-}
-
-fn heading(label: &str) -> Element {
-    let label = label.to_string();
-    ui! {
-        text(style = StyleRules {
-            font_size: Some(px(12.0)),
-            font_weight: Some(FontWeight::Bold),
-            color: Some(col(theme::TEXT_MUTED)),
-            margin_top: Some(px(8.0)),
-            ..Default::default()
-        }) { label }
-    }
-}
-
-/// A row in the "who can access" list: the name and an × that removes the
-/// target from the allowed set.
-fn access_row(channel_id: i64, list: &[Overwrite], t: Target) -> Element {
-    let (a, d) = find(list, t);
-    let label = target_name(t);
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            height: Some(px(32.0)),
-            ..Default::default()
-        }) {
-            text(style = StyleRules {
-                font_size: Some(px(14.0)),
-                color: Some(col(theme::TEXT_NORMAL)),
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                ..Default::default()
-            }) { label }
-            view(style = StyleRules {
-                width: Some(px(24.0)),
-                height: Some(px(24.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                ..Default::default()
-            }) {
-                text(style = StyleRules { font_size: Some(px(16.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { "×".to_string() }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    save(channel_id, t, a.minus(Permissions::VIEW_CHANNEL), d);
-                }
-                TouchResponse::CONSUMED
-            })
+        Target::Role(_) => role(target).map_or_else(|| "(deleted role)".to_string(), |role| role.name),
+        Target::Member(id) => {
+            crate::mentions::username_of(id).map_or_else(|| format!("user {id}"), |user| crate::auth::shown_name(&user))
         }
     }
 }
 
-/// A small tappable pill; `on` fills it with the accent.
-fn chip(label: String, on: bool, on_tap: impl Fn() + 'static) -> Element {
-    ui! {
-        view(style = StyleRules {
-            height: Some(px(28.0)),
-            padding_left: Some(px(10.0)),
-            padding_right: Some(px(10.0)),
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(6.0)),
-            background: Some(col(if on { theme::ACCENT } else { theme::BG_TERTIARY })),
-            ..rounded(14.0)
-        }) {
-            text(style = StyleRules {
-                font_size: Some(px(13.0)),
-                color: Some(col(if on { theme::TEXT_ON_ACCENT } else { theme::TEXT_NORMAL })),
-                ..Default::default()
-            }) { label }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_tap();
-            }
-            TouchResponse::CONSUMED
-        })
+/// Why nothing can be changed for `target`, if it can't.
+fn refusal(target: Target) -> Option<&'static str> {
+    let role = role(target)?;
+    if role.permissions.contains(Permissions::ADMINISTRATOR) {
+        Some("This role has Administrator, which allows everything in every channel.")
+    } else {
+        (!crate::mentions::reaches(role.position)).then_some("Only roles below your highest role can be changed.")
     }
 }
 
-/// One channel-scoped permission with its three-way control.
-fn flag_row(channel_id: i64, target: Target, flag: Permissions, name: &str, about: &str, allow: Permissions, deny: Permissions) -> Element {
-    let state = if allow.contains(flag) { 2 } else if deny.contains(flag) { 0 } else { 1 };
-    let button = move |which: u8, glyph: &'static str, fill: &'static str| {
-        let on = state == which;
-        ui! {
-            view(style = StyleRules {
-                width: Some(px(30.0)),
-                height: Some(px(26.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                background: Some(col(if on { fill } else { theme::BG_TERTIARY })),
-                ..rounded(4.0)
-            }) {
-                text(style = StyleRules {
-                    font_size: Some(px(14.0)),
-                    font_weight: Some(FontWeight::Bold),
-                    color: Some(col(if on { theme::TEXT_ON_ACCENT } else { theme::TEXT_MUTED })),
-                    ..Default::default()
-                }) { glyph.to_string() }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended && !on {
-                    let (a, d) = match which {
-                        0 => (allow.minus(flag), deny.union(flag)),
-                        2 => (allow.union(flag), deny.minus(flag)),
-                        _ => (allow.minus(flag), deny.minus(flag)),
-                    };
-                    save(channel_id, target, a, d);
-                }
-                TouchResponse::CONSUMED
-            })
-        }
-    };
-    let (name, about) = (name.to_string(), about.to_string());
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(12.0)),
-            padding_top: Some(px(6.0)),
-            padding_bottom: Some(px(6.0)),
-            ..Default::default()
-        }) {
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Column),
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                flex_shrink: Some(Tokenized::Literal(1.0)),
-                ..Default::default()
-            }) {
-                text(style = StyleRules {
-                    font_size: Some(px(14.0)),
-                    color: Some(col(theme::TEXT_NORMAL)),
-                    ..Default::default()
-                }) { name }
-                text(style = small(theme::TEXT_MUTED)) { about }
-            }
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                gap: Some(px(2.0)),
-                flex_shrink: Some(Tokenized::Literal(0.0)),
-                ..Default::default()
-            }) {
-                { button(0, "✕", theme::DANGER) }
-                { button(1, "/", theme::BUTTON_SECONDARY) }
-                { button(2, "✓", theme::SUCCESS) }
-            }
-        }
-    }
-}
-
-/// The dialog, built once by `app_shell`; collapsed while closed.
+/// The dialog, in the page while it is open for a channel.
 pub(crate) fn dialog() -> Element {
-    let s = state();
-    let render =
-        move |key: &(Option<(i64, String)>, Vec<Overwrite>, Target, bool, String)| -> Element {
-            let (open, list, selected, adding, error) = key;
-            let Some((cid, name)) = open.clone() else {
-                return ui! { view {} };
-            };
-            let (selected, adding) = (*selected, *adding);
-            let (_, everyone_deny) = find(list, Target::Everyone);
-            let private = everyone_deny.contains(Permissions::VIEW_CHANNEL);
+    let open = state().open;
+    ui! {
+        match open.get() {
+            None => {},
+            Some((channel, name)) => { ChannelPermissions(channel = *channel, name = name.clone()) },
+        }
+    }
+}
 
-            // Private switch.
-            let private_row = ui! {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Row),
-                    align_items: Some(AlignItems::Center),
-                    gap: Some(px(12.0)),
-                    ..Default::default()
-                }) {
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Column),
-                        flex_grow: Some(Tokenized::Literal(1.0)),
-                        flex_shrink: Some(Tokenized::Literal(1.0)),
-                        ..Default::default()
-                    }) {
-                        text(style = StyleRules {
-                            font_size: Some(px(15.0)),
-                            font_weight: Some(FontWeight::SemiBold),
-                            color: Some(col(theme::TEXT_STRONG)),
-                            ..Default::default()
-                        }) { "Private channel".to_string() }
-                        text(style = small(theme::TEXT_MUTED)) {
-                            "Only the roles and members you choose can see it.".to_string()
-                        }
-                    }
-                    { crate::controls::toggle(private, true, move || set_private(cid, !private)) }
-                }
-            };
-
-            // Who can access: roles and members let in by name.
-            let access: Vec<Target> = list
-                .iter()
-                .filter(|o| o.target != Target::Everyone && o.allow.contains(Permissions::VIEW_CHANNEL))
-                .map(|o| o.target)
-                .collect();
-            let access_el = if private {
-                let picker: Vec<Element> = if adding {
-                    let roles = crate::mentions::roles().roles.into_iter().map(|r| Target::Role(r.id));
-                    let members = crate::mentions::member_ids().into_iter().map(Target::Member);
-                    roles
-                        .chain(members)
-                        .filter(|t| !access.contains(t))
-                        .map(|t| {
-                            let (a, d) = find(list, t);
-                            chip(format!("+ {}", target_name(t)), false, move || {
-                                state().adding.set(false);
-                                save(cid, t, a.union(Permissions::VIEW_CHANNEL), d.minus(Permissions::VIEW_CHANNEL));
-                            })
-                        })
-                        .collect()
-                } else {
-                    vec![chip("Add role or member".to_string(), false, move || state().adding.set(true))]
-                };
-                ui! {
-                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-                        { heading("WHO CAN ACCESS THIS CHANNEL") }
-                        for t in access.iter(), key = target_name(*t) {
-                            { access_row(cid, list, *t) }
-                        }
-                        view(style = StyleRules {
-                            flex_direction: Some(FlexDirection::Row),
-                            flex_wrap: Some(FlexWrap::Wrap),
-                            gap: Some(px(6.0)),
-                            margin_top: Some(px(4.0)),
-                            ..Default::default()
-                        }) { picker }
-                    }
+#[component]
+fn ChannelPermissions(#[prop(static)] channel: i64, #[prop(static)] name: String) -> Element {
+    let State { open, rules, picked, .. } = state();
+    let everybody = crate::backend::capabilities().private_channels;
+    let all = memo(move || {
+        crate::mentions::revision();
+        rules.with(|rules| targets(everybody, rules, &crate::mentions::roles().roles))
+    });
+    // The first that can be changed, until one is picked.
+    let shown = memo(move || {
+        all.with(|all| {
+            let picked = picked.get().filter(|picked| all.contains(picked));
+            let open_to_change = || all.iter().find(|target| refusal(**target).is_none()).copied();
+            picked.or_else(open_to_change).or_else(|| all.first().copied())
+        })
+    });
+    let refused = memo(move || shown.get().and_then(refusal));
+    let flags: Vec<_> =
+        Permissions::FLAGS.into_iter().filter(|(flag, ..)| Permissions::CHANNEL_SCOPED.contains(*flag)).collect();
+    ui! {
+        Dialog(
+            test_id = "channel-permissions",
+            title = "Channel Permissions",
+            about = format!("#{name}"),
+            size = DialogSize::Wide,
+            on_close = move || open.set(None),
+        ) {
+            if everybody {
+                PrivateChannel(channel = channel)
+            }
+            if shown.get().is_none() {
+                text(style = DialogText()) {
+                    "This server has no roles yet. They are made in its settings, on the page Roles."
                 }
             } else {
-                ui! { view {} }
-            };
-
-            // Whose permissions to edit: @everyone, then everyone with an
-            // overwrite, then every other role.
-            let mut targets = vec![Target::Everyone];
-            for o in list {
-                if !targets.contains(&o.target) {
-                    targets.push(o.target);
-                }
-            }
-            for r in crate::mentions::roles().roles {
-                if !targets.contains(&Target::Role(r.id)) {
-                    targets.push(Target::Role(r.id));
-                }
-            }
-            let target_chips: Vec<Element> = targets
-                .iter()
-                .map(|&t| chip(target_name(t), t == selected, move || state().selected.set(t)))
-                .collect();
-            let (allow, deny) = find(list, selected);
-            let flag_rows: Vec<Element> = Permissions::FLAGS
-                .iter()
-                .filter(|(flag, ..)| Permissions::CHANNEL_SCOPED.contains(*flag))
-                .map(|(flag, name, about)| flag_row(cid, selected, *flag, name, about, allow, deny))
-                .collect();
-
-            let close = s.open;
-            let title = format!("#{name}");
-            let error = error.clone();
-            ui! {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Column),
-                    gap: Some(px(10.0)),
-                    padding_top: Some(px(20.0)),
-                    padding_bottom: Some(px(20.0)),
-                    padding_left: Some(px(20.0)),
-                    padding_right: Some(px(20.0)),
-                    ..Default::default()
-                }) {
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Row),
-                        align_items: Some(AlignItems::Center),
-                        ..Default::default()
-                    }) {
-                        view(style = StyleRules {
-                            flex_direction: Some(FlexDirection::Column),
-                            flex_grow: Some(Tokenized::Literal(1.0)),
-                            ..Default::default()
-                        }) {
-                            text(style = StyleRules {
-                                font_size: Some(px(20.0)),
-                                font_weight: Some(FontWeight::SemiBold),
-                                color: Some(col(theme::TEXT_STRONG)),
-                                ..Default::default()
-                            }) { "Channel Permissions".to_string() }
-                            text(style = small(theme::TEXT_MUTED)) { title }
+                view(style = DialogList()) {
+                    DialogPart(label = "Role") {
+                        view(style = ChoiceRow()) {
+                            for target in all, key = key_of(target) {
+                                ChoiceChip(
+                                    test_id = "rules-of",
+                                    label = rx!(target_name(target)),
+                                    chosen = rx!(shown.get() == Some(target)),
+                                    on_press = move || picked.set(Some(target)),
+                                )
+                            }
                         }
-                        view {
-                            text(style = StyleRules { font_size: Some(px(20.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { "✕".to_string() }
-                        }
-                        .on_touch(move |ev| {
-                                if ev.phase == TouchPhase::Ended {
-                                    close.set(None);
-                                }
-                                TouchResponse::CONSUMED
-                            })
+                        .a11y_role(Role::RadioGroup)
+                        text(style = ChoiceAbout()) { move || refused.get().unwrap_or(ABOUT).to_string() }
                     }
-                    { private_row }
-                    { access_el }
-                    { heading("PERMISSIONS") }
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Row),
-                        flex_wrap: Some(FlexWrap::Wrap),
-                        gap: Some(px(6.0)),
-                        ..Default::default()
-                    }) { target_chips }
-                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) { flag_rows }
-                    text(style = small(theme::DANGER)) { error }
+                    DialogPart(label = "Permissions") {
+                        for entry in flags.iter(), key = entry.1 {{
+                            let (flag, name, about) = *entry;
+                            let set = move |rule: Rule| {
+                                if let Some(target) = shown.get() {
+                                    state().change(channel, rules.with(|rules| rule.put(flag, &rules_of(rules, target))));
+                                }
+                            };
+                            ui! {
+                                PermissionLine(
+                                    name = name,
+                                    about = about,
+                                    rule = memo(move || shown.get().map_or(Rule::AsServer, |target| {
+                                        rules.with(|rules| Rule::of(&rules_of(rules, target), flag))
+                                    })),
+                                    locked = memo(move || refused.get().is_some()),
+                                    on_pick = Rc::new(set) as Rc<dyn Fn(Rule)>,
+                                )
+                            }
+                        }}
+                    }
                 }
             }
-        };
-
-    let body = ui! {
-        match (s.open.get(), s.overwrites.get(), s.selected.get(), s.adding.get(), s.error.get()) {
-            key => {{ (render)(&key) }},
         }
-    };
+    }
+}
 
-    let open = s.open;
-    let card = ui! {
-        view(style = StyleRules {
-            max_height: Some(pct(85.0)),
-            overflow: Some(Overflow::Hidden),
-            ..crate::style_helpers::modal_card(crate::app::mobile::fit_width(520.0))
-        }) {
-            scroll_view(style = StyleRules {
-                flex_grow: Some(Tokenized::Literal(1.0)),
-                ..Default::default()
-            }) {
-                { body }
+/// A permission, and the three buttons that say what goes for it here.
+#[component]
+fn PermissionLine(
+    #[prop(static)] name: &'static str,
+    #[prop(static)] about: &'static str,
+    #[prop(required)] rule: Memo<Rule>,
+    #[prop(required)] locked: Memo<bool>,
+    #[prop(required)] on_pick: Rc<dyn Fn(Rule)>,
+) -> Element {
+    ui! {
+        view(style = RuleLine()) {
+            view(style = ChoiceText()) {
+                text(style = ChoiceName()) { name }
+                text(style = ChoiceAbout()) { about }
             }
+            view(style = RuleButtons()) {
+                for button in Rule::ALL.iter(), key = button.1 {{
+                    let (stands_for, label, test_id, glyph) = *button;
+                    let on_pick = on_pick.clone();
+                    let chosen = memo(move || rule.get() == stands_for);
+                    let tint = move || {
+                        theme::live(if !chosen.get() {
+                            theme::TEXT_MUTED
+                        } else if stands_for == Rule::AsServer {
+                            theme::TEXT_STRONG
+                        } else {
+                            theme::TEXT_ON_ACCENT
+                        })
+                    };
+                    let fill = rx!(if chosen.get() { stands_for.fill() } else { RuleButtonFill::Rest });
+                    let tall = rx!(if mobile::is_phone() { RuleButtonTall::Yes } else { RuleButtonTall::No });
+                    let face = pressable(vec![icon(glyph).color(tint).size(GLYPH_PX).into_element()], move || {
+                        if !chosen.get() {
+                            on_pick(stands_for);
+                        }
+                    })
+                    .disabled(move || locked.get())
+                    .with_style(RuleButton().fill(fill).tall(tall))
+                    .test_id(test_id)
+                    .a11y_label(label)
+                    .a11y_role(Role::RadioButton)
+                    .a11y_state(move || if chosen.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() })
+                    .into_element();
+                    ui! { Tooltip(label = label) { face } }
+                }}
+            }
+            .a11y_role(Role::RadioGroup)
+            .a11y_label(name)
         }
-        .on_touch(|_| TouchResponse::CONSUMED)
+    }
+}
+
+/// The switch that makes the channel private, and who is let in while it is.
+#[component]
+fn PrivateChannel(#[prop(static)] channel: i64) -> Element {
+    let s = state();
+    let adding = signal(false);
+    let private = memo(move || {
+        s.rules.with(|rules| rules_of(rules, Target::Everyone).deny.contains(Permissions::VIEW_CHANNEL))
+    });
+    let inside = memo(move || {
+        s.rules.with(|rules| {
+            let let_in = |rule: &&Overwrite| {
+                rule.target != Target::Everyone && rule.allow.contains(Permissions::VIEW_CHANNEL)
+            };
+            rules.iter().filter(let_in).map(|rule| rule.target).collect::<Vec<Target>>()
+        })
+    });
+    let outside = memo(move || {
+        crate::mentions::revision();
+        let roles = crate::mentions::roles().roles.into_iter().map(|role| Target::Role(role.id));
+        let members = crate::mentions::member_ids().into_iter().map(Target::Member);
+        roles.chain(members).filter(|target| inside.with(|inside| !inside.contains(target))).collect::<Vec<Target>>()
+    });
+    let see = move |target: Target, rule: Rule| {
+        s.change(channel, s.rules.with(|rules| rule.put(Permissions::VIEW_CHANNEL, &rules_of(rules, target))));
+    };
+    let turn = move || {
+        if private.get() {
+            return see(Target::Everyone, Rule::AsServer);
+        }
+        // Whoever is no administrator is let in by name first, or they would
+        // lock themselves out.
+        if crate::mentions::my_rank() != Rank::Owner && !crate::mentions::can(Permissions::ADMINISTRATOR) {
+            let me = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
+            see(Target::Member(me), Rule::Allow);
+        }
+        see(Target::Everyone, Rule::Deny);
     };
     ui! {
-        view(style = move || {
-            let shown = open.get().is_some();
-            StyleRules {
-                position: Some(Position::Absolute),
-                left: Some(px(0.0)),
-                top: Some(px(0.0)),
-                width: Some(if shown { pct(100.0) } else { px(0.0) }),
-                height: Some(if shown { pct(100.0) } else { px(0.0) }),
-                background: Some(col(theme::OVERLAY)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                overflow: Some(Overflow::Hidden),
-                ..Default::default()
+        view(style = DialogList()) {
+            SwitchRow(
+                test_id = "channel-private",
+                label = "Private channel",
+                about = "Only the roles and members you choose can see it.",
+                on = private,
+                on_press = turn,
+            )
+            if private.get() {
+                DialogPart(label = "Who can access this channel") {
+                    for target in inside, key = key_of(target) {
+                        view(style = DialogRow()) {
+                            text(style = DialogText()) { move || target_name(target) }
+                            IconButton(
+                                test_id = "channel-access-remove",
+                                label = "Remove",
+                                glyph = X,
+                                on_press = move || see(target, Rule::AsServer),
+                            )
+                        }
+                    }
+                    if adding.get() {
+                        view(style = ChoiceRow()) {
+                            for target in outside, key = key_of(target) {
+                                TextButton(
+                                    test_id = "channel-access-target",
+                                    label = rx!(target_name(target)),
+                                    kind = ButtonKind::Secondary,
+                                    size = ButtonSize::Small,
+                                    on_press = move || {
+                                        adding.set(false);
+                                        see(target, Rule::Allow);
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        view(style = ChoiceRow()) {
+                            TextButton(
+                                test_id = "channel-access-add",
+                                label = "Add role or member",
+                                kind = ButtonKind::Secondary,
+                                size = ButtonSize::Small,
+                                on_press = move || adding.set(true),
+                            )
+                        }
+                    }
+                }
             }
-        }) {
-            { card }
         }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                open.set(None);
-            }
-            TouchResponse::CONSUMED
-        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEND: Permissions = Permissions::SEND_MESSAGES;
+    const REACT: Permissions = Permissions::ADD_REACTIONS;
+
+    fn overwrite(target: Target, allow: Permissions, deny: Permissions) -> Overwrite {
+        Overwrite { target, allow, deny }
+    }
+
+    #[test]
+    fn a_permission_is_allowed_denied_or_left_to_the_server() {
+        let start = overwrite(Target::Role(7), SEND, REACT);
+        assert_eq!(Rule::of(&start, SEND), Rule::Allow);
+        assert_eq!(Rule::of(&start, REACT), Rule::Deny);
+        assert_eq!(Rule::of(&start, Permissions::VIEW_CHANNEL), Rule::AsServer);
+        for (rule, ..) in Rule::ALL {
+            let changed = rule.put(SEND, &start);
+            assert_eq!(Rule::of(&changed, SEND), rule);
+            assert_eq!(Rule::of(&changed, REACT), Rule::Deny, "the others stay");
+        }
+    }
+
+    #[test]
+    fn a_rule_takes_the_place_of_the_one_before() {
+        let rules = [overwrite(Target::Role(7), SEND, REACT), overwrite(Target::Role(8), REACT, SEND)];
+        let changed = with_rule(&rules, overwrite(Target::Role(7), REACT, SEND));
+        assert_eq!(changed.len(), 2);
+        assert_eq!(rules_of(&changed, Target::Role(7)).allow, REACT);
+        assert_eq!(rules_of(&changed, Target::Role(8)), rules[1]);
+        assert_eq!(rules_of(&changed, Target::Role(9)).allow, Permissions::NONE);
+    }
+
+    #[test]
+    fn everyone_and_members_are_offered_only_where_they_can_have_rules() {
+        let role = |id| CustomRole {
+            id,
+            server_id: 1,
+            name: format!("role {id}"),
+            color: String::new(),
+            mentionable: false,
+            hoist: false,
+            position: id,
+            permissions: Permissions::NONE,
+        };
+        let roles = [role(8), role(7)];
+        let rules = [overwrite(Target::Member(3), SEND, REACT), overwrite(Target::Role(7), SEND, REACT)];
+        assert_eq!(targets(false, &rules, &roles), [Target::Role(8), Target::Role(7)]);
+        assert_eq!(
+            targets(true, &rules, &roles),
+            [Target::Everyone, Target::Member(3), Target::Role(7), Target::Role(8)],
+        );
     }
 }

@@ -276,11 +276,10 @@ pub fn create_server(app: &mut App, name: &str) {
     app.text("Add a Server").assert_visible();
     app.test_id("create-server-name-input").fill(&name);
     app.test_id("create-server-create").click();
-    app.text("general").assert_visible();
     app.text("lounge").assert_visible();
     app.set_timeout(WAIT);
-    app.text("general").click();
-    app.set_timeout(WAIT);
+    // Its #general opens by itself.
+    app.test_id("composer").assert_visible();
 }
 
 /// The chat database id (uuid) of the run's server named `name`.
@@ -296,22 +295,17 @@ pub fn channel_of(space: &str) -> String {
         q(space)))
 }
 
-/// Open A's invite overlay (perms re-armed first, the gap server.rs
-/// records), read the minted code off the card, and leave A on the channel.
+/// Make an invite in A's dialog (perms re-armed first, the gap server.rs
+/// records), read its code there, and leave A on the channel.
 pub fn mint_invite(app: &mut App) -> String {
     app.call_function("cassette.rearm_perms", json!({}));
     app.test_id("invite-live").assert_visible();
     app.test_id("invite-live").click();
-    app.test_id("live-invite-open").assert_visible();
-    app.test_id("live-invite-create").click();
-    app.test_id("invite-code-field").assert_visible();
-    let code = app.test_id("invite-code-field").state().value
-        .as_ref()
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    app.test_id("invite-create").click();
+    app.test_id("invite-code").assert_visible();
+    let code = app.test_id("invite-code").label().unwrap_or_default();
     assert!(!code.is_empty(), "minted an empty invite code");
-    app.test_id("invite-done").click();
+    app.test_id("invite-close").click();
     app.set_timeout(WAIT);
     code
 }
@@ -339,24 +333,23 @@ pub fn join_by_code(app: &mut App, code: &str) {
     app.text("Join a Server").assert_visible();
     app.test_id("join-server-code-input").fill(&code);
     app.test_id("join-server-join").click();
-    app.text("Joined!").assert_visible();
-    app.test_id("join-server-done").click();
     app.set_timeout(WAIT);
-    // Joining lands on the server with no channel selected (A's create_server picks #general; B has to as well),
-    // and without a channel there is no composer to send from.
-    app.text("general").assert_visible();
-    app.text("general").click();
-    app.set_timeout(WAIT);
+    // The dialog closes, and the server's #general opens by itself.
+    app.test_id("join-server").assert_hidden();
+    app.test_id("composer").assert_visible();
 }
 
-/// Send one message through the composer and wait for its row, retrying
-/// while the chat's send route throttles (messages.rs's filler loop does
-/// the same against RWND's limits).
+/// Send one message through the composer and wait for the server's copy of
+/// it: before that, the message shows in a row of its own (`msg-unsent`).
+/// Presses "Try again" while the chat's send route throttles.
 pub fn send(app: &mut App, body: &str) {
+    app.test_id("composer").fill(&body);
+    app.test_id("composer").press_key("Enter");
     let landed = eventually(60, move || {
-        app.test_id("composer").fill(&body);
-        app.test_id("composer").press_key("Enter");
-        eventually(8, || app.text(&body).count() > 0)
+        if app.test_id("unsent-retry").count() > 0 {
+            app.test_id("unsent-retry").click();
+        }
+        app.text(&body).within(Selector::test_id("msg-row")).count() > 0
     });
     assert!(landed, "the message never landed: {body}");
 }
@@ -564,8 +557,7 @@ fn a_edits_and_deletes_her_message_and_b_follows(_app: &mut App) {
     browser_a.app.text(edited).hover_native();
     browser_a.app.test_id("msg-more").click();
     browser_a.app.test_id("menu-delete-message").click();
-    browser_a.app.text("Delete this message?").assert_visible();
-    browser_a.app.test_id("confirm-delete").click();
+    browser_a.app.test_id("confirm-go").click();
     browser_a.app.text(edited).assert_hidden();
     browser_b.app.text(edited).assert_hidden();
     assert_eq!(rows_in_channel(&server, &format!("m.body like {}", q("the edited text%"))), "0",
@@ -586,7 +578,7 @@ fn b_reacts_to_as_message_and_a_sees_the_count(_app: &mut App) {
     // cell in the picker; A sees the reaction without reloading.
     browser_b.app.text(target).hover_native();
     browser_b.app.test_id("msg-react").click();
-    browser_b.app.test_id("emoji-cell").assert_visible();
+    browser_b.app.test_id("emoji-cell").nth(0).assert_visible();
     browser_b.app.test_id("emoji-cell").nth(0).click();
     browser_b.app.test_id("reaction-pill").assert_visible();
     shot(&mut browser_b.app, "chat-reaction-b");
@@ -621,9 +613,10 @@ fn a_opens_a_dm_with_b_that_delivers_to_both(_app: &mut App) {
     shot(&mut browser_a.app, "chat-dm-a");
 
     // The script's (i2): the DM message is stored (DM channels sit outside
-    // any space on this backend, so the body match names the DM row).
-    assert_eq!(db_row(&format!("select count(m.id) from messages m where m.body = {}",
-        q(dm))), "1", "the DM message is stored on the chat database");
+    // any space on this backend, so the body match names the DM row). It shows
+    // from the moment it is sent, so the row can come a little later.
+    let stored = || db_row(&format!("select count(m.id) from messages m where m.body = {}", q(dm)));
+    assert!(eventually(10, || stored() == "1"), "the DM message is not stored on the chat database");
 
     // (i3)/(i4): B's browser sees the conversation in their DM list with
     // A's message in it, live.
@@ -824,8 +817,7 @@ fn sharing_asks_for_resolution_and_frame_rate_first(_app: &mut App) {
     assert!(eventually(20, || !device().is_empty()), "the browser registered no call device");
     browser.app.test_id("live-voice-row").click();
     assert!(eventually(30, || browser.app.text("Voice Connected").count() > 0), "the join never finished");
-    // The user panel's share button opens the dialog (nothing is shared yet).
-    browser.app.test_id("user-video").click();
+    // The share button above the user panel opens the dialog (nothing is shared yet).
     browser.app.test_id("user-share").click();
     assert!(eventually(10, || browser.app.text("Share your screen").count() > 0), "the share button did not ask what to share at");
     for id in ["share-res-720", "share-res-1080", "share-fps-15", "share-fps-30", "share-fps-60", "share-go-live"] {
@@ -971,7 +963,6 @@ fn ui_tour_for_review(_app: &mut App) {
     std::thread::sleep(std::time::Duration::from_millis(800));
     shot(&mut ba.app, "tour-04-voice-stage");
 
-    ba.app.test_id("user-video").click();
     ba.app.test_id("user-share").click();
     let _ = eventually(10, || ba.app.text("Share your screen").count() > 0);
     shot(&mut ba.app, "tour-05-share-dialog");
@@ -1017,7 +1008,7 @@ fn a_text_file_attachment_shows_as_a_card_in_both_browsers(_app: &mut App) {
 
     // 1. Staging: any type is accepted and a non-image shows as a file card with its name (the mime is guessed from ".txt").
     browser_a.app.call_function("attach.stage", json!({"mime": "application/octet-stream", "data_b64": "aGVsbG8gZnJvbSBhIGZpbGU=", "filename": "staged.txt"}));
-    assert!(eventually(10, || browser_a.app.test_id("file-chip").count() > 0), "the staged file did not show as a file card on the composer strip");
+    assert!(eventually(10, || browser_a.app.test_id("composer-staged").count() > 0), "the staged file did not show as a card in the message box");
     browser_a.app.text("staged.txt").assert_visible();
     shot(&mut browser_a.app, "chat-file-staged");
 
@@ -1440,15 +1431,18 @@ fn scrolling_back_pulls_earlier_pages_of_a_busy_channel(_app: &mut App) {
     again.app.text("filler 60").assert_visible();
 
     // Reading up to the top of the loaded window mounts the "Load earlier
-    // messages" pill (load_earlier_button); tapping it pulls one more
-    // history page, so the very first row comes onto the screen.
+    // messages" button (MissingMessages); tapping it pulls one more history
+    // page. What was on the screen stays there, and the very first row is
+    // above it.
     again.app.test_id("msg-scroll").scroll_to(0.0, 0.0);
     again.app.text("Load earlier messages").assert_visible();
     shot(&mut again.app, "chat-scrollback-pill");
     again.app.text("Load earlier messages").click();
-    assert!(eventually(15, || again.app.text("filler 1").count() > 0),
+    assert!(eventually(15, || again.app.test_id("load-earlier").count() == 0),
         "the earlier page never loaded");
-    again.app.text("filler 1").assert_in_viewport();
+    again.app.text("filler 11").assert_in_viewport();
+    again.app.test_id("msg-scroll").scroll_to(0.0, 0.0);
+    again.app.label("filler 1").assert_in_viewport();
     shot(&mut again.app, "chat-scrollback-loaded");
 }
 
@@ -2049,7 +2043,8 @@ fn a_nothing_level_hides_both_the_dot_and_the_mention_count(_app: &mut App) {
     browser_a.app.test_id("composer").fill(&quiet);
     browser_a.app.test_id("composer").press_key("Enter");
     browser_a.app.text("shows no mark").assert_visible();
-    assert_eq!(db_row(&format!("select count(m.id) from messages m where m.channel_id = {} and cardinality(m.mentions) > 0", q(&general))), "2", "both mentions are stored on the chat database");
+    let mentions = || db_row(&format!("select count(m.id) from messages m where m.channel_id = {} and cardinality(m.mentions) > 0", q(&general)));
+    assert!(eventually(10, || mentions() == "2"), "both mentions are not stored on the chat database");
     assert!(eventually(30, || browser_b.app.test_id("unread-side-pill").count() == 0
         && browser_b.app.test_id("unread-count-badge").count() == 0),
         "the nothing level painted a mark for the new mention");
@@ -2106,6 +2101,24 @@ fn a_timed_server_mute_shows_the_bell_and_clears_at_the_deadline(_app: &mut App)
 }
 
 #[robot_test(suites = idea_chat)]
+fn a_reload_opens_the_channel_that_was_open(_app: &mut App) {
+    // The channel is not the server's first one, which is where a start
+    // without a saved place goes.
+    let (a, _b) = crew();
+    let mut browser = open_chat_browser("chat-reload-place");
+    a.sign_chat_in(&mut browser.app);
+    create_server(&mut browser.app, &fresh_name("Reload Hq "));
+    let side = fresh_name("side");
+    add_text_channel(&mut browser.app, &side);
+    send(&mut browser.app, "still here after the reload");
+
+    browser.app.load_url(&chat_base());
+    assert!(eventually(20, || browser.app.text("still here after the reload").within(Selector::test_id("msg-row")).count() > 0),
+        "the reload did not open the channel again");
+    shot(&mut browser.app, "chat-reload-place");
+}
+
+#[robot_test(suites = idea_chat)]
 fn the_dialog_shows_the_saved_level_after_a_page_reload(_app: &mut App) {
     // A level written once is stored for the account, so a fresh page build
     // shows it picked in the dialog without the user choosing it again.
@@ -2121,8 +2134,8 @@ fn the_dialog_shows_the_saved_level_after_a_page_reload(_app: &mut App) {
 
     browser.app.load_url(&chat_base());
     assert!(eventually(20, || browser.app.text("Online").count() > 0), "the reload did not sign B in again");
-    // A reload returns to the landing state: the server's rail tile is
-    // restored but not selected, so click into it, then the saved channel.
+    // A press on the server's tile goes to its first channel, wherever the
+    // reload has started.
     assert!(eventually(20, || browser.app.test_id("rail-server").count() > 0),
         "the reload did not bring B back to her server");
     browser.app.test_id("rail-server").click();
@@ -2133,11 +2146,10 @@ fn the_dialog_shows_the_saved_level_after_a_page_reload(_app: &mut App) {
     browser.app.text("Notification Settings").click();
     browser.app.text("Notification Settings").assert_visible();
 
-    // The picked mark sits inside its option row, so read it as the row's
-    // descendant (`with_text` only matches the element's own label).
-    assert_eq!(browser.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-nothing"))).count(), 1,
+    // Only the picked option has a dot in its ring.
+    assert_eq!(browser.app.locate(Selector::test_id("choice-dot").within(Selector::test_id("notif-level-nothing"))).count(), 1,
         "the reload's dialog does not show the stored level as picked");
-    assert_eq!(browser.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-default"))).count(), 0,
+    assert_eq!(browser.app.locate(Selector::test_id("choice-dot").within(Selector::test_id("notif-level-default"))).count(), 0,
         "the reload's dialog still marks the inherited level");
     shot(&mut browser.app, "chat-saved-level-dialog");
 }
@@ -2165,11 +2177,11 @@ fn a_level_set_in_one_browser_shows_in_the_same_accounts_other_browser(_app: &mu
         app.test_id("live-channel-gear").click();
         app.text("Notification Settings").click();
     }
-    assert_eq!(browser2.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-default"))).count(), 1,
+    assert_eq!(browser2.app.locate(Selector::test_id("choice-dot").within(Selector::test_id("notif-level-default"))).count(), 1,
         "browser 2's dialog does not start on the inherited level");
 
     browser1.app.test_id("notif-level-nothing").click();
-    assert!(eventually(20, || browser2.app.locate(Selector::test_id("notif-mark").with_text("✓").within(Selector::test_id("notif-level-nothing"))).count() == 1),
+    assert!(eventually(20, || browser2.app.locate(Selector::test_id("choice-dot").within(Selector::test_id("notif-level-nothing"))).count() == 1),
         "the level set in browser 1 never reached browser 2's open dialog");
     shot(&mut browser2.app, "chat-level-followed-to-browser2");
 }
@@ -2242,8 +2254,8 @@ fn profile_fields_saved_on_the_settings_page_show_on_the_others_card(_app: &mut 
     browser_a.app.test_id("settings-nav-profile").click();
     browser_a.app.test_id("profile-display-name").fill(&disp);
     browser_a.app.test_id("profile-about").fill(&about);
-    browser_a.app.test_id("profile-save").click();
-    browser_a.app.text("Saved.").assert_visible();
+    browser_a.app.test_id("unsaved-save").click();
+    browser_a.app.text("Changes saved").assert_visible();
     shot(&mut browser_a.app, "chat-profile-saved");
 
     // B (already watching the crew) opens A's card from the member rail:
@@ -2258,6 +2270,14 @@ fn profile_fields_saved_on_the_settings_page_show_on_the_others_card(_app: &mut 
         "the saved display name is not on the chat database");
     assert_eq!(db_row(&format!("select bio from users where handle = {}", q(&a.handle))), about,
         "the saved about-me is not on the chat database");
+
+    // Both can be emptied: the username stands in for the name.
+    browser_a.app.test_id("profile-display-name").fill("");
+    browser_a.app.test_id("profile-about").fill("");
+    browser_a.app.test_id("unsaved-save").click();
+    let stored = format!("select display_name || '|' || bio from users where handle = {}", q(&a.handle));
+    assert!(eventually(10, || db_row(&stored) == format!("{}|", a.handle)),
+        "emptied profile fields are still on the chat database: {}", db_row(&stored));
 }
 
 #[robot_test(suites = idea_chat)]
@@ -2299,8 +2319,9 @@ fn the_settings_rename_reaches_the_chat_database(_app: &mut App) {
     let a = solo("rwnde");
     let mut browser = open_chat_browser("chat-rename");
     a.sign_chat_in(&mut browser.app);
+    create_server(&mut browser.app, &fresh_name("Rename Hq "));
 
-    // The My Account row renames the handle through the settings input.
+    // My Account has the username in a field.
     browser.app.test_id("user-settings").click();
     browser.app.test_id("settings-nav-my-account").click();
     browser.app.test_id("settings-name-input").assert_visible();
@@ -2309,13 +2330,18 @@ fn the_settings_rename_reaches_the_chat_database(_app: &mut App) {
         panic!("the fresh name is longer than the chat handle limit: {new_handle}");
     }
     browser.app.test_id("settings-name-input").fill(&new_handle);
-    browser.app.text("Save name").click();
-    browser.app.text(&format!("Display name set to {new_handle}.")).assert_visible();
+    browser.app.test_id("settings-name-save").click();
+    browser.app.text("Username changed").assert_visible();
+    browser.app.text(&format!("@{new_handle}")).within(Selector::test_id("account-profile-card")).assert_visible();
     shot(&mut browser.app, "chat-settings-rename");
 
     // The chat database holds the new handle on the account row.
     assert_eq!(db_row(&format!("select handle from users where handle = {}", q(&new_handle))), new_handle,
         "the settings rename is not stored on the chat database");
+
+    // The app goes on under the new name.
+    browser.app.test_id("settings-close").click();
+    send(&mut browser.app, "still here under a new name");
 }
 
 #[robot_test(suites = idea_chat)]
@@ -2329,8 +2355,9 @@ fn a_password_change_stamps_the_account_on_the_chat_database(_app: &mut App) {
     browser.app.test_id("settings-nav-my-account").click();
     browser.app.test_id("settings-pw-current").fill(&a.password);
     browser.app.test_id("settings-pw-new").fill("pass-rwndf-new-2026");
+    browser.app.test_id("settings-pw-again").fill("pass-rwndf-new-2026");
     browser.app.test_id("settings-pw-save").click();
-    browser.app.text("Password changed.").assert_visible();
+    browser.app.text("Password changed").assert_visible();
     shot(&mut browser.app, "chat-password-changed");
 
     // The change stamps the row: the auth epoch goes up, so a session minted
@@ -2432,10 +2459,11 @@ fn blocking_from_the_dm_user_menu_hides_the_blocked_messages(_app: &mut App) {
     assert_ne!(handle_user_id(&mut browser_b.app, &b.handle), 0, "the app does not know B's own handle");
     let a_user_id = handle_user_id(&mut browser_b.app, &a.handle);
     assert_ne!(a_user_id, 0, "B's app does not know A's handle yet");
+    let block = Selector::label("Block").within(Selector::test_id("user-menu-action"));
     let stored = eventually(30, || {
         browser_b.app.call_function("cassette.open_user_menu", json!({ "user_id": a_user_id }));
-        if browser_b.app.test_id("user-menu-action").count() == 6 {
-            browser_b.app.test_id("user-menu-action").nth(4).click();
+        if browser_b.app.locate(block.clone()).count() > 0 {
+            browser_b.app.locate(block.clone()).click();
         }
         db_row(&format!(
             "select kind from relations where user_id = {}::uuid and other_id = {}::uuid",
@@ -2483,18 +2511,29 @@ fn a_group_dm_seeded_by_the_chat_server_shows_in_the_dm_list(_app: &mut App) {
     browser_a.app.text("2 Members").assert_visible();
     shot(&mut browser_a.app, "chat-group-dm");
 
-    // The friend shows in the picker as well (the group entry is live). The
-    // picker is an overlay the Done pill closes (Escape never does).
+    // A press on its title asks for another name, which the list and the
+    // start of the conversation say too.
+    let renamed = fresh_name("Crew ");
+    browser_a.app.test_id("group-rename").click();
+    browser_a.app.test_id("rename-channel-name-input").fill(&renamed);
+    browser_a.app.test_id("rename-channel-rename").click();
+    let places = ["live-dm-row", "group-rename", "conversation-start"];
+    assert!(eventually(20, || browser_a.app.text(&grp).count() == 0
+        && places.iter().all(|place| browser_a.app.text(&renamed).within(Selector::test_id(place)).count() > 0)),
+        "the list, the title and the start of the conversation do not all say the group's new name");
+
+    // The friend can be picked for another group; Escape closes the dialog.
     browser_a.app.test_id("new-group-dm").click();
     browser_a.app.text("Select Friends").assert_visible();
     browser_a.app.test_id("picker-friend").assert_visible();
-    browser_a.app.test_id("dm-done-pill").click();
+    browser_a.app.press_key("Escape");
+    assert!(eventually(20, || browser_a.app.test_id("friend-picker").count() == 0), "Escape left the friend picker open");
 
     // The group channel is stored on the chat database with both members
     // (the participants ride the channel_members rows).
-    assert_eq!(db_row(&format!("select kind from channels where name = {}", q(&grp))), "group",
-        "the group DM is not stored as a group channel");
-    assert_eq!(db_row(&format!("select count(cm.user_id) from channel_members cm join channels c on c.id = cm.channel_id where c.name = {}", q(&grp))), "2",
+    assert_eq!(db_row(&format!("select kind from channels where name = {}", q(&renamed))), "group",
+        "the group DM is not stored as a group channel, under its new name");
+    assert_eq!(db_row(&format!("select count(cm.user_id) from channel_members cm join channels c on c.id = cm.channel_id where c.name = {}", q(&renamed))), "2",
         "the stored group does not hold both members");
 }
 
@@ -2553,8 +2592,7 @@ fn themes_import_valid_applies_and_shows_a_card(_app: &mut App) {
     assert_eq!(robot_string(&mut browser.app, "cassette.custom_colors"), "",
         "a fresh browser starts on a built-in theme, not a custom palette");
 
-    // A full object in ROLES order with a distinct background, all plain hex
-    // so the import validates.
+    // A full object in ROLES order with a distinct background.
     let palette: Vec<&str> = vec![
         "#0a0a14", "#101020", "#161628", "#1c1c30", "#222238",
         "#282840", "#2e2e48", "#343450", "#3a3a58", "#f0f0f5",
@@ -2616,42 +2654,27 @@ fn themes_export_then_import_round_trips_the_colours(_app: &mut App) {
     browser.app.test_id("user-settings").click();
     browser.app.test_id("settings-nav-appearance").click();
 
-    // Press the dark card's Copy chip, then read back the same payload the
-    // chip writes to the clipboard through the export hook.
-    browser.app.locate(Selector::test_id("theme-copy").within(Selector::test_id("theme-card-dark"))).click();
+    // Press Copy while the dark theme is worn, then read back the same payload
+    // it writes to the clipboard through the export hook.
+    browser.app.test_id("theme-copy").click();
     let exported = robot_string_with(&mut browser.app, "cassette.theme_export", json!({ "name": "dark" }));
-    let parsed: Value = serde_json::from_str(&exported).expect("the export hook answers JSON");
-    let colors = parsed.get("colors").and_then(|c| c.as_object()).expect("the export has a colors object");
+    let mut copied: Value = serde_json::from_str(&exported).expect("the export hook answers JSON");
 
-    // The store accepts hex only, so the dark palette's three rgba roles
-    // (overlay, mention-bg, mention-row) cannot ride a paste round-trip:
-    // the row keeps every hex colour exactly as exported and gives those
-    // three roles a hex stand-in, then asserts the saved palette role by role.
-    let mut kept = serde_json::Map::new();
-    let mut expected: Vec<String> = Vec::new();
-    for (i, (_, token)) in discord_clone::theme::ROLES.iter().enumerate() {
-        let hex = colors.get(*token).and_then(|v| v.as_str()).unwrap_or_default();
-        let paste = if hex.len() == 7 && hex.starts_with('#') {
-            hex.to_string()
-        } else {
-            format!("#{:06x}", i + 1)
-        };
-        kept.insert(token.to_string(), json!(paste.clone()));
-        expected.push(paste);
-    }
+    // The copy goes back in as it came out, under a name of its own. The dark
+    // palette is the role constants themselves, see-through ones included.
     let name = fresh_name("Round ");
-    let pasted = json!({ "name": name.clone(), "base": "dark", "colors": kept }).to_string();
+    copied["name"] = json!(name.clone());
+    let joined = discord_clone::theme::ROLES.iter().map(|(role, _)| *role).collect::<Vec<_>>().join(",");
 
     browser.app.test_id("theme-import-open").click();
-    browser.app.test_id("theme-import-input").fill(&pasted);
+    browser.app.test_id("theme-import-input").fill(&copied.to_string());
     browser.app.test_id("theme-import-save").click();
     let card = eventually(30, || browser.app.test_id("custom-theme-card").count() > 0);
     assert!(card, "re-importing the exported palette should show a card");
     browser.app.text(&name).assert_visible();
 
-    let joined = expected.join(",");
     let applied = eventually(20, || robot_string(&mut browser.app, "cassette.custom_colors") == joined);
-    assert!(applied, "the round trip should save exactly the pasted colours, role by role (expected {joined})");
+    assert!(applied, "the round trip should save exactly the copied colours, role by role (expected {joined})");
     shot(&mut browser.app, "themes_export_import_roundtrip");
 }
 
@@ -2786,6 +2809,45 @@ fn cosmetics_decoration_set_by_one_is_drawn_for_the_other(_app: &mut App) {
     assert!(eventually(30, || browser_b.app.test_id("avatar-decoration").count() == 0),
         "B still draws A's decoration after A cleared it");
     shot(&mut browser_a.app, "chat-cosmetics-dec-a-none");
+}
+
+#[robot_test(suites = idea_chat)]
+fn cosmetics_banner_is_on_the_card_others_open(_app: &mut App) {
+    // A picks the Night drive banner in User Settings > Profile Effects: her
+    // preview draws it at once, the chat database has it, and it is at the top
+    // of the card B opens from the member list. So is a picture of her own.
+    let (a, _b) = crew();
+    let (mut browser_a, mut browser_b) = duo();
+    let server = fresh_name("Cosmetics Ban ");
+    create_server(&mut browser_a.app, &server);
+    join_by_code(&mut browser_b.app, &mint_invite(&mut browser_a.app));
+
+    browser_a.app.test_id("user-settings").click();
+    browser_a.app.text("USER SETTINGS").assert_visible();
+    browser_a.app.test_id("settings-nav-profile-effects").click();
+    assert_eq!(browser_a.app.test_id("profile-banner").count(), 0, "a fresh account already has a banner");
+    browser_a.app.test_id("profile-banner-night-drive").click();
+    browser_a.app.test_id("profile-banner").assert_visible();
+    let stored = || db_row(&format!("select coalesce(profile_banner, '') from users where handle = {}", q(&a.handle)));
+    assert!(eventually(20, || stored() == "night_drive"), "the banner is not on the chat database");
+    shot(&mut browser_a.app, "chat-cosmetics-banner-picked");
+
+    browser_b.app.text(&a.handle).click();
+    browser_b.app.text("Member since").assert_visible();
+    browser_b.app.test_id("profile-banner").assert_visible();
+    shot(&mut browser_b.app, "chat-cosmetics-banner-card-b");
+
+    // Taken off, the preview goes back to the plain strip.
+    browser_a.app.test_id("profile-banner-none").click();
+    assert!(eventually(20, || stored().is_empty()), "the banner is still on the chat database");
+    assert_eq!(browser_a.app.test_id("profile-banner").count(), 0, "the preview still draws the banner");
+    assert!(eventually(20, || browser_b.app.test_id("profile-banner").count() == 0), "B's card still draws the banner");
+
+    // The hook uploads the way the tile "Your own" does, minus the file dialog.
+    const DOT: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    browser_a.app.call_function("cassette.upload_profile_banner", json!({"mime": "image/gif", "data_b64": DOT}));
+    assert!(eventually(20, || stored().starts_with("/f/")), "the picture is not on the chat database");
+    browser_b.app.test_id("profile-banner").assert_visible();
 }
 
 #[robot_test(suites = idea_chat)]
@@ -3061,10 +3123,9 @@ fn a_voice_channel_can_be_joined_and_left_from_the_sidebar(_app: &mut App) {
 
 #[robot_test(suites = idea_chat)]
 fn another_members_channel_changes_show_in_the_sidebar_without_reload(_app: &mut App) {
-    // A makes a text channel and then deletes it; B's sidebar follows each step with no reload. The delete goes through the
-    // server verb, because hovering a sidebar row to reach its gear is refused while the create frames still cover it.
-    // (Renaming a text channel is not tested here: the gear rename is rejected by the server for text channels, and a rename
-    // belongs to the space's settings.)
+    // A makes a text channel, renames it and then deletes it; B's sidebar follows each step with no reload. The delete goes
+    // through the server verb, because hovering a sidebar row to reach its gear is refused while the create frames still
+    // cover it.
     let (a, _b) = crew();
     let (mut browser_a, mut browser_b) = duo();
     let server = fresh_name("Sidebar Hq ");
@@ -3078,12 +3139,27 @@ fn another_members_channel_changes_show_in_the_sidebar_without_reload(_app: &mut
     assert!(eventually(20, || browser_b.app.text(&side).count() > 0),
         "B's sidebar never showed the channel A created");
 
-    // 2. Delete: B's row goes away.
+    // 2. Rename, from the channel's own menu. (Back in #general first: the new channel's name stands over its messages
+    // too while it is open.)
+    browser_a.app.text("general").click();
+    browser_a.app.set_timeout(WAIT);
+    let renamed = fresh_name("renamed");
+    browser_a.app.text(&side).hover_native();
+    browser_a.app.test_id("live-channel-gear").click();
+    browser_a.app.text("Rename").click();
+    browser_a.app.test_id("rename-channel-name-input").fill(&renamed);
+    browser_a.app.test_id("rename-channel-rename").click();
+    for app in [&mut browser_a.app, &mut browser_b.app] {
+        assert!(eventually(20, || app.text(&renamed).count() > 0 && app.text(&side).count() == 0),
+            "a sidebar does not say the channel's new name");
+    }
+
+    // 3. Delete: B's row goes away.
     let channel = db_row(&format!(
-        "select c.id from channels c join spaces s on s.id = c.space_id where s.name = {} and c.name = {}", q(&server), q(&side)));
-    assert!(!channel.is_empty(), "the created channel is not in the database");
+        "select c.id from channels c join spaces s on s.id = c.space_id where s.name = {} and c.name = {}", q(&server), q(&renamed)));
+    assert!(!channel.is_empty(), "the renamed channel is not in the database");
     chat_srv("delete_channel".to_string(), vec![json!(channel)], &a.session);
-    assert!(eventually(20, || browser_b.app.text(&side).count() == 0),
+    assert!(eventually(20, || browser_b.app.text(&renamed).count() == 0),
         "B's sidebar still shows the channel A deleted");
     shot(&mut browser_b.app, "chat-sidebar-followed");
 }

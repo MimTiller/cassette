@@ -1,240 +1,154 @@
-//! The "Stickers" section of Server Settings (with Manage Expressions):
-//! upload an image as a named sticker with a description and a related emoji
-//! (what search matches), edit or delete one, and see how many of the
-//! server's 30 are used.
+//! The page "Stickers" of the server's settings (with Manage Expressions):
+//! upload a picture as a sticker, with a description that the picker's search
+//! also finds, rename or delete one, and see how many of the server's 30 are
+//! there.
+
+use std::rc::Rc;
+
+use discord_server::stickers::{description_ok, name_ok, MAX_BYTES};
+use runtime_core::{component, memo, signal, ui, Element, ScopeAlive, Signal};
 
 use crate::backend::{Sticker, STICKERS_MAX_PER_SERVER};
-use discord_server::stickers::{description_ok, name_ok, related_ok, MAX_BYTES};
-use file_picker::{FilePicker, MediaKind, PickOutcome, PickRequest};
-use runtime_core::{
-    component, signal, ui, AlignItems, Element, FlexDirection, FontWeight, ObjectFit, Signal, StyleRules, Tokenized,
-};
+use crate::confirm::Question;
+use crate::dialog::DialogField;
+use crate::expression_row::ExpressionRow;
+use crate::form::{Form, FormFoot};
+use crate::icon_button::Press;
+use crate::picture_part::pick_file;
+use crate::settings_suite::settings_card;
+use crate::style_helpers::section_label;
+use crate::styles::{SettingsNote, SettingsPage};
 
-use crate::controls::{button_view, text_field, ButtonKind};
-use crate::style_helpers::{col, px};
-use crate::theme;
+const FACE_PX: f32 = 64.0;
 
-fn reload(server_id: i64, list: Signal<Vec<Sticker>>, alive: runtime_core::ScopeAlive) {
-    runtime_core::spawn_then_in(&alive, crate::backend::list_stickers(server_id), move |result| {
-        if let Ok(l) = result {
-            list.set(l);
-        }
-    });
+/// What is wrong with the name of a sticker, if anything.
+fn check_name(name: &str) -> Option<&'static str> {
+    (!name_ok(name)).then_some("A name has 2 to 30 characters, without colons and angle brackets.")
 }
 
-fn input_style(width: f32) -> StyleRules {
-    StyleRules {
-        width: Some(px(width)),
-        min_width: Some(px(0.0)),
-        ..crate::style_helpers::text_field_style()
-    }
-}
-
-/// What is wrong with a sticker's fields, if anything.
-fn check(name: &str, description: &str, related: &str) -> Option<&'static str> {
-    if !name_ok(name) {
-        return Some("Name it first: 2–30 characters, no colons or angle brackets");
-    }
-    if !related_ok(related) {
-        return Some("Pick one related emoji (like 👋) or a :custom: emoji name");
-    }
-    if !description_ok(description) {
-        return Some("Descriptions are up to 100 characters");
-    }
-    None
+fn check(name: &str, description: &str) -> Option<&'static str> {
+    let too_long = (!description_ok(description)).then_some("A description has up to 100 characters.");
+    check_name(name).or(too_long)
 }
 
 #[component]
-fn StickerRow(
-    #[prop(static)] id: i64,
-    #[prop(static)] name: String,
-    #[prop(static)] related_emoji: String,
-    #[prop(static)] description: String,
-    #[prop(static)] image: String,
-    #[prop(static)] sid: i64,
-    list: Signal<Vec<Sticker>>,
-    error: Signal<String>,
-) -> Element {
-    // Props are moved out on every reactive rebuild; the signal handles are
-    // cloned once so the save/delete handlers can hold them.
-    let (list, error) = (list.clone(), error.clone());
-    let name = signal(name);
-    let related = signal(related_emoji);
-    let description = signal(description);
-    let al_rows = runtime_core::ScopeAlive::current();
-    let al_save = al_rows.clone();
-    let save = move || {
-        let (n, r, d) = (name.get().trim().to_string(), related.get().trim().to_string(), description.get().trim().to_string());
-        if let Some(msg) = check(&n, &d, &r) {
-            error.set(msg.to_string());
+pub(crate) fn StickersPage(#[prop(static)] server: i64) -> Element {
+    let list: Signal<Vec<Sticker>> = signal(Vec::new());
+    let form = Form::new();
+    let page = ScopeAlive::current();
+    // What the server has now. The answer is for the page, whichever row of it
+    // was pressed.
+    let read = Press::from({
+        let page = page.clone();
+        move || {
+            runtime_core::spawn_then_in(&page, crate::backend::list_stickers(server), move |answer| match answer {
+                Ok(stickers) => list.set(stickers),
+                Err(why) => form.error.set(why),
+            });
+        }
+    });
+    read.run();
+
+    let (name, description) = (signal(String::new()), signal(String::new()));
+    let named = memo(move || name.with(|name| !name.trim().is_empty()));
+    let after = read.clone();
+    let upload = Press::from(move || {
+        if form.busy.get() {
             return;
         }
-        let al = al_save.clone();
-        runtime_core::spawn_then_in(&al.clone(), crate::backend::edit_sticker(id, n, d, r), move |result| match result {
-            Ok(_) => {
-                error.set(String::new());
-                reload(sid, list, al);
+        let (wanted, about) = (name.get().trim().to_string(), description.get().trim().to_string());
+        if let Some(why) = check(&wanted, &about) {
+            form.error.set(why.to_string());
+            return;
+        }
+        form.error.set(String::new());
+        let after = after.clone();
+        runtime_core::spawn_then_in(&page, pick_file(), move |picked| match picked {
+            Ok(Some((mime, bytes))) => {
+                let sent = async move {
+                    let url = encode(&mime, &bytes)?;
+                    crate::backend::upload_sticker(server, wanted, about, url).await
+                };
+                form.send(sent, "Sticker added", move |_| {
+                    name.set(String::new());
+                    description.set(String::new());
+                    after.run();
+                });
             }
-            Err(err) => error.set(err),
+            Ok(None) => {}
+            Err(why) => form.error.set(why),
         });
+    });
+    let field = |test_id: &'static str, label: &'static str, value: Signal<String>, placeholder: &'static str| {
+        let upload = upload.clone();
+        ui! {
+            DialogField(
+                test_id = test_id,
+                label = label,
+                value = value,
+                placeholder = placeholder,
+                takes_caret = false,
+                on_submit = upload,
+            )
+        }
     };
-    let al_delete = al_rows.clone();
-    let delete = move || {
-        let al = al_delete.clone();
-        runtime_core::spawn_then_in(&al.clone(), crate::backend::delete_sticker(id), move |result| match result {
-            Ok(()) => reload(sid, list, al),
-            Err(err) => error.set(err),
-        });
-    };
-    let img = ui! {
-        image(
-            src = crate::auth::media_url(image),
-            alt = name.get(),
-            style = StyleRules {
-                width: Some(px(64.0)),
-                height: Some(px(64.0)),
-                flex_shrink: Some(Tokenized::Literal(0.0)),
-                object_fit: Some(ObjectFit::Contain),
-                ..Default::default()
-            },
+    let fields = [
+        field("sticker-name", "Sticker name", name, "Waving cat"),
+        field("sticker-description", "Description", description, "Optional"),
+    ];
+    let foot = ui! {
+        FormFoot(
+            test_id = "sticker-upload",
+            form = form,
+            hint = "PNG, APNG, GIF or WebP, up to 512 KB. It is shown at 160×160.",
+            label = "Upload Image",
+            ready = named,
+            on_press = upload,
         )
     };
     ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(10.0)),
-            padding_top: Some(px(4.0)),
-            padding_bottom: Some(px(4.0)),
-            ..Default::default()
-        }, test_id = "sticker-row") {
-            { img }
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(6.0)), flex_grow: Some(Tokenized::Literal(1.0)), min_width: Some(px(0.0)), ..Default::default() }) {
-                view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(6.0)), ..Default::default() }) {
-                    { text_field(name, "name", input_style(180.0)) }
-                    { text_field(related, "emoji", input_style(80.0)) }
+        view(style = SettingsPage()) {
+            text(style = SettingsNote()) { "Everybody in the server can send these from the sticker picker." }
+            { settings_card(String::new(), fields.into_iter().chain([foot]).collect()) }
+            text(style = section_label()) { move || format!("Stickers — {} of {STICKERS_MAX_PER_SERVER}", list.with(Vec::len)) }
+            view {
+                for sticker in list, key = format!("{} {} {}", sticker.id, sticker.name, sticker.image) {
+                    { sticker_row(sticker, read.clone()) }
                 }
-                { text_field(description, "description", input_style(266.0)) }
             }
-            { button_view("Save", ButtonKind::Secondary, save) }
-            { button_view("Delete", ButtonKind::Secondary, delete) }
         }
     }
 }
 
-#[component]
-pub fn StickerSection(#[prop(static)] server_id: Option<i64>) -> Element {
-    let Some(sid) = server_id else {
-        return ui! { view {} };
-    };
-    let list: Signal<Vec<Sticker>> = signal(Vec::new());
-    let name = signal(String::new());
-    let related = signal(String::new());
-    let description = signal(String::new());
-    let error = signal(String::new());
-    let busy = signal(false);
-    // Replies land in this section's signals, so they are anchored to it.
-    let alive = runtime_core::ScopeAlive::current();
-    reload(sid, list, alive.clone());
-
-    // Pick an image and upload it with the typed name, emoji and description.
-    let al_upload = alive.clone();
-    let upload = move || {
-        if busy.get() {
+// idealyst-lint-disable-next-line prefer-component -- a loop's row, made from an owned record
+fn sticker_row(sticker: Sticker, read: Press) -> Element {
+    let Sticker { id, name, description, image, .. } = sticker;
+    let after = read.clone();
+    let rename: Rc<dyn Fn(Form, String)> = Rc::new(move |form, name| {
+        if let Some(why) = check_name(&name) {
+            form.error.set(why.to_string());
             return;
         }
-        let (n, r, d) = (name.get().trim().to_string(), related.get().trim().to_string(), description.get().trim().to_string());
-        if let Some(msg) = check(&n, &d, &r) {
-            error.set(msg.to_string());
-            return;
-        }
-        busy.set(true);
-        error.set(String::new());
-        let al = al_upload.clone();
-        runtime_core::spawn_then_in(
-            &al.clone(),
-            async move {
-                let file = match FilePicker::new().pick(PickRequest::media(MediaKind::Images)).await {
-                    Ok(PickOutcome::Picked(files)) => files.into_iter().next(),
-                    Ok(_) => None,
-                    Err(e) => return Some(Err(format!("file picker: {e}"))),
-                };
-                let file = file?;
-                let bytes = match file.read_all().await {
-                    Ok(bytes) => bytes,
-                    Err(e) => return Some(Err(format!("could not read the file: {e}"))),
-                };
-                let data_url = match encode(file.mime(), &bytes) {
-                    Ok(data_url) => data_url,
-                    Err(msg) => return Some(Err(msg)),
-                };
-                Some(crate::backend::upload_sticker(sid, n, d, r, data_url).await.map(|_| ()))
-            },
-            move |outcome| {
-                match outcome {
-                    Some(Ok(())) => {
-                        name.set(String::new());
-                        related.set(String::new());
-                        description.set(String::new());
-                        reload(sid, list, al);
-                    }
-                    Some(Err(msg)) => error.set(msg),
-                    None => {}
-                }
-                busy.set(false);
-            },
-        );
+        let after = after.clone();
+        form.send(crate::backend::rename_sticker(id, name), "Sticker renamed", move |()| after.run());
+    });
+    let said = name.clone();
+    let delete = move || {
+        let read = read.clone();
+        let sure = format!("Delete {said}? This can't be undone.");
+        let question = Question::new("Delete Sticker", "Deleting…", sure, move || crate::backend::delete_sticker(id));
+        crate::confirm::ask(question.then(move || read.run()));
     };
-
-    let rows = ui! {
-        match list.get() {
-            items => {{
-                let count = format!("{} of {STICKERS_MAX_PER_SERVER} used", items.len());
-                ui! {
-                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-                        text(style = StyleRules {
-                            font_size: Some(px(12.0)),
-                            font_weight: Some(FontWeight::Bold),
-                            color: Some(col(theme::TEXT_MUTED)),
-                            margin_bottom: Some(px(4.0)),
-                            ..Default::default()
-                        }) { count }
-                        for s in items.iter(), key = s.id {
-                            StickerRow(
-                                id = s.id,
-                                name = s.name.clone(),
-                                related_emoji = s.related_emoji.clone(),
-                                description = s.description.clone(),
-                                image = s.image.clone(),
-                                sid = sid,
-                                list = list.clone(),
-                                error = error.clone(),
-                            )
-                        }
-                    }
-                }
-            }},
-        }
-    };
-
     ui! {
-        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(16.0)), max_width: Some(px(660.0)), ..Default::default() }) {
-            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) {
-                "Anyone in the server can send these from the sticker picker, here and in DMs. PNG, APNG, GIF or WebP, up to 512 KB; shown at 160×160.".to_string()
-            }
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), align_items: Some(AlignItems::Center), ..Default::default() }) {
-                { text_field(name, "Sticker name", input_style(180.0)) }
-                { text_field(related, "Related emoji", input_style(110.0)) }
-            }
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), align_items: Some(AlignItems::Center), ..Default::default() }) {
-                { text_field(description, "Description (optional)", input_style(298.0)) }
-                { button_view("Upload Image", ButtonKind::Primary, upload) }
-            }
-            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::DANGER)), ..Default::default() }) {
-                move || error.get()
-            }
-            { rows }
-        }
+        ExpressionRow(
+            test_id = "sticker-row",
+            image = image,
+            size = FACE_PX,
+            name = name,
+            about = description,
+            rename = rename,
+            on_delete = delete,
+        )
     }
 }
 
@@ -256,11 +170,10 @@ mod tests {
 
     #[test]
     fn fields_are_checked_like_the_server_does() {
-        assert_eq!(check("wave", "", "👋"), None);
-        assert!(check("w", "", "👋").is_some(), "too short");
-        assert!(check("wave", "", "").is_some(), "needs an emoji");
-        assert!(check("wave", &"x".repeat(101), "👋").is_some(), "description too long");
-        assert_eq!(check("wave", "", ":party_parrot:"), None);
+        assert_eq!(check("wave", ""), None);
+        assert!(check("w", "").is_some(), "too short");
+        assert!(check("wave:", "").is_some(), "holds a colon");
+        assert!(check("wave", &"x".repeat(101)).is_some(), "description too long");
     }
 
     #[test]

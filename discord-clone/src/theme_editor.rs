@@ -1,268 +1,182 @@
-//! `theme_editor` — the "Customise" dialog of the Appearance tab. Every theme
-//! card (built-in or custom) opens it from a copy of that theme's palette: a
-//! name box, and one row per role showing the role's token name, a small
-//! swatch and a hex text input, in `theme::ROLES` order. A valid `#rrggbb`
-//! applies live through `theme::set_custom` as the person types, so the whole
-//! app previews the palette; an invalid hex shows a red border on its row and
-//! is not applied. Save validates with the server's validators and goes
-//! through `crate::backend::save_custom_theme`, then keeps the theme active and
-//! refreshes the cards. Cancel restores the theme that was active when the
-//! editor opened, so a live preview never survives a cancelled edit.
+//! The editor of a theme of the user's own: its name, and one line per colour
+//! in `theme::ROLES` order.
+//!
+//! The whole app shows the colours as they are typed. Leaving the editor in
+//! any way but "Save" puts back what the app wore before.
 
-use crate::style_helpers::{col, px, rounded, section_label};
-use crate::theme;
-use discord_server::custom_themes::{color_ok, name_ok, palette_ok};
-use runtime_core::{signal, switch, ui, AlignItems, Element, FlexDirection, Signal, StyleRules};
+use std::cell::Cell;
 use std::rc::Rc;
 
-/// The ROLES ranges the groups cover, in storage order: BG, TEXT, other. The
-/// role order itself is unchanged; the groups only add headings.
-const GROUPS: [(&'static str, usize, usize); 3] = [("BG", 0, 9), ("Text", 9, 16), ("Other", 16, 30)];
+use discord_server::custom_themes::{color_ok, palette_ok};
+use runtime_core::{component, memo, on_scope_drop, signal, ui, Element, Signal, StyleRules};
 
-/// The editor's state (its signals) and its shared handlers, built once in
-/// `appearance_tab` and read by the cards' Customise chips. `Signal` is `Copy`,
-/// so the render closures capture copies and stay `Fn` across edits.
-pub(crate) struct EditorCx {
-    pub(crate) open: Signal<bool>,
-    pub(crate) draft: Signal<String>,
-    pub(crate) colors: Signal<Vec<String>>,
-    pub(crate) err: Signal<String>,
-    pub(crate) busy: Signal<bool>,
-    pub(crate) open_editor: Rc<dyn Fn(String, String, Vec<String>, bool)>,
-    pub(crate) apply_row: Rc<dyn Fn(usize, String)>,
-    pub(crate) save: Rc<dyn Fn()>,
-    pub(crate) cancel: Rc<dyn Fn()>,
+use crate::avatar_chip::grow;
+use crate::backend::CustomTheme;
+use crate::dialog::DialogField;
+use crate::form::{Form, FormFoot};
+use crate::icon_button::Press;
+use crate::settings_suite::settings_card;
+use crate::style_helpers::{col, px, section_label, text_field_style};
+use crate::styles::{ColorColumn, ColorColumns, ColorGroup, ColorLine, ColorSwatch, ColorToken, EditorFoot};
+use crate::text_button::{ButtonKind, TextButton};
+use crate::theme;
+
+/// Wide enough for the longest value, `rgba(88, 101, 242, 0.25)`.
+const VALUE_PX: f32 = 156.0;
+
+/// The columns of colours: for each its groups, as a heading and the range of
+/// `theme::ROLES` under it.
+const COLUMNS: [&[(&str, usize, usize)]; 2] = [&[("Background", 0, 9), ("Text", 9, 16)], &[("Other", 16, 30)]];
+
+/// A theme of the user's own, before it is saved.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Draft {
+    /// What it was called when it was saved last; a new one never was.
+    pub(crate) saved_as: Option<String>,
+    pub(crate) name: String,
+    pub(crate) base: String,
+    pub(crate) colors: Vec<String>,
 }
 
-/// Wire the editor against the tab's existing signals and handlers. Opening
-/// seeds its state from a copy of the card's palette — the name defaults to
-/// "<theme> copy" for a built-in and keeps its own name for a custom theme, so
-/// Save replaces it — and remembers what was active at open time for Cancel.
-pub(crate) fn build_editor_cx(
-    active: Signal<theme::ThemeName>,
-    custom_active: Signal<Option<String>>,
-    customs: Signal<Vec<crate::backend::CustomTheme>>,
-    alive: runtime_core::ScopeAlive,
-    on_custom: Rc<dyn Fn(crate::backend::CustomTheme)>,
-    on_theme: Rc<dyn Fn(theme::ThemeName)>,
-) -> EditorCx {
-    let open: Signal<bool> = signal(false);
-    let draft: Signal<String> = signal(String::new());
-    let base: Signal<String> = signal(String::new());
-    let colors: Signal<Vec<String>> = signal(Vec::new());
-    let err: Signal<String> = signal(String::new());
-    let busy: Signal<bool> = signal(false);
-    // What was active when the editor opened, for Cancel: the custom theme
-    // (None when a built-in was active, whose name is the `active` signal).
-    let restore_custom: Signal<Option<crate::backend::CustomTheme>> = signal(None);
-    let restore_builtin: Signal<theme::ThemeName> = signal(active.get());
-
-    let open_editor: Rc<dyn Fn(String, String, Vec<String>, bool)> = Rc::new(
-        move |name: String, from_base: String, palette: Vec<String>, custom: bool| {
-            restore_custom.set(
-                custom_active
-                    .get()
-                    .and_then(|pick| customs.get().into_iter().find(|t| t.name == pick)),
-            );
-            restore_builtin.set(active.get());
-            draft.set(if custom { name } else { format!("{} copy", name) });
-            base.set(from_base);
-            colors.set(palette);
-            err.set(String::new());
-            open.set(true);
-        },
-    );
-
-    // A row edit writes the palette and previews it live; `set_custom` refuses
-    // an invalid hex, so an invalid row shows a red border but is never applied.
-    let apply_row: Rc<dyn Fn(usize, String)> = {
-        let b = base;
-        Rc::new(move |i: usize, v: String| {
-            let mut palette = colors.get();
-            palette[i] = v;
-            colors.set(palette.clone());
-            theme::set_custom(&b.get(), &palette);
-        })
-    };
-
-    // Save: validate with the server's validators, then the RPC in the future
-    // and every signal write in the callback; a success refreshes the cards and
-    // keeps the saved palette active through the same handler the cards use.
-    let save: Rc<dyn Fn()> = {
-        let al = alive.clone();
-        let apply = on_custom.clone();
-        Rc::new(move || {
-            if busy.get() {
-                return;
-            }
-            let name = draft.get();
-            if !name_ok(&name) {
-                err.set("a theme name is 2-32 letters, digits, underscores, dashes or spaces".to_string());
-                return;
-            }
-            let palette = colors.get();
-            if let Err(e) = palette_ok(&palette) {
-                err.set(e);
-                return;
-            }
-            busy.set(true);
-            let al = al.clone();
-            let apply_ref = apply.clone();
-            let bs = base.get();
-            runtime_core::spawn_then_in(&al, async move {
-                let done = crate::backend::save_custom_theme(name, bs, palette).await;
-                let list = if done.is_ok() { crate::backend::list_custom_themes().await.ok() } else { None };
-                (done, list)
-            }, move |(done, list)| {
-                match done {
-                    Ok(saved) => {
-                        if let Some(list) = list {
-                            customs.set(list);
-                        }
-                        err.set(String::new());
-                        open.set(false);
-                        apply_ref(saved);
-                    }
-                    Err(msg) => err.set(msg),
-                }
-                busy.set(false);
-            });
-        })
-    };
-
-    // Cancel restores the theme active when the editor opened: the built-in
-    // through the tab's theme handler, the custom one through its pick handler.
-    let cancel: Rc<dyn Fn()> = {
-        let apply = on_custom.clone();
-        let th = on_theme.clone();
-        Rc::new(move || {
-            if let Some(t) = restore_custom.get() {
-                apply(t);
-            } else {
-                th(restore_builtin.get());
-            }
-            err.set(String::new());
-            open.set(false);
-        })
-    };
-
-    EditorCx {
-        open,
-        draft,
-        colors,
-        err,
-        busy,
-        open_editor,
-        apply_row,
-        save,
-        cancel,
+/// Save `theme`, in the place of the one called `before` if there is one.
+pub(crate) async fn store(theme: CustomTheme, before: Option<String>) -> Result<CustomTheme, String> {
+    let CustomTheme { name, base, colors } = theme;
+    palette_ok(&colors)?;
+    if before.as_deref() != Some(name.as_str()) {
+        let themes = crate::backend::list_custom_themes().await?;
+        if themes.iter().any(|theme| theme.name == name) {
+            return Err("a theme with that name already exists".to_string());
+        }
+        if let Some(before) = before {
+            crate::backend::rename_custom_theme(before, name.clone()).await?;
+        }
     }
+    crate::backend::save_custom_theme(name, base, colors).await
 }
 
-/// One role row: the token name, the live swatch, and the hex field with a red
-/// border while its value is not a valid `#rrggbb` hex.
-// idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
-fn editor_row(i: usize, colors: Signal<Vec<String>>, apply: &Rc<dyn Fn(usize, String)>) -> Element {
-    let a = apply.clone();
-    let token = theme::ROLES[i].1.to_string();
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(6.0)),
-            ..Default::default()
-        }, test_id = "theme-editor-row") {
-            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_MUTED)), width: Some(px(150.0)), ..Default::default() }) {
-                token
-            }
-            view(style = move || StyleRules {
-                width: Some(px(14.0)),
-                height: Some(px(14.0)),
-                background: Some(theme::fixed(&colors.get()[i])),
-                ..rounded(3.0)
-            }) {}
-            ui! {
-                text_input(
-                    value = move || colors.get()[i].clone(),
-                    on_change = move |v: String| a(i, v),
-                    style = move || {
-                        let on = color_ok(&colors.get()[i]);
-                        let b = col(if on { theme::DIVIDER } else { theme::DANGER });
-                        StyleRules {
-                            border_top_color: Some(b.clone()),
-                            border_right_color: Some(b.clone()),
-                            border_bottom_color: Some(b.clone()),
-                            border_left_color: Some(b),
-                            ..crate::style_helpers::text_field_style()
-                        }
-                    },
-                    test_id = "theme-editor-input",
+#[component]
+pub(crate) fn ThemeEditor(
+    #[prop(required)] draft: Draft,
+    #[prop(required)] on_saved: Rc<dyn Fn(CustomTheme)>,
+    #[prop(static)] on_close: Press,
+) -> Element {
+    let Draft { saved_as, name, base, colors } = draft;
+    let title = if saved_as.is_some() { "Edit theme" } else { "New theme" };
+    let form = Form::new();
+    let (name, colors) = (signal(name), signal(colors));
+
+    let (worn, saved) = (theme::worn(), Rc::new(Cell::new(false)));
+    let is_saved = saved.clone();
+    on_scope_drop(move || {
+        if !is_saved.get() {
+            theme::wear(worn);
+        }
+    });
+
+    let from = base.clone();
+    let on_color: Rc<dyn Fn(usize, String)> = Rc::new(move |index, value| {
+        let mut all = colors.get();
+        all[index] = value;
+        // A colour that is not whole yet leaves the app as it is.
+        theme::set_custom(&from, &all);
+        colors.set(all);
+    });
+    let save = Press::from(move || {
+        let theme = CustomTheme { name: name.get().trim().to_string(), base: base.clone(), colors: colors.get() };
+        let (saved, on_saved) = (saved.clone(), on_saved.clone());
+        form.send(store(theme, saved_as.clone()), "Theme saved", move |theme| {
+            saved.set(true);
+            on_saved(theme);
+        });
+    });
+
+    let field = ui! {
+        DialogField(
+            test_id = "theme-editor-name",
+            label = "Name",
+            value = name,
+            placeholder = "Theme name",
+            takes_caret = false,
+            on_submit = save.clone(),
+        )
+    };
+    let lines = ui! {
+        view(style = ColorColumns(), test_id = "theme-editor-rows") {
+            for column in COLUMNS.iter(), key = column[0].1 {{
+                let on_color = on_color.clone();
+                ui! {
+                    view(style = ColorColumn()) {
+                        for group in column.iter(), key = group.1 {{
+                            let on_color = on_color.clone();
+                            ui! {
+                                view(style = ColorGroup()) {
+                                    text(style = section_label()) { group.0 }
+                                    for index in group.1..group.2, key = index {
+                                        ColorRow(index = index, colors = colors, on_color = on_color.clone())
+                                    }
+                                }
+                            }
+                        }}
+                    }
+                }
+            }}
+        }
+    };
+    let foot = ui! {
+        view(style = EditorFoot()) {
+            FormFoot(test_id = "theme-editor-save", form = form, label = "Save", ready = true, on_press = save) {
+                TextButton(
+                    test_id = "theme-editor-cancel",
+                    label = "Cancel",
+                    kind = ButtonKind::Secondary,
+                    on_press = on_close,
                 )
             }
         }
-    }
+    };
+    settings_card(title.to_string(), vec![field, lines, foot])
 }
 
-/// The editor dialog: the name box, the 30 role rows under the group headings,
-/// and Save/Cancel, in the small settings-modal look the import dialog uses.
-/// Built inside the reactive switch, so only the open dialog is on screen.
-// idealyst-lint-disable-next-line prefer-component -- matches the theme_card/icon_card idiom in this file
-pub(crate) fn theme_editor_view(ex: &EditorCx) -> Element {
-    let o = ex.open;
-    let d = ex.draft;
-    let e = ex.err;
-    let busy = ex.busy;
-    let colors = ex.colors;
-    let apply = ex.apply_row.clone();
-    let save_c = ex.save.clone();
-    let cancel_c = ex.cancel.clone();
-    let name_style = StyleRules {
-        font_size: Some(px(14.0)),
-        ..crate::style_helpers::text_field_style()
+/// The colour of one role: its token's name, a swatch, and its value, with a
+/// red edge while that is not a colour.
+#[component]
+fn ColorRow(
+    #[prop(static)] index: usize,
+    #[prop(required)] colors: Signal<Vec<String>>,
+    #[prop(required)] on_color: Rc<dyn Fn(usize, String)>,
+) -> Element {
+    let token = theme::ROLES[index].1;
+    let value = memo(move || colors.with(|all| all[index].clone()));
+    let valid = memo(move || value.with(|value| color_ok(value)));
+    let field = move || {
+        let edge = col(if valid.get() { theme::DIVIDER } else { theme::DANGER });
+        StyleRules {
+            width: Some(px(VALUE_PX)),
+            border_top_color: Some(edge.clone()),
+            border_right_color: Some(edge.clone()),
+            border_bottom_color: Some(edge.clone()),
+            border_left_color: Some(edge),
+            ..text_field_style()
+        }
     };
-
+    let swatch = move || StyleRules {
+        flex_grow: Some(grow(1.0)),
+        background: Some(theme::fixed(&value.get())),
+        ..Default::default()
+    };
     ui! {
-        switch(move || o.get(), move |open| {
-            if !open {
-                return ui! { view(style = StyleRules { ..Default::default() }) {} };
+        view(style = ColorLine(), test_id = "theme-editor-row") {
+            text(style = ColorToken()) { token.trim_start_matches("color-") }
+            view(style = ColorSwatch()) {
+                view(style = swatch) {}
             }
-            let save = save_c.clone();
-            let cancel = cancel_c.clone();
-            let name_field = ui! {
-                text_input(
-                    value = d.clone(),
-                    on_change = move |v: String| d.set(v),
-                    placeholder = "Theme name",
-                    style = name_style.clone(),
-                    test_id = "theme-editor-name",
-                )
-            };
-            let mut rows: Vec<Element> = Vec::new();
-            for (heading, from, to) in GROUPS.iter() {
-                rows.push(ui! { text(style = section_label()) { heading.to_string() } });
-                for i in *from..*to {
-                    rows.push(editor_row(i, colors, &apply));
-                }
-            }
-            ui! {
-                view(style = StyleRules {
-                    padding_top: Some(px(16.0)),
-                    padding_bottom: Some(px(16.0)),
-                    padding_left: Some(px(16.0)),
-                    padding_right: Some(px(16.0)),
-                    ..crate::style_helpers::modal_card(340.0)
-                }, test_id = "theme-editor") {
-                    { name_field }
-                    scroll_view(style = StyleRules { max_height: Some(px(420.0)), margin_top: Some(px(8.0)), ..Default::default() }) {
-                        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(6.0)), ..Default::default() }, test_id = "theme-editor-rows") { rows }
-                    }
-                    ui! { view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), margin_top: Some(px(12.0)), ..Default::default() }) {
-                        ui! { button(label = "Save".to_string(), disabled = move || busy.get(), on_click = move || save(), test_id = "theme-editor-save", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Primary)) }
-                        ui! { button(label = "Cancel".to_string(), on_click = move || cancel(), test_id = "theme-editor-cancel", style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Secondary)) }
-                    } }
-                    switch(move || e.get(), move |err| crate::settings_suite::card_error_line(&err))
-                }
-            }
-        })
+            text_input(
+                value = value,
+                on_change = move |typed: String| on_color(index, typed),
+                style = field,
+                test_id = "theme-editor-input",
+            )
+            .a11y_label(token)
+        }
     }
 }

@@ -37,14 +37,14 @@ impl SearchApi for IdeaChatBackend {
     // refuses with a sentence naming it (the roles mapping refuses the
     // same way, and the timezone offset the date filters would need never
     // comes to this server).
-    async fn search_messages(server_id: i64, query: String, _tz_offset_minutes: i64, offset: i64) -> Result<SearchResults, ServerError> {
+    async fn search_messages(server_id: i64, query: String, _tz_offset_minutes: i64, offset: i64) -> Result<SearchPage, ServerError> {
         let parsed = discord_server::search::parse(query.as_ref());
         match refused_filter(&parsed) {
             None => {},
             Some(why) => return Err(ServerError::failed(why)),
         }
         if parsed.is_empty() {
-            return Ok(SearchResults { total: 0, hits: Vec::new(), query: parsed })
+            return Ok(SearchPage { hits: Vec::new(), next: None })
         }
         let mut args = Vec::new();
         args.push(client::arg(scope_of(live::wire_of(server_id))));
@@ -58,11 +58,9 @@ impl SearchApi for IdeaChatBackend {
                     .iter()
                     .map(|message| search_hit_of(message, &world))
                     .collect();
-                let filtered = keep_from(keep_in(hits, &parsed.in_channels), &parsed.from);
-                Ok(SearchResults {
-                    total: search_total(offset.max(0), filtered.len() as i64, rows.len() == SEARCH_PAGE),
-                    hits: filtered,
-                    query: parsed,
+                Ok(SearchPage {
+                    hits: keep_from(keep_in(hits, &parsed.in_channels), &parsed.from),
+                    next: next_page(offset.max(0), rows.len()),
                 })
             },
         }
@@ -72,12 +70,12 @@ impl SearchApi for IdeaChatBackend {
 /// One server page of search rows: the verb answers 25 at a time.
 pub(crate) const SEARCH_PAGE: usize = 25;
 
-/// The server never says how many rows match in all, so a full page is the
-/// only sign more may follow: in that case `total` carries one row beyond
-/// what this page returned (so the load-more row shows); a short page is the
-/// end of the results. Either way `offset` counts the pages already read.
-pub(crate) fn search_total(offset: i64, hits: i64, full_page: bool) -> i64 {
-    offset + hits + if full_page { 1 } else { 0 }
+/// Where the page after the one at `offset` starts. The server never says how
+/// many rows match in all, so a full page is the only sign more may follow.
+/// `rows` counts them as they came: the filters above drop some of them, and
+/// the server's offset knows nothing of that.
+pub(crate) fn next_page(offset: i64, rows: usize) -> Option<i64> {
+    (rows == SEARCH_PAGE).then_some(offset + SEARCH_PAGE as i64)
 }
 
 // --- helpers this area shares -------------------------------------------
@@ -91,7 +89,7 @@ pub(crate) fn search_hit_of(message: &Message, world: &chat_model::live::State) 
         channel_id: live::see(message.channel),
         channel_name: channel_name_of(message.channel, world),
         author_id: live::see(message.author),
-        author_username: author_handle(message.author, world),
+        author_username: live::handle_of(world, message.author),
         author_display_name: display_for(message.author, world),
         author_avatar: avatar_for(message.author, world),
         content: live::readable_body(&message.body, world),
@@ -182,13 +180,6 @@ fn channel_name_of(channel: Id, world: &chat_model::live::State) -> String {
     }
 }
 
-fn author_handle(user: Id, world: &chat_model::live::State) -> String {
-    match world.users.get(&user) {
-        None => live::see(user).to_string(),
-        Some(found) => found.handle.clone(),
-    }
-}
-
 fn display_for(user: Id, world: &chat_model::live::State) -> Option<String> {
     match world.users.get(&user) {
         None => None,
@@ -219,7 +210,7 @@ mod tests {
         // The mapping is pure over the row and the state: a `<@uuid>` body
         // comes back as `@handle`; a token the state cannot name stays raw.
         let mut world = State::default();
-        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None });
         let message = Message {
             id: uid(100),
             channel: uid(10),
@@ -241,12 +232,6 @@ mod tests {
         let gone = uid(99);
         let raw = Message { body: format!("hi <@{}>", gone), ..message.clone() };
         assert_eq!(search_hit_of(&raw, &world).content, raw.body.clone());
-    }
-
-    #[test]
-    fn every_stubbed_area_answers_the_shared_refusal() {
-        let refusal = model::not_supported();
-        assert_eq!(crate::errors::friendly(&refusal), "not supported on this server");
     }
 
     #[test]
@@ -306,12 +291,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_query_answers_an_empty_page() {
-        let q = discord_server::search::parse("");
-        assert_eq!(q.is_empty(), true);
-        let results = SearchResults { total: 0, hits: Vec::new(), query: q.clone() };
-        assert_eq!(results.total, 0);
-        assert_eq!(results.hits.len(), 0);
+    fn an_empty_query_asks_for_nothing() {
+        assert_eq!(discord_server::search::parse("").is_empty(), true);
     }
 
     #[test]
@@ -352,14 +333,9 @@ mod tests {
     }
 
     #[test]
-    fn a_full_page_promises_more_and_total_carries_the_pages_already_read() {
-        // Full server page (25 rows): `total` sits one above the hits, so the
-        // load-more row shows; a short page is the end, so it does not.
-        assert_eq!(search_total(0, 25, true), 26);
-        assert_eq!(search_total(0, 3, false), 3);
-        // The offset adds: a full second page shows the load-more row, a
-        // short last page does not.
-        assert_eq!(search_total(25, 25, true), 51);
-        assert_eq!(search_total(50, 4, false), 54);
+    fn a_full_page_says_where_the_next_one_starts() {
+        assert_eq!(next_page(0, 25), Some(25));
+        assert_eq!(next_page(25, 25), Some(50));
+        assert_eq!(next_page(50, 4), None);
     }
 }

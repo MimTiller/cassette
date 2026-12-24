@@ -28,6 +28,8 @@ struct Ctx {
     perms: Option<MyPermissions>,
     /// Bumped when `perms` changes, so reactive reads of [`can`] redraw.
     perms_rev: Option<Signal<u32>>,
+    /// Bumped when how someone looks changes (see [`people_revision`]).
+    people_rev: Option<Signal<u32>>,
     /// The open channel, for [`can_here`].
     channel: Option<Signal<Option<i64>>>,
     roles: RolesSnapshot,
@@ -48,10 +50,13 @@ fn with<R>(f: impl FnOnce(&mut Ctx) -> R) -> R {
 }
 
 fn bump() {
-    if let Some(rev) = with(|c| {
+    let rev = with(|c| {
         c.names_version += 1;
         c.rev
-    }) {
+    });
+    // A name can be recorded on the login screen, where the last shell's
+    // signals are gone.
+    if let Some(rev) = rev.filter(|rev| rev.is_alive()) {
         rev.set(rev.get() + 1);
     }
 }
@@ -69,12 +74,35 @@ pub fn revision() -> u32 {
     with(|c| c.rev).map(|rev| rev.get()).unwrap_or(0)
 }
 
-/// The message list's revision signal, bumped whenever roles change.
+/// Read the people revision, so a reactive closure that calls this redraws
+/// when anyone's picture, display name or decoration changes. Unlike
+/// [`revision`], a new message does not move it.
+pub fn people_revision() -> u32 {
+    with(|c| c.people_rev).filter(|rev| rev.is_alive()).map(|rev| rev.get()).unwrap_or(0)
+}
+
+/// The signed-in account's username, for a reactive closure: it can change.
+pub(crate) fn my_username() -> String {
+    people_revision();
+    crate::auth::current_username()
+}
+
+/// Redraw everything that shows how a person looks (the people registry in
+/// `crate::auth` calls this when an entry changes).
+pub fn people_changed() {
+    if let Some(rev) = with(|c| c.people_rev).filter(|rev| rev.is_alive()) {
+        rev.update(|n| n + 1);
+    }
+}
+
+/// Start with no server (once, from `app_shell`: someone else may have signed
+/// in). `rev` is the message list's revision signal, bumped whenever roles
+/// change.
 pub fn install(rev: Signal<u32>) {
     let perms_rev = runtime_core::signal(0u32);
+    let people_rev = runtime_core::signal(0u32);
     with(|c| {
-        c.rev = Some(rev);
-        c.perms_rev = Some(perms_rev);
+        *c = Ctx { rev: Some(rev), perms_rev: Some(perms_rev), people_rev: Some(people_rev), ..Default::default() };
     });
 }
 
@@ -105,19 +133,13 @@ pub fn open_user_menu(user_id: i64, x: f32, y: f32) {
     }
 }
 
-/// A press handler for `user_id`'s avatar or name: a click opens their card,
-/// a right-click (a secondary press only ever delivers `Began`) their menu.
+/// A press handler for `user_id`'s avatar or name: a press opens their card, a
+/// right press their menu.
 pub fn author_press(user_id: i64) -> Rc<dyn Fn(&runtime_core::TouchEvent) -> runtime_core::TouchResponse> {
-    Rc::new(move |ev: &runtime_core::TouchEvent| {
-        let p = ev.window_position;
-        let secondary = runtime_shared::touch::pointer_button().opens_context_menu();
-        match ev.phase {
-            runtime_core::TouchPhase::Began if secondary => open_user_menu(user_id, p.x, p.y),
-            runtime_core::TouchPhase::Ended if !secondary => open_user(user_id, p.x, p.y),
-            _ => {}
-        }
-        runtime_core::TouchResponse::CONSUMED
-    })
+    Rc::new(crate::controls::on_press_or_menu(
+        move |x, y| open_user(user_id, x, y),
+        move |x, y| open_user_menu(user_id, x, y),
+    ))
 }
 
 /// The active server's members. Switching servers drops the old server's
@@ -148,9 +170,6 @@ fn set_members(server_id: Option<i64>, members: &[discord_server::server_setting
 /// first roster for a server (entering it from the rail, creating it, a
 /// refresh) also fetches its roles and the signed-in user's permissions.
 pub fn members_loaded(server_id: i64, members: &[discord_server::server_settings::MemberInfo]) {
-    for m in members {
-        crate::auth::remember_display_name(&m.username, m.display_name.clone());
-    }
     let switched = set_members(Some(server_id), members);
     bump();
     if switched {
@@ -261,16 +280,52 @@ pub fn can_in(channel_id: i64, perm: Permissions) -> bool {
     })
 }
 
+/// The open channel.
+pub fn here() -> Option<i64> {
+    with(|c| c.channel).and_then(|ch| ch.get())
+}
+
 /// Whether the signed-in user has `perm` in the open channel.
 pub fn can_here(perm: Permissions) -> bool {
-    let channel = with(|c| c.channel).and_then(|ch| ch.get());
-    channel.is_some_and(|id| can_in(id, perm))
+    here().is_some_and(|id| can_in(id, perm))
+}
+
+/// Whether the signed-in user is known to lack `perm` in the open channel. That
+/// is not known before the permissions have loaded, nor for a channel that was
+/// made since.
+pub fn denied_here(perm: Permissions) -> bool {
+    here().is_some_and(|id| denied_in(id, perm))
+}
+
+fn denied_in(channel_id: i64, perm: Permissions) -> bool {
+    track_perms();
+    with(|c| {
+        c.perms.as_ref().is_some_and(|p| {
+            p.channels.iter().any(|(id, have)| *id == channel_id && !have.contains(perm))
+        })
+    })
 }
 
 /// The signed-in user's standing in the active server.
 pub fn my_rank() -> Rank {
     track_perms();
     with(|c| c.perms.as_ref().map_or(Rank::Everyone, |p| p.rank))
+}
+
+/// Whether the signed-in user may change a role at `position`: the owner any,
+/// everybody else those below their own.
+pub fn reaches(position: i64) -> bool {
+    my_rank().outranks(Rank::Role(position))
+}
+
+/// Whether the signed-in user may change `user_id`'s roles: the owner
+/// everybody's, their own too, and others those of whoever stands below them.
+/// The server also wants the permission to kick for it.
+pub(crate) fn gives_roles_to(user_id: i64) -> bool {
+    let mine = my_rank();
+    can(Permissions::MANAGE_ROLES)
+        && can(Permissions::KICK_MEMBERS)
+        && (mine == Rank::Owner || mine.outranks(rank_of(user_id)))
 }
 
 /// `user_id`'s standing in the active server: owner, else their highest
@@ -316,6 +371,19 @@ pub fn without_mentions(text: &str) -> String {
         .join(" ")
 }
 
+/// `text` with the people it mentions under the names a message shows for them,
+/// for where it stands as plain text.
+pub fn with_shown_names(text: &str) -> String {
+    segments(text)
+        .into_iter()
+        .map(|s| match s {
+            MentionSeg::Text(t) => t,
+            MentionSeg::Everyone(name) | MentionSeg::Role { name, .. } => format!("@{name}"),
+            MentionSeg::User { name, .. } => format!("@{}", crate::auth::shown_name(&name)),
+        })
+        .collect()
+}
+
 /// The role colour for `username`'s name, if they hold a coloured role.
 pub fn name_color(username: &str) -> Option<String> {
     with(|c| {
@@ -344,28 +412,61 @@ pub fn mentions_me(message_id: i64) -> bool {
     with(|c| c.mentions_me.contains(&message_id))
 }
 
-/// What `@` can complete to: members, then `everyone` / `here`, then roles
-/// (only the mentionable ones unless the user may mention everyone).
-pub fn completion_pool() -> Vec<String> {
-    let everyone = can_mention_everyone();
-    with(|c| {
-        let mut out: Vec<String> = c.users.iter().map(|(_, n)| n.clone()).collect();
-        out.sort_by_key(|n| n.to_lowercase());
-        out.push("everyone".into());
-        out.push("here".into());
-        out.extend(c.roles.roles.iter().filter(|r| everyone || r.mentionable).map(|r| r.name.clone()));
-        out
-    })
+/// Something an `@` can name.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mentionable {
+    /// A member, by handle.
+    Member(String),
+    Everyone,
+    /// Everyone who is online.
+    Here,
+    Role(String),
 }
 
-/// What a completion is, for the dropdown's hint: `None` for a member.
-pub fn completion_hint(name: &str) -> Option<String> {
-    match name {
-        "everyone" => Some("Notify everyone in this server".into()),
-        "here" => Some("Notify everyone online".into()),
-        _ if with(|c| c.roles.roles.iter().any(|r| r.name == name)) => Some("Role".into()),
-        _ => Some(crate::auth::shown_name(name)).filter(|shown| shown != name),
+impl Mentionable {
+    /// What stands after the `@`.
+    pub fn name(&self) -> &str {
+        match self {
+            Mentionable::Member(name) | Mentionable::Role(name) => name,
+            Mentionable::Everyone => "everyone",
+            Mentionable::Here => "here",
+        }
     }
+
+    /// Whether a word that begins like this can become this name. Somebody is
+    /// found by the name that shows as well as by the handle.
+    pub fn begins_with(&self, start: &str) -> bool {
+        let start = start.to_lowercase();
+        let shown = match self {
+            Mentionable::Member(handle) => crate::auth::shown_name(handle).to_lowercase(),
+            _ => String::new(),
+        };
+        self.name().to_lowercase().starts_with(&start) || shown.starts_with(&start)
+    }
+}
+
+/// What `@` can complete to: members, then `everyone` / `here`, then roles
+/// (only the mentionable ones unless the user may mention everyone). Roles
+/// can share a name, which is all that an `@` says of them, so it is there
+/// once.
+pub fn completion_pool() -> Vec<Mentionable> {
+    let everyone = can_mention_everyone();
+    with(|c| {
+        let mut members: Vec<&String> = c.users.iter().map(|(_, handle)| handle).collect();
+        members.sort_by_key(|handle| handle.to_lowercase());
+        let mut roles: Vec<&String> = Vec::new();
+        for role in c.roles.roles.iter().filter(|r| everyone || r.mentionable) {
+            if !roles.contains(&&role.name) {
+                roles.push(&role.name);
+            }
+        }
+        members
+            .into_iter()
+            .map(|handle| Mentionable::Member(handle.clone()))
+            .chain([Mentionable::Everyone, Mentionable::Here])
+            .chain(roles.into_iter().map(|name| Mentionable::Role(name.clone())))
+            .collect()
+    })
 }
 
 /// The user ids of the active server's members.
@@ -530,6 +631,16 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_not_in_the_list_neither_grants_nor_denies() {
+        with_ctx(|| {
+            assert!(!denied_in(42, Permissions::SEND_MESSAGES));
+            assert!(denied_in(42, Permissions::BAN_MEMBERS));
+            assert!(!denied_in(99, Permissions::SEND_MESSAGES));
+        });
+        assert!(!denied_in(42, Permissions::SEND_MESSAGES), "nor does anything before the permissions load");
+    }
+
+    #[test]
     fn my_rank_is_the_snapshot_rank() {
         with_ctx(|| {
             assert_eq!(my_rank(), Rank::Role(3));
@@ -583,25 +694,30 @@ mod tests {
     #[test]
     fn the_completion_pool_lists_members_then_channels_then_roles() {
         with_ctx(|| {
-            let pool = completion_pool();
-            assert_eq!(pool[0], "ada");
-            assert_eq!(pool[1], "bob");
-            assert_eq!(pool[2], "everyone");
-            assert_eq!(pool[3], "here");
-            // The signed-in user may mention everyone, so the role joins too.
-            assert_eq!(pool[4], "r10");
-            assert_eq!(pool.len(), 5);
+            // The signed-in user may mention everyone, so the roles join too.
+            // Two have one name.
+            with(|c| c.roles.roles.extend([role(11, 4), CustomRole { name: "r10".into(), ..role(12, 3) }]));
+            let names: Vec<String> = completion_pool().iter().map(|m| m.name().to_string()).collect();
+            assert_eq!(names, ["ada", "bob", "everyone", "here", "r10", "r11"]);
         });
     }
 
     #[test]
-    fn completion_hints_describe_channels_and_roles_only() {
+    fn plain_text_names_people_as_a_message_does() {
         with_ctx(|| {
-            assert_eq!(completion_hint("everyone").as_deref(), Some("Notify everyone in this server"));
-            assert_eq!(completion_hint("here").as_deref(), Some("Notify everyone online"));
-            assert_eq!(completion_hint("r10").as_deref(), Some("Role"));
-            // A member with no display name gets no hint.
-            assert_eq!(completion_hint("ada"), None);
+            crate::auth::remember_display_name("ada", Some("Ada L.".into()));
+            assert_eq!(with_shown_names("@ada and @bob, ask @r10"), "@Ada L. and @bob, ask @r10");
+            assert_eq!(with_shown_names("ada@example.com, @everyone"), "ada@example.com, @everyone");
+            crate::auth::remember_display_name("ada", None);
         });
+    }
+
+    #[test]
+    fn a_word_finds_a_member_by_either_name() {
+        let ada = Mentionable::Member("al1815".into());
+        crate::auth::remember_people([("al1815".to_string(), crate::auth::Person { display_name: Some("Ada".into()), ..Default::default() })]);
+        assert!(ada.begins_with("") && ada.begins_with("AL") && ada.begins_with("ad"));
+        assert!(!ada.begins_with("1815"));
+        assert!(Mentionable::Everyone.begins_with("ev") && !Mentionable::Here.begins_with("ev"));
     }
 }

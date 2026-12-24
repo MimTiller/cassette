@@ -3,7 +3,7 @@
 
 use crate::theme;
 
-use runtime_core::{AlignItems, Color, FlexDirection, FontWeight, JustifyContent, Length, Shadow, StyleRules, TextTransform, Tokenized};
+use runtime_core::{Color, FlexDirection, FontWeight, Length, Shadow, StyleRules, TextTransform, Tokenized};
 
 /// Rounded corners: all four radii `r` and nothing else, for use as a
 /// struct-update base (`StyleRules { …, ..rounded(8.0) }`).
@@ -82,58 +82,10 @@ pub fn borderless_input() -> StyleRules {
     }
 }
 
-/// The app's single canonical **modal-card** surface: one elevation
-/// treatment for every full-screen modal (Create Channel, Invite, Join a
-/// Server, Create a Server, rename / delete confirms, channel permissions,
-/// the avatar crop dialog). A `BG_FLOATING` card lifted off the OVERLAY
-/// scrim by a real drop shadow (SHADOW role, `0 8px 16px`) and radius 8, so
-/// modals read as floating cards, never as punched holes in the page.
-/// Callers struct-update off this to add their own `width`/`height`
-/// overrides, `padding_*` etc. that live on the card itself; the scrim
-/// (`col(theme::OVERLAY)` full-window wrapper) and the header/footer rows
-/// are the callers' visible structure around this.
-pub fn modal_card(width: f32) -> StyleRules {
-    with_radius(
-        StyleRules {
-            position: Some(runtime_core::Position::Relative),
-            width: Some(px(width)),
-            background: Some(col(theme::BG_FLOATING)),
-            shadow: Some(Shadow { x: 0.0, y: 8.0, blur: 16.0, color: col(theme::SHADOW) }),
-            flex_direction: Some(FlexDirection::Column),
-            ..Default::default()
-        },
-        8.0,
-    )
-}
-
-/// The **footer strip** inside a modal card: the row of action buttons sits
-/// on one step darker than the card (`BG_SECONDARY` — darker than
-/// `BG_FLOATING` in every palette) so the buttons read as the modal's own
-/// action band, not as loose pills on the card face. A flex row, right
-/// aligned; a secondary button comes in left of the primary. Callers add
-/// their `margin_*`/`padding_*` on top.
-pub fn footer_strip() -> StyleRules {
-    with_radius(
-        StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::FlexEnd),
-            gap: Some(px(8.0)),
-            padding_top: Some(px(12.0)),
-            padding_bottom: Some(px(16.0)),
-            padding_left: Some(px(16.0)),
-            padding_right: Some(px(16.0)),
-            background: Some(col(theme::BG_SECONDARY)),
-            ..Default::default()
-        },
-        8.0,
-    )
-}
-
 /// The single **popover** (floating menu) surface: the emoji / GIF picker
 /// cards, the profile card, context menus and the server dropdown all share
-/// this — `BG_FLOATING` fill, radius 8, the same drop shadow as the modal
-/// cards, and a 1px `DIVIDER` edge so a menu keeps its boundary even over a
+/// this — `BG_FLOATING` fill, radius 8, the same drop shadow as the dialogs,
+/// and a 1px `DIVIDER` edge so a menu keeps its boundary even over a
 /// near-identical fill. Callers struct-update off this for their own
 /// `width`/`height`/`position`.
 pub fn popover_panel() -> StyleRules {
@@ -156,11 +108,27 @@ pub fn popover_panel() -> StyleRules {
     )
 }
 
+/// The space between a popup menu's edge and its rows.
+const MENU_PAD: f32 = 6.0;
+
+/// The chrome of a popup menu: a [`popover_panel`] around a column of
+/// `MenuItem` rows. Callers set the width.
+pub fn menu_panel() -> StyleRules {
+    StyleRules {
+        gap: Some(px(2.0)),
+        padding_top: Some(px(MENU_PAD)),
+        padding_right: Some(px(MENU_PAD)),
+        padding_bottom: Some(px(MENU_PAD)),
+        padding_left: Some(px(MENU_PAD)),
+        ..popover_panel()
+    }
+}
+
 /// The app's single canonical **text-field** style: every typed input
 /// (login, sign-up, role name, emoji name, invite code, Join a Server,
 /// DM search, settings fields) shares this treatment — a 1px DIVIDER edge
-/// so the field reads as a field on any fill, `BG_INPUT` panel, a pinned
-/// caret visible on the dark fill, and one height / horizontal padding /
+/// so the field reads as a field on any fill, the theme's `well` inside it, a
+/// caret pinned to the text's colour, and one height / horizontal padding /
 /// corner radius. Callers override only what their row needs
 /// (`flex_grow`, `align_self`, a `margin_*`) by struct-updating off this.
 /// The framework has no author focus-state hook on a plain `StyleRules`,
@@ -172,7 +140,7 @@ pub fn text_field_style() -> StyleRules {
             height: Some(px(34.0)),
             padding_left: Some(px(10.0)),
             padding_right: Some(px(10.0)),
-            background: Some(col(theme::BG_INPUT)),
+            background: Some(theme::well()),
             color: Some(col(theme::TEXT_STRONG)),
             caret_color: Some(col(theme::TEXT_STRONG)),
             border_top_width: Some(Tokenized::Literal(1.0)),

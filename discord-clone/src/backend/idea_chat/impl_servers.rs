@@ -1,6 +1,6 @@
 //! Servers and channels over the idea-chat RPCs: listing rides the reducer
-//! state (idea-chat has no list RPC), the mutations are calls whose facts
-//! arrive as live events, and invites are the preview-then-join pair.
+//! state (idea-chat has no list RPC), and the mutations are calls whose facts
+//! arrive as live events.
 //! A space's channels come from `State.channels` keyed by `Channel.space`.
 
 use crate::backend::*;
@@ -12,7 +12,13 @@ impl ServersApi for IdeaChatBackend {
     // No list RPC: the snapshot carries every space the viewer is in, in
     // `space_order` order.
     async fn list_servers() -> Result<Vec<ServerSummary>, ServerError> {
-        Ok(servers_of(live::snapshot()))
+        let world = live::snapshot();
+        // Without a connection's state there is no telling, and an empty list
+        // would say that the viewer is in no server.
+        if world.me.is_none() {
+            return Err(ServerError::Network("not connected yet".to_string()));
+        }
+        Ok(servers_of(world))
     }
 
     // `create_space(name)` answers the new space's id; its first channels
@@ -31,9 +37,15 @@ impl ServersApi for IdeaChatBackend {
     }
 
     // Channels come from the snapshot, filtered to this space, in position
-    // order; idea-chat has no per-space channel RPC.
+    // order; idea-chat has no per-space channel RPC. A space that was joined or
+    // made a moment ago is not in the snapshot yet, which is not the same as a
+    // space without channels.
     async fn list_channels(server_id: i64) -> Result<Vec<ChannelSummary>, ServerError> {
-        Ok(channels_of(live::snapshot(), live::wire_of(server_id)))
+        let (world, space) = (live::snapshot(), live::wire_of(server_id));
+        if !world.spaces.contains_key(&space) {
+            return Err(ServerError::failed("that space is not on this server"));
+        }
+        Ok(channels_of(world, space))
     }
 
     // `create_channel(space, kind, name, category)`: RWND's channel kind is
@@ -86,26 +98,29 @@ impl ServersApi for IdeaChatBackend {
         }
     }
 
-    // `rename_channel(channel, name)` answers the fresh channel.
+    // `update_channel(channel, name, topic, category, view, post)` states all
+    // of a space's channel, so what stays is restated from the state. (The
+    // wire's `rename_channel` is for threads and group conversations.)
     async fn rename_channel(
-        _server_id: i64,
+        server_id: i64,
         channel_id: i64,
         new_name: String,
     ) -> Result<ChannelResult, ServerError> {
-        let mut args = Vec::new();
-        args.push(client::arg(live::wire_of(channel_id)));
-        args.push(client::arg(&new_name));
-        match client::call_as::<Channel>("rename_channel", args).await {
-            Err(e) => Err(e),
-            Ok(channel) => Ok(ChannelResult {
-                channel_id: live::see(channel.id),
-                server_id: match channel.space {
-                    Some(space) => live::see(space),
-                    None => _server_id,
-                },
-                name: Some(channel.name),
-            }),
-        }
+        let id = live::wire_of(channel_id);
+        let world = live::snapshot();
+        let Some(now) = world.channels.get(&id) else {
+            return Err(ServerError::failed("that channel is not on this server"));
+        };
+        let args = vec![
+            client::arg(id),
+            client::arg(&new_name),
+            client::arg(&now.topic),
+            client::arg(now.category),
+            client::arg(now.view),
+            client::arg(now.post),
+        ];
+        let fresh = client::call_as::<Channel>("update_channel", args).await?;
+        Ok(ChannelResult { channel_id, server_id, name: Some(fresh.name) })
     }
 
     // `delete_channel(channel)` answers unit; the `ChannelRemoved` event
@@ -242,33 +257,21 @@ impl InvitesApi for IdeaChatBackend {
         }
     }
 
-    // The preview-then-join pair: `invite_preview(code)` shows the space,
-    // then `join_space(code)` (Answer<Id>) actually joins it.
-    async fn redeem_invite(code: String) -> Result<RedeemResult, ServerError> {
-        let mut preview_args = Vec::new();
-        preview_args.push(client::arg(&code));
-        match client::call_as::<chat_model::InvitePreview>("invite_preview", preview_args).await {
-            Err(e) => Err(e),
-            Ok(_) => {
-                let mut join_args = Vec::new();
-                join_args.push(client::arg(&code));
-                match client::call_as::<Id>("join_space", join_args).await {
-                    Err(e) => Err(e),
-                    Ok(space) => {
-                        let world = live::snapshot();
-                        Ok(RedeemResult {
-                            server_id: live::see(space),
-                            user_id: match world.me {
-                                Some(me) => live::see(me.user.id),
-                                None => 0,
-                            },
-                            already_member: false,
-                            role: "member".to_string(),
-                        })
-                    },
-                }
-            },
+    async fn redeem_invite(code: String) -> Result<i64, ServerError> {
+        let joined = client::call_as::<Id>("join_space", vec![client::arg(&code)]).await;
+        joined.map(live::see).map_err(refused_invite)
+    }
+}
+
+/// What to say of an invite that the server refused. For a code that it never
+/// made, one that ran out, one that was used up and one that was taken back it
+/// has the same words, and those do not speak of invites.
+fn refused_invite(why: ServerError) -> ServerError {
+    match why {
+        ServerError::Failed(said) if said == model::NOT_FOUND_MESSAGE => {
+            ServerError::failed("This invite is wrong, or it has run out.")
         }
+        other => other,
     }
 }
 
@@ -396,6 +399,19 @@ mod tests {
 
     fn uid(n: u128) -> Id {
         Id::from_u128(n)
+    }
+
+    #[test]
+    fn a_refused_invite_speaks_of_the_invite() {
+        let refused = |why: &str| {
+            let body = serde_json::json!({ "e": { "failed": { "why": why } } });
+            match refused_invite(model::decode_error(body)) {
+                ServerError::Failed(said) => said,
+                other => panic!("a refusal became {other:?}"),
+            }
+        };
+        assert_eq!(refused("not_found"), "This invite is wrong, or it has run out.");
+        assert_eq!(refused("forbidden"), "You don't have permission to do that.");
     }
 
     fn empty_members() -> BTreeMap<Id, chat_model::Member> {

@@ -90,9 +90,14 @@ fn load(account: &str) -> Vec<CustomTheme> {
     serde_json::from_str::<Vec<CustomTheme>>(&held).unwrap_or_default()
 }
 
-fn persist(account: &str, themes: &[CustomTheme]) {
+/// The account `from` is called `to` now: its themes go along.
+pub(crate) fn username_changed(from: &str, to: &str) {
+    crate::auth::move_stored(&key(from), &key(to));
+}
+
+fn persist(account: &str, themes: &[CustomTheme]) -> Result<(), ServerError> {
     let encoded = serde_json::to_string(themes).unwrap_or_default();
-    let _ = store().set_now(&key(account), &encoded);
+    store().set_now(&key(account), &encoded).map_err(|_| ServerError::failed("this device has no room for the theme"))
 }
 
 impl ThemesApi for IdeaChatBackend {
@@ -109,7 +114,7 @@ impl ThemesApi for IdeaChatBackend {
         let mut themes = load(&account);
         let theme = save(&mut themes, name, base, colors)
             .map_err(ServerError::failed)?;
-        persist(&account, &themes);
+        persist(&account, &themes)?;
         Ok(theme)
     }
 
@@ -120,7 +125,7 @@ impl ThemesApi for IdeaChatBackend {
         let account = crate::auth::current_username();
         let mut themes = load(&account);
         let theme = rename(&mut themes, from, to).map_err(ServerError::failed)?;
-        persist(&account, &themes);
+        persist(&account, &themes)?;
         Ok(theme)
     }
 
@@ -128,8 +133,7 @@ impl ThemesApi for IdeaChatBackend {
         let account = crate::auth::current_username();
         let mut themes = load(&account);
         remove(&mut themes, name).map_err(ServerError::failed)?;
-        persist(&account, &themes);
-        Ok(())
+        persist(&account, &themes)
     }
 }
 
@@ -207,7 +211,7 @@ mod tests {
         );
         assert_eq!(
             save(&mut list, "ok".into(), "dark".into(), vec!["not-a-hex".to_string(); COLOR_COUNT]).unwrap_err(),
-            "every colour must be a #rrggbb hex"
+            "every colour must look like #5865f2 or rgba(88, 101, 242, 0.5)"
         );
         assert!(list.is_empty());
     }

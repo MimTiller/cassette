@@ -1,82 +1,34 @@
-//! `profile_settings` — the Profile screen: a circular avatar (uploaded image
-//! when set, else the colored circle + first letter of the name), the display
-//! name and "about me" (loaded from the server, stored with `set_profile`),
-//! and the avatar controls: "Change avatar" (opens the `file-picker` SDK's
-//! native file-open UI, reads the chosen image, validates its type and size
-//! against the backend's cap, base64-encodes it into a `data:image/…;base64,`
-//! URL and fires the `set_avatar` server fn) and "Remove".
+//! `profile_settings` — the Profile page of the settings: the display name and
+//! "About me" (stored with `set_profile` from the bar that shows up once one
+//! of them was changed), and the avatar (`PicturePart`), stored with
+//! `set_avatar`. Beside the fields stands the card that others see
+//! (`ProfilePreview`).
 //!
-//! The avatar URL rides the shared client avatar registry
-//! (`crate::auth::remember_avatar` / `crate::auth::avatar_for`) so every
-//! other surface (message rows, member lists, DMs) shows the uploaded image
-//! without re-fetching.
-//!
-//! Idioms, each verified against this crate:
-//! - styles are plain `StyleRules` via the `style_helpers` `px` / `col`
-//!   constructors (one static pass, no live style engine);
-//! - the placeholder-vs-image swap is a node-level reactive
-//!   `if !avatar_url.get().is_empty() { … } else { … }` inside `ui!` — the
-//!   `if` condition reads a signal (`.get()`), so it lowers to the `when`
-//!   primitive (mounts the chosen branch, unmounts the other on toggle).
-//!   `StyleRules` is not `Copy`, so EVERY style used inside the branch is
-//!   written INLINE in `style = …` (created fresh per evaluation, never
-//!   captured across the `when` boundary);
-//! - the Change-avatar / Remove pills are `view {…}.on_touch(|ev| …)` chains
-//!   with the `TouchPhase::Ended` guard — the app's standard click pattern;
-//! - the picker → RPC round trip runs in `runtime_core::spawn_then_in`,
-//!   anchored on the app shell, with `av_busy` + `av_error` signals keying
-//!   the labels reactively (the
-//!   `ServerSettingsPanel` triple, minus the paste input).
+//! Also the encoding of picked files, which the message box and the server's
+//! icon share.
 
-use crate::avatar_chip::AvatarFrame;
-use icons_lucide::FILE;
-use runtime_core::icon;
-use crate::theme;
-use crate::controls::{ButtonKind};
-use crate::style_helpers::{col, px, rounded};
-use runtime_core::{
-    component,
-    ui,
-    AlignItems,
-    Element,
-    FlexDirection,
-    FontWeight,
-    JustifyContent,
-    ObjectFit,
-    Overflow,
-    StyleRules,
-    Tokenized,
-    TouchPhase,
-    TouchResponse,
-    signal,
-};
+use std::rc::Rc;
 
-// The file-picker SDK: "Change avatar" presents the platform's native
-// file-open UI. Imperative API only — no scene handler — so it needs NO
-// `register_scene_extensions` entry (unlike the markdown SDK).
-use file_picker::{FilePicker, PickRequest, PickOutcome, MediaKind};
+use crate::backend::ABOUT_MAX;
+use crate::dialog::{DialogField, DialogPart};
+use crate::form::Form;
+use crate::icon_button::Press;
+use crate::picture_part::PicturePart;
+use crate::profile_preview::ProfilePreview;
+use crate::settings_suite::settings_card;
+use crate::style_helpers::{px, text_field_style};
+use crate::styles::{LengthNote, LengthNoteTone, ProfileColumns, ProfileForm, SettingsPage};
+use crate::unsaved_bar::UnsavedBar;
+use runtime_core::accessibility::AccessibilityProps;
+use runtime_core::{component, memo, rx, signal, ui, untrack, Element, IntoElement, Signal, StyleRules};
 
-// The same Discord dark palette as `app.rs`, kept local so the screen is
-// self-contained.
+const ABOUT_ROWS: u32 = 5;
+const ABOUT_PAD: f32 = 8.0;
 
-/// The avatar preview's size on the Profile screen.
-const AVATAR_PREVIEW: f32 = 112.0;
-
-fn grow(v: f32) -> Tokenized<f32> {
-    Tokenized::Literal(v)
-}
-
-/// The signed-in account's current avatar URL, read straight off the shared
-/// registry (`""` = none). ProfileSettings is rebuilt inside the `authed`
-/// switch, so a plain read at build time captures the post-login value; the
-/// "Change avatar" flow below writes the local `avatar_url` signal the chip
-/// binds reactively, so within the open screen an upload re-renders.
-fn seeded_avatar() -> String {
-    let name = crate::auth::current_username();
-    if name.is_empty() {
-        return String::new();
-    }
-    crate::auth::avatar_for(name.as_str()).unwrap_or_default()
+/// Make `picture`, a `data:` URL, the account's avatar, or take the avatar off.
+fn save_avatar(form: Form, picture: Option<String>) {
+    let done = if picture.is_some() { "Avatar changed" } else { "Avatar removed" };
+    form.send(crate::auth::update_avatar(picture), done, |()| {});
 }
 
 // --- avatar upload plumbing (picker callback + robot hook share these) -----
@@ -85,6 +37,10 @@ fn seeded_avatar() -> String {
 /// layer) — the whole `data:<mime>;base64,…` URL must fit it. Enforced
 /// client-side so the rejection shows inline instead of a pointless RPC.
 pub(crate) const AVATAR_URL_MAX_BYTES: usize = 256 * 1024;
+
+/// The most a picture that moves may have, which is stored as it was picked:
+/// the server's cap for pictures.
+const MOVING_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 const B64_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -174,20 +130,21 @@ pub(crate) fn accepted_mime(mime: &str, bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// Validate picked bytes + reported MIME (type AND size against the backend's
-/// cap) and encode into the data URL the backend stores. `Err` carries the
-/// message shown inline on the screen.
-fn validate_and_encode(mime: &str, bytes: &[u8]) -> Result<String, String> {
-    validate_and_encode_small_image(mime, bytes, "avatar")
-}
+/// Why a file is refused that is no picture of the accepted kinds.
+pub(crate) const WRONG_KIND: &str = "Pick a PNG, JPEG, WebP or GIF picture.";
 
-/// The avatar-cap validate + encode, with `what` naming the image in the
-/// too-large message. Server icons share the avatar cap on the backend.
-pub(crate) fn validate_and_encode_small_image(mime: &str, bytes: &[u8], what: &str) -> Result<String, String> {
-    let kind = accepted_mime(mime, bytes).ok_or("Not a PNG/JPEG/WebP/GIF image — pick an image file")?;
+/// Encode a picture, checked against the backend's kinds and its cap for
+/// avatars and server icons, into the data URL that is stored. `Err` says why
+/// not.
+pub(crate) fn encode_small_image(mime: &str, bytes: &[u8]) -> Result<String, String> {
+    let kind = accepted_mime(mime, bytes).ok_or(WRONG_KIND)?;
+    let moving = crate::emoji_upload::animated(bytes);
+    if moving && bytes.len() > MOVING_MAX_BYTES {
+        return Err("That picture is over 8 MB.".to_string());
+    }
     let url = format!("data:{};base64,{}", kind, b64_encode(bytes));
-    if url.len() > AVATAR_URL_MAX_BYTES {
-        return Err(format!("{what} too large (max 256 KB)"));
+    if !moving && url.len() > AVATAR_URL_MAX_BYTES {
+        return Err("That picture is over 256 KB.".to_string());
     }
     Ok(url)
 }
@@ -256,44 +213,6 @@ pub fn validate_and_encode_file(filename: &str, declared_mime: &str, bytes: &[u8
     Ok(format!("data:{};base64,{}", mime, b64_encode(bytes)))
 }
 
-/// A file card: a document icon, the name (one line, cut with an ellipsis) and a small second line (a size or a type).
-/// `width` is the card's width; the height is `height`. Used on the composer strip and under messages.
-pub fn file_chip(name: &str, detail: &str, width: f32, height: f32) -> Element {
-    let name = name.to_string();
-    let detail = detail.to_string();
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(width)),
-            height: Some(px(height)),
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(8.0)),
-            padding_left: Some(px(10.0)),
-            padding_right: Some(px(10.0)),
-            background: Some(col(theme::BG_TERTIARY)),
-            flex_shrink: Some(grow(0.0)),
-            overflow: Some(Overflow::Hidden),
-            ..rounded(6.0)
-        }, test_id = "file-chip") {
-            icon(FILE).color(|| theme::live(theme::TEXT_LINK)).size(22.0)
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), flex_shrink: Some(grow(1.0)), min_width: Some(px(0.0)), ..Default::default() }) {
-                text(style = StyleRules {
-                    font_size: Some(px(13.0)),
-                    color: Some(col(theme::TEXT_LINK)),
-                    max_lines: Some(1u32),
-                    ..Default::default()
-                }) { name }
-                text(style = StyleRules {
-                    font_size: Some(px(11.0)),
-                    color: Some(col(theme::TEXT_MUTED)),
-                    max_lines: Some(1u32),
-                    ..Default::default()
-                }) { detail }
-            }
-        }
-    }
-}
-
 /// A short size for a file card: "850 B", "12 KB", "3.4 MB".
 pub fn human_size(bytes: u64) -> String {
     if bytes < 1024 {
@@ -305,7 +224,7 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-/// The same validate + encode as [`validate_and_encode`] but against the
+/// The same validate + encode as [`encode_small_image`] but against the
 /// message-attachment cap (avatars are capped far tighter). Reuses the
 /// shared `b64_encode` and `accepted_mime` rather than duplicating them.
 pub fn validate_and_encode_attachment(mime: &str, bytes: &[u8]) -> Result<String, String> {
@@ -317,439 +236,169 @@ pub fn validate_and_encode_attachment(mime: &str, bytes: &[u8]) -> Result<String
     Ok(url)
 }
 
-/// Thumbnail cell for the composer's pending-attachment strip: the image
-/// letterboxed into a `cell`-px square on a dark chip, so a strip of mixed
-/// aspect ratios stays even. The full-resolution image is only carried in
-/// the send frame, not rendered here.
-pub fn attachment_thumbnail(src: runtime_core::Reactive<String>, filename: String, cell: f32) -> Element {
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(cell)),
-            height: Some(px(cell)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            background: Some(col(theme::BG_TERTIARY)),
-            overflow: Some(Overflow::Hidden),
-            flex_shrink: Some(grow(0.0)),
-            ..rounded(6.0)
-        }) {
-            image(
-                src = move || src.get().clone(),
-                alt = format!("attachment: {filename}"),
-                style = StyleRules {
-                    width: Some(px(cell)),
-                    height: Some(px(cell)),
-                    object_fit: Some(ObjectFit::Contain),
-                    ..Default::default()
-                },
-            )
-        }
-    }
-}
-
-// Robot test hook (`avatar.upload`): the picker callback's validate → encode
-// → `set_avatar` path, callable through the robot bridge so an E2E test can
-// verify upload behaviour without driving the native file-open dialog (which
-// no in-page tool can tap). Compiled only into robot builds; the imports it
-// needs live inside the same gate.
+// The imports of the robot test hook (`avatar.upload`), compiled only into
+// robot builds.
 runtime_vocabulary::robot_only! {
     use runtime_vocabulary::robot_fn::{RobotArg, RobotCall, RobotFunction, RobotReply, register as robot_register};
     use runtime_shared::__serde_json as robot_json;
-    use std::rc::Rc;
+}
+
+/// The display name and "About me" that a profile has, as the fields show them:
+/// without a display name the username stands in for it.
+fn fields_of(display_name: Option<String>, about: String) -> (String, String) {
+    (display_name.unwrap_or_default(), about)
 }
 
 #[component]
 pub fn ProfileSettings() -> Element {
-    // The display name and "about me", loaded from the server; Save stores
-    // them with `set_profile`. An empty display name shows the username.
-    let username = crate::auth::current_username();
-    let display_name = signal(String::new());
-    let about = signal(String::new());
-    let profile_note = signal(String::new());
-    let profile_busy = signal(false);
-    // Replies land in this page's signals, so they are anchored to it.
-    let alive = runtime_core::ScopeAlive::current();
-    {
-        let me = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
-        runtime_core::spawn_then_in(&alive, crate::backend::get_user_profile(me, None), move |result| {
-            if let Ok(p) = result {
-                display_name.set(p.display_name.unwrap_or_default());
-                about.set(p.about);
-            }
-        });
-    }
-    let do_save = move || {
-        if profile_busy.get() {
+    let form = Form::new();
+    let (name, about) = (signal(String::new()), signal(String::new()));
+    let (banner, effect) = (signal(None), signal(None));
+    // What the server has, once it is known.
+    let saved: Signal<Option<(String, String)>> = signal(None);
+    let changed = memo(move || saved.get().is_some_and(|saved| saved != (name.get(), about.get())));
+    // The server says who is here soon after the start of the app, which may
+    // be after this page was opened.
+    let page = runtime_core::ScopeAlive::current();
+    runtime_core::effect!({
+        crate::mentions::people_revision();
+        if untrack(move || saved.get().is_some()) {
             return;
         }
-        profile_busy.set(true);
-        profile_note.set(String::new());
-        let dn = display_name.get();
-        let ab = about.get();
-        runtime_core::spawn_then_in(&alive, crate::backend::set_profile(dn, ab), move |result| {
-            match result {
-                Ok(saved) => {
-                    crate::auth::remember_display_name(&crate::auth::current_username(), saved.display_name);
-                    crate::mentions::names_changed();
-                    profile_note.set("Saved.".to_string());
-                }
-                Err(e) => profile_note.set(e),
-            }
-            profile_busy.set(false);
+        let me = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
+        runtime_core::spawn_then_in(&page, crate::backend::get_user_profile(me, None), move |profile| {
+            let (Ok(profile), None) = (profile, saved.get()) else { return };
+            let fields = fields_of(profile.display_name, profile.about);
+            name.set(fields.0.clone());
+            about.set(fields.1.clone());
+            saved.set(Some(fields));
+            banner.set(profile.profile_banner);
+            effect.set(profile.profile_effect);
         });
-    };
-    // The signed-in user's avatar URL (a `data:image/…;base64,` string,
-    // seeded from the shared registry) — written by the "Change avatar"
-    // picker flow below and read reactively by the avatar chip.
-    let avatar_url = signal(seeded_avatar());
-
-    // The avatar's first letter, recomputed whenever the name changes.
-    let avatar_letter = {
-        let name = display_name.clone();
-        // A signal, not the String, so this closure stays `Copy`.
-        let username = signal(username.clone());
-        move || {
-            let shown = name.get();
-            if shown.is_empty() { username.get() } else { shown }
-                .chars()
-                .next()
-                .map(|c| c.to_ascii_uppercase())
-                .unwrap_or('?')
-                .to_string()
+    });
+    let save = Press::from(move || {
+        let Some(before) = saved.get().filter(|_| changed.get()) else { return };
+        let sent = (name.get(), about.get());
+        // The other one may have been changed on another device meanwhile.
+        let new_name = Some(sent.0.clone()).filter(|name| *name != before.0);
+        let new_about = Some(sent.1.clone()).filter(|about| *about != before.1);
+        form.send(crate::backend::set_profile(new_name, new_about), "Changes saved", move |stored| {
+            let stored = fields_of(stored.display_name, stored.about);
+            // What was typed since then is the next change.
+            if name.get() == sent.0 {
+                name.set(stored.0.clone());
+            }
+            if about.get() == sent.1 {
+                about.set(stored.1.clone());
+            }
+            saved.set(Some(stored));
+        });
+    });
+    let reset = move || {
+        if let Some((saved_name, saved_about)) = saved.get() {
+            name.set(saved_name);
+            about.set(saved_about);
         }
+        form.error.set(String::new());
     };
 
-    let input_style = StyleRules {
-        // Full width, like the labels above the fields.
-        align_self: Some(runtime_core::AlignSelf::Stretch),
-        flex_grow: Some(grow(1.0)),
-        ..crate::style_helpers::text_field_style()
-    };
-
-    // The avatar controls share their state with the handlers: `av_busy` +
-    // `av_error` are the in-flight flag and the rejection line (the
-    // `ServerSettingsPanel` triple minus the paste input); `av_picking`
-    // separates "choose a file" from "saving" in the pill label.
-    let av_busy = signal(false);
-    let av_error = signal(String::new());
-    let av_picking = signal(false);
+    let has_avatar = memo(|| {
+        crate::mentions::people_revision();
+        crate::auth::avatar_for(&crate::mentions::my_username()).is_some()
+    });
+    let avatar = Form::new();
+    let store: Rc<dyn Fn(Option<String>)> = Rc::new(move |picture| save_avatar(avatar, picture));
 
     // Register the robot test hook so an MCP E2E can call `avatar.upload
-    // {mime, data_b64}` — the same validate → encode → `set_avatar` path the
-    // picker callback below runs — without the native file dialog.
+    // {mime, data_b64}`, which stores a picture without the native file dialog.
     // Rebuilt per screen open: `robot_fn::register` replaces by name, and the
     // hook is a no-op outside robot builds.
     runtime_vocabulary::robot_only! {
-        register_avatar_upload_hook(avatar_url.clone(), av_busy.clone(), av_error.clone());
+        register_avatar_upload_hook(avatar);
     };
 
-    // Upload a finished `data:` URL and show it everywhere: the shared
-    // registry is keyed by the REAL username (not the editable display name)
-    // so message rows, member lists and DMs follow it. The RPC runs in the
-    // future and every signal write in the spawn_then_in callback, anchored
-    // on the app shell so the write survives this page's own teardown
-    // (create_channel_modal idiom).
-    let save_avatar = move |url: String| {
-        av_busy.set(true);
-        av_error.set(String::new());
-        runtime_core::spawn_then_in(
-            &crate::app::shell_alive(),
-            crate::auth::update_avatar(Some(url.clone())),
-            move |result| {
-                match result {
-                    Ok(_) => {
-                        let name = crate::auth::current_username();
-                        crate::auth::remember_avatar(name.as_str(), Some(url.clone()));
-                        // The persisted session's avatar segment must follow the
-                        // upload so a page refresh restores the new image.
-                        crate::auth::refresh_saved_avatar(Some(url.clone()));
-                        avatar_url.set(url);
-                    }
-                    Err(msg) => av_error.set(msg),
-                }
-                av_busy.set(false);
-            },
-        );
+    let name_part = ui! {
+        DialogField(
+            test_id = "profile-display-name",
+            label = "Display name",
+            value = name,
+            placeholder = crate::auth::current_username(),
+            takes_caret = false,
+            on_submit = save.clone(),
+        )
     };
-
-    // Change-avatar handler: open the native picker (single image), read the
-    // file in, validate type + size, base64 it into the data URL, fire the
-    // `set_avatar` RPC, and on success push into the shared avatar registry
-    // keyed by the REAL username (not the editable display name) so every
-    // other surface (message rows, member lists, DMs) shows it too.
-    let do_change = move || {
-        if av_busy.get() {
-            return;
-        }
-        let busy = av_busy;
-        let err = av_error;
-        let picking = av_picking;
-        busy.set(true);
-        err.set(String::new());
-        picking.set(true);
-        // The pick/read/encode awaits can straddle a teardown, so the future
-        // is IO only and every signal write (picking, the rejection line, the
-        // busy flag) lives in the callback, anchored on the app shell.
-        runtime_core::spawn_then_in(
-            &crate::app::shell_alive(),
-            async move {
-                let outcome = match FilePicker::new()
-                    .pick(PickRequest::media(MediaKind::Images))
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(e) => return (Some(format!("file picker: {e}")), None),
-                };
-                match outcome {
-                    PickOutcome::Picked(files) => {
-                        if let Some(file) = files.get(0) {
-                            match file.read_all().await {
-                                // On the web the picture goes through "Position your
-                                // picture" first, which also shrinks it under the cap.
-                                #[cfg(target_arch = "wasm32")]
-                                Ok(bytes) => match accepted_mime(file.mime(), &bytes) {
-                                    None => return (Some("Pick a PNG, JPEG, WebP or GIF picture".to_string()), None),
-                                    Some(_) if bytes.len() > crate::avatar_crop::MAX_SOURCE_BYTES =>
-                                        return (Some("That picture is over 20 MB".to_string()), None),
-                                    Some(mime) => match crate::avatar_crop::open(bytes, mime, save_avatar).await {
-                                        Ok(()) => (None, None),
-                                        Err(msg) => (Some(msg), None),
-                                    },
-                                },
-                                #[cfg(not(target_arch = "wasm32"))]
-                                Ok(bytes) => match validate_and_encode(file.mime(), &bytes) {
-                                    Ok(url) => (None, Some(url)),
-                                    Err(msg) => (Some(msg), None),
-                                },
-                                Err(e) => (Some(format!("could not read the file: {e}")), None),
-                            }
-                        } else {
-                            (Some("No file was chosen".to_string()), None)
-                        }
-                    }
-                    // Cancelled (or an unexpected empty outcome): back to
-                    // idle, not an error — dismissing a picker is not a
-                    // failure.
-                    _ => (None, None),
-                }
-            },
-            move |(reason, saved)| {
-                picking.set(false);
-                if let Some(msg) = reason {
-                    err.set(msg);
-                } else if let Some(url) = saved {
-                    save_avatar(url);
-                }
-                busy.set(false);
-            },
-        );
+    let avatar_part = ui! {
+        PicturePart(
+            label = "Avatar",
+            change = ("profile-change-avatar", "Change Avatar"),
+            remove = ("profile-remove-avatar", "Remove Avatar"),
+            there = has_avatar,
+            form = avatar,
+            save = store,
+        )
     };
-    // Remove handler: clear the stored avatar server-side and wipe the
-    // registry entry + local signal so the initial circle comes back.
-    let do_remove = move || {
-        if av_busy.get() {
-            return;
+    let about_field = runtime_vocabulary::builders::text_area()
+        .value(about)
+        .on_change(move |typed: String| about.set(typed))
+        .placeholder("Tell people about yourself")
+        .min_rows(ABOUT_ROWS)
+        .max_rows(ABOUT_ROWS)
+        .style(StyleRules {
+            height: None,
+            padding_top: Some(px(ABOUT_PAD)),
+            padding_bottom: Some(px(ABOUT_PAD)),
+            ..text_field_style()
+        })
+        .a11y(AccessibilityProps { label: Some("About me".into()), ..Default::default() })
+        .test_id("profile-about")
+        .build()
+        .into_element();
+    let length = memo(move || about.with(|about| about.trim().chars().count()));
+    let about_part = ui! {
+        DialogPart(label = "About me") {
+            { about_field }
+            text(style = LengthNote().tone(rx!(if length.get() > ABOUT_MAX { LengthNoteTone::Over } else { LengthNoteTone::Fits }))) {
+                move || format!("{}/{ABOUT_MAX}", length.get())
+            }
         }
-        let busy = av_busy;
-        let err = av_error;
-        let av = avatar_url;
-        busy.set(true);
-        err.set(String::new());
-        // The RPC goes in the future and every signal write in the callback,
-        // anchored on the app shell so the write survives this page's own
-        // teardown (same idiom as save_avatar).
-        runtime_core::spawn_then_in(
-            &crate::app::shell_alive(),
-            crate::auth::update_avatar(None),
-            move |result| {
-                match result {
-                    Ok(_) => {
-                        let name = crate::auth::current_username();
-                        crate::auth::remember_avatar(name.as_str(), None);
-                        crate::auth::refresh_saved_avatar(None);
-                        av.set(String::new());
-                    }
-                    Err(msg) => err.set(msg),
-                }
-                busy.set(false);
-            },
-        );
     };
 
     ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Column),
-            gap: Some(px(16.0)),
-            background: Some(col(theme::BG_PRIMARY)),
-            padding_top: Some(px(24.0)),
-            padding_left: Some(px(20.0)),
-            padding_right: Some(px(20.0)),
-            ..Default::default()
-        }) {
-            // The avatar chip: the uploaded image when set, else the colored
-            // initial circle (the pre-existing look). `avatar_url.get()` is
-            // read inside the `if`, so it lowers to the `when` primitive and
-            // flips on Change-avatar/Remove. Styles are inline: nothing
-            // non-Copy is captured across the `when` boundary.
-            view(style = StyleRules { justify_content: Some(JustifyContent::Center), ..Default::default() }) {
-            view(style = StyleRules { cursor: Some(runtime_core::Cursor::Pointer), ..Default::default() }) {
-            AvatarFrame(name = username.clone(), size = AVATAR_PREVIEW) {
-            if !avatar_url.get().is_empty() {
-                image(
-                    src = move || crate::auth::media_url(avatar_url.get().clone()),
-                    alt = "Your avatar",
-                    style = StyleRules {
-                        width: Some(px(AVATAR_PREVIEW)),
-                        height: Some(px(AVATAR_PREVIEW)),
-                        flex_shrink: Some(grow(0.0)),
-                        object_fit: Some(ObjectFit::Cover),
-                        ..rounded(AVATAR_PREVIEW / 2.0)
-                    },
-                )
-            } else {
-                text(style = StyleRules {
-                    width: Some(px(AVATAR_PREVIEW)),
-                    height: Some(px(AVATAR_PREVIEW)),
-                    align_items: Some(AlignItems::Center),
-                    justify_content: Some(JustifyContent::Center),
-                    background: Some(col(theme::ACCENT)),
-                    color: Some(col(theme::TEXT_STRONG)),
-                    font_size: Some(px(44.0)),
-                    font_weight: Some(FontWeight::Bold),
-                    ..rounded(AVATAR_PREVIEW / 2.0)
-                }) { avatar_letter }
-            }
-            }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    do_change();
+        view(style = SettingsPage()) {
+            view(style = ProfileColumns()) {
+                view(style = ProfileForm()) {
+                    { settings_card(String::new(), vec![name_part, avatar_part, about_part]) }
                 }
-                TouchResponse::CONSUMED
-            })
+                ProfilePreview(name = name, about = about, banner = banner, effect = effect)
             }
-            view(style = StyleRules {
-                flex_direction: Some(FlexDirection::Row),
-                gap: Some(px(12.0)),
-                ..Default::default()
-            }) {
-            { let change_avatar_btn = crate::controls::button_view_live("profile-change-avatar", ButtonKind::Primary, {
-                let av_picking = av_picking.clone();
-                let av_busy = av_busy.clone();
-                move ||
-                    if av_picking.get() {
-                        "Choose a file…".to_string()
-                    } else if av_busy.get() {
-                        "Saving…".to_string()
-                    } else {
-                        "Change avatar".to_string()
-                    }
-            }, do_change);
-                change_avatar_btn }
-            { let remove_avatar_btn = crate::controls::button_view_live("profile-remove-avatar", ButtonKind::Destructive, {
-                let av_busy = av_busy.clone();
-                move || if av_busy.get() { "Removing…".to_string() } else { "Remove".to_string() }
-            }, do_remove);
-                remove_avatar_btn }
-            }
-            text(style = StyleRules {
-                font_size: Some(px(12.0)),
-                color: Some(col(theme::TEXT_MUTED)),
-                ..Default::default()
-            }) { "PNG, JPEG, WebP or GIF, up to 20 MB. You can position it in the circle after picking.".to_string() }
-            if !av_error.get().is_empty() {
-                text(style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    color: Some(col(theme::DANGER)),
-                    ..Default::default()
-                }) { move || av_error.get().clone() }
-            }
-            { crate::settings_suite::settings_card("Display name".to_string(), vec![
-                ui! {
-                    text_input(
-                        value = display_name,
-                        on_change = move |v: String| display_name.set(v),
-                        placeholder = username.to_string(),
-                        style = input_style.clone(),
-                        test_id = "profile-display-name",
-                    )
-                }
-            ]) }
-            { crate::settings_suite::settings_card("About me".to_string(), vec![
-                ui! {
-                    text_input(
-                        value = about,
-                        on_change = move |v: String| about.set(v),
-                        placeholder = "A line about yourself",
-                        style = input_style.clone(),
-                        test_id = "profile-about",
-                    )
-                }
-            ]) }
-            { let save_profile_btn = crate::controls::button_view_live("profile-save", ButtonKind::Primary, {
-                let profile_busy = profile_busy.clone();
-                move || if profile_busy.get() { "Saving…".to_string() } else { "Save Profile".to_string() }
-            }, do_save);
-                save_profile_btn }
-            if !profile_note.get().is_empty() {
-                text(style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    color: Some(col(theme::TEXT_MUTED)),
-                    ..Default::default()
-                }) { move || profile_note.get().clone() }
+            if changed.get() {
+                UnsavedBar(error = form.error, busy = form.busy, on_reset = reset, on_save = save.clone())
             }
         }
     }
 }
 
 runtime_vocabulary::robot_only! {
-/// Register `avatar.upload {mime, data_b64}` with the robot: the picker
-/// callback's validate → encode → `set_avatar` pipeline minus the native
-/// file-open dialog (which an in-page test cannot tap). `data_b64` is the
-/// raw image bytes base64-encoded.
-pub(crate) fn register_avatar_upload_hook(
-    avatar_url: runtime_core::Signal<String>,
-    busy: runtime_core::Signal<bool>,
-    err: runtime_core::Signal<String>,
-) {
+/// Register `avatar.upload {mime, data_b64}` with the robot: a picked picture's
+/// way to the server minus the native file-open dialog (which an in-page test
+/// cannot tap). `data_b64` is the raw image bytes base64-encoded.
+fn register_avatar_upload_hook(form: Form) {
     let hook: RobotCall = Rc::new(
         move |args: &robot_json::Value| -> Result<RobotReply, String> {
             let mime = args.get("mime").and_then(|v| v.as_str()).ok_or("avatar.upload: 'mime' must be a string")?;
             let data_b64 = args.get("data_b64").and_then(|v| v.as_str()).ok_or("avatar.upload: 'data_b64' must be a string")?;
-            let bytes = b64_decode(data_b64)?;
-            let url = validate_and_encode(mime, &bytes)?;
-            if busy.get() {
+            let url = encode_small_image(mime, &b64_decode(data_b64)?)?;
+            if form.busy.is_alive() && form.busy.get() {
                 return Err("an avatar upload is already in flight".to_string());
             }
-            busy.set(true);
-            err.set(String::new());
-            // The RPC runs in the future and every write (the registry
-            // updates, the signal sets, the busy flag) lives in the
-            // spawn_then_in callback, anchored on the app shell.
-            runtime_core::spawn_then_in(
-                &crate::app::shell_alive(),
-                crate::auth::update_avatar(Some(url.clone())),
-                move |result| {
-                    match result {
-                        Ok(_) => {
-                            let name = crate::auth::current_username();
-                            crate::auth::remember_avatar(name.as_str(), Some(url.clone()));
-                            crate::auth::refresh_saved_avatar(Some(url.clone()));
-                            avatar_url.set(url);
-                        }
-                        Err(msg) => err.set(msg),
-                    }
-                    busy.set(false);
-                },
-            );
-            let reply = RobotReply::Ready(robot_json::Value::Null);
-            Ok(reply)
+            save_avatar(form, Some(url));
+            Ok(RobotReply::Ready(robot_json::Value::Null))
         },
     );
     robot_register(
         RobotFunction {
             name: "avatar.upload",
-            doc: "Upload an avatar for the signed-in account from base64 image bytes ({mime, data_b64}) — the picker callback's encode+save path, for tests that cannot drive the native file dialog.",
+            doc: "Upload an avatar for the signed-in account from base64 image bytes ({mime, data_b64}), for tests that cannot drive the native file dialog. The Profile page has to be open.",
             args: &[
                 RobotArg { name: "mime", ty: "String" },
                 RobotArg { name: "data_b64", ty: "String" },
@@ -767,7 +416,7 @@ mod tests {
     // Encode/validate half of the upload path — the functions the picker
     // callback (and the robot hook) run. The picker dialog itself is OS UI,
     // exercised per the file-picker SDK tests.
-    use super::{b64_encode, b64_decode, validate_and_encode, accepted_mime, AVATAR_URL_MAX_BYTES, validate_and_encode_file, ATTACHMENT_FILE_MAX_BYTES, human_size};
+    use super::{b64_encode, b64_decode, encode_small_image, accepted_mime, AVATAR_URL_MAX_BYTES, MOVING_MAX_BYTES, validate_and_encode_file, ATTACHMENT_FILE_MAX_BYTES, human_size};
 
     #[test]
     fn b64_encode_matches_reference_vectors() {
@@ -798,13 +447,20 @@ mod tests {
 
     #[test]
     fn regression_size_cap_enforced_before_rpc() {
-        // Just under the cap: accepted; over: rejected with the backend message.
+        // Just under the cap: accepted; over: refused.
         let room = AVATAR_URL_MAX_BYTES - "data:image/png;base64,".len();
         let fits = "A".repeat(room / 4 * 3);
-        assert!(validate_and_encode("image/png", fits.as_bytes()).is_ok());
+        assert!(encode_small_image("image/png", fits.as_bytes()).is_ok());
         let big = fits + "AAAA";
-        let res = validate_and_encode("image/png", big.as_bytes());
-        assert!(res.unwrap_err() == "avatar too large (max 256 KB)");
+        let res = encode_small_image("image/png", big.as_bytes());
+        assert!(res.unwrap_err() == "That picture is over 256 KB.");
+    }
+
+    #[test]
+    fn a_gif_may_be_as_big_as_the_server_takes() {
+        let gif = |len: usize| [b"GIF89a".as_slice(), &vec![0; len - 6]].concat();
+        assert!(encode_small_image("image/gif", &gif(MOVING_MAX_BYTES)).unwrap().starts_with("data:image/gif;base64,"));
+        assert_eq!(encode_small_image("image/gif", &gif(MOVING_MAX_BYTES + 1)).unwrap_err(), "That picture is over 8 MB.");
     }
 
     #[test]

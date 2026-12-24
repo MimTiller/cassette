@@ -2,8 +2,8 @@
 //! implementation of it.
 //!
 //! The client reaches its chat backend only through this module. The
-//! interface is a set of traits grouped by area — [`MessagesApi`] (read
-//! state, pins, reactions) and [`DmsApi`] (direct messages) — and a realtime
+//! interface is a set of traits grouped by area — [`MessagesApi`] (sending,
+//! read state, pins, reactions) and [`DmsApi`] (direct messages) — and a realtime
 //! [`EventStreamApi`] for the gateway connection: [`connect`] returns a
 //! [`Gateway`] handle whose verbs ([`Gateway.request_history`] etc.) carry
 //! the outbound frames and whose [`Gateway.incoming`] feed yields everything
@@ -39,9 +39,9 @@ pub use discord_server::server_settings::{
 /// so the idea-chat build (whose `Gateway` posts RPCs instead of frames) leaves
 /// it out, keeping that build warning-free.
 pub use discord_server::server_settings::WsClientMsg;
-pub use discord_server::dms::{Dm, DmMessage, SendDmMessageResult};
+pub use discord_server::dms::{Dm, DmMessage};
 pub use discord_server::servers::{ChannelSummary, ServerSummary};
-pub use discord_server::invites::{Invite, RedeemResult};
+pub use discord_server::invites::Invite;
 pub use discord_server::friends::{FriendList, FriendUser, SendFriendRequestResult};
 pub use discord_server::blocks::BlockedUser;
 pub use discord_server::auth::{
@@ -54,6 +54,8 @@ pub use discord_server::auth::{
 };
 pub use discord_server::password_resets::ResetPasswordResult;
 pub use discord_server::profiles::{ProfileFields, UserProfile};
+/// How many characters an "About me" may have.
+pub use chat_model::text::ABOUT_MAX;
 pub use discord_server::notification_settings::NotificationSetting;
 /// Notification rows the settings screens draw: RWND's own vocabulary, so
 /// only the Cassette build reads them.
@@ -66,20 +68,38 @@ pub use discord_server::notification_settings::{
 pub use discord_server::server_emoji::ServerEmoji;
 pub use discord_server::stickers::{Sticker, MAX_PER_SERVER as STICKERS_MAX_PER_SERVER};
 pub use discord_server::gifs::GifPage;
-pub use discord_server::search::SearchResults;
 pub use discord_server::server_settings::{MemberInfo, MemberResult};
 pub use discord_server::server_roles::{RolesSnapshot, CustomRole};
 pub use discord_server::permissions::{Permissions, Target, MyPermissions, Overwrite};
-pub use discord_server::voice::{CallTicket, LeaveVoiceResult, VoiceStateResult};
+pub use discord_server::voice::{CallTicket, LeaveVoiceResult};
 pub use discord_server::custom_themes::CustomTheme;
 
 // --- the interface, by area -------------------------------------------------
 
-/// Channel-message operations over the REST half of the backend: read state
-/// (unread counts, mark-read), pins, and reactions. Sending, editing,
-/// deleting, loading history pages and the typing indicator are realtime,
-/// and ride the [`Gateway`] handle instead.
+/// Message operations over the REST half of the backend: sending, read state
+/// (unread counts, mark-read), pins, and reactions. Editing, deleting, loading
+/// history pages and the typing indicator are realtime, and ride the
+/// [`Gateway`] handle instead.
 pub trait MessagesApi {
+    /// Put a file on the server for a message to attach. Answers the id the
+    /// attachment will have.
+    async fn upload_file(file: AttachmentInput) -> Result<i64, ServerError>;
+
+    /// Post to a channel or a direct conversation, with the files uploaded for
+    /// it. Answers the message's id; the message itself arrives through
+    /// [`Gateway::incoming`].
+    async fn send_message(
+        channel_id: i64,
+        content: String,
+        reply_to_message_id: Option<i64>,
+        attachments: Vec<i64>,
+        sticker_id: Option<i64>,
+    ) -> Result<i64, ServerError>;
+
+    /// Delete a message. It leaves the screen with the live event, as it does
+    /// for everybody else.
+    async fn delete_message(message_id: i64) -> Result<(), ServerError>;
+
     async fn unread_counts(server_id: i64) -> Result<Vec<UnreadCount>, ServerError>;
     async fn mark_read(channel_id: i64, message_id: i64) -> Result<MarkReadResult, ServerError>;
 
@@ -152,21 +172,26 @@ pub trait InvitesApi {
         expires_at: Option<i64>,
         max_uses: Option<i64>,
     ) -> Result<Invite, ServerError>;
-    async fn redeem_invite(code: String) -> Result<RedeemResult, ServerError>;
+    /// Answers the server, also to somebody who is in it already.
+    async fn redeem_invite(code: String) -> Result<i64, ServerError>;
 }
 
-/// Direct messages: open a conversation, load its messages, send into it,
-/// and change its membership (1:1 and group).
+/// Direct messages: open a conversation, load its messages, and change its
+/// membership (1:1 and group).
 pub trait DmsApi {
     async fn list_dms() -> Result<Vec<Dm>, ServerError>;
     async fn start_dm(user_id: i64) -> Result<Dm, ServerError>;
-    async fn send_dm_message(channel_id: i64, content: String, sticker_id: Option<i64>) -> Result<SendDmMessageResult, ServerError>;
-    async fn list_dm_messages(channel_id: i64, limit: Option<i64>) -> Result<Vec<DmMessage>, ServerError>;
+    /// The newest page of a conversation, or the one before the message
+    /// `before`, oldest first, and whether there are older messages than that.
+    async fn list_dm_messages(channel_id: i64, before: Option<i64>) -> Result<(Vec<DmMessage>, bool), ServerError>;
 
     async fn create_group_dm(user_ids: Vec<i64>, name: String) -> Result<Dm, ServerError>;
     async fn add_group_dm_member(dm_id: i64, user_id: i64) -> Result<Dm, ServerError>;
     async fn remove_group_dm_member(dm_id: i64, user_id: i64) -> Result<(), ServerError>;
     async fn rename_group_dm(dm_id: i64, name: String) -> Result<Dm, ServerError>;
+    /// Take a conversation off the signed-in user's list, for them alone. It
+    /// comes back with its next message, or when they open it again.
+    async fn close_dm(dm_id: i64) -> Result<(), ServerError>;
 }
 
 /// Social graph: the signed-in user's friends, requests, and blocks. A
@@ -210,11 +235,16 @@ pub trait AccountApi {
     async fn set_avatar(avatar_url: Option<String>) -> Result<AvatarResult, ServerError>;
 
     async fn get_user_profile(user_id: i64, server_id: Option<i64>) -> Result<UserProfile, ServerError>;
-    async fn set_profile(display_name: String, about: String) -> Result<ProfileFields, ServerError>;
+    /// Change the display name, "About me", or both; what is `None` stays as
+    /// it is.
+    async fn set_profile(display_name: Option<String>, about: Option<String>) -> Result<ProfileFields, ServerError>;
     /// Wear a catalog avatar decoration (`None` takes it off); returns what is now worn.
     async fn set_avatar_decoration(decoration: Option<String>) -> Result<Option<String>, ServerError>;
     /// Put a catalog effect on the profile card (`None` takes it off); returns what is now set.
     async fn set_profile_effect(effect: Option<String>) -> Result<Option<String>, ServerError>;
+    /// Put a banner at the top of the profile card: a catalog id, or a picture as a `data:` URL (`None` takes it off); returns what
+    /// is now set, for a picture the address it is stored at.
+    async fn set_profile_banner(banner: Option<String>) -> Result<Option<String>, ServerError>;
 }
 
 /// Notification preferences: the user's whole settings table, and saving
@@ -232,22 +262,16 @@ pub trait EmojiApi {
     async fn delete_emoji(emoji_id: i64) -> Result<(), ServerError>;
 }
 
-/// A server's stickers: the list, upload, edit and delete.
+/// A server's stickers: the list, upload, rename and delete.
 pub trait StickersApi {
     async fn list_stickers(server_id: i64) -> Result<Vec<Sticker>, ServerError>;
     async fn upload_sticker(
         server_id: i64,
         name: String,
         description: String,
-        related_emoji: String,
         data_url: String,
     ) -> Result<Sticker, ServerError>;
-    async fn edit_sticker(
-        sticker_id: i64,
-        name: String,
-        description: String,
-        related_emoji: String,
-    ) -> Result<Sticker, ServerError>;
+    async fn rename_sticker(sticker_id: i64, name: String) -> Result<(), ServerError>;
     async fn delete_sticker(sticker_id: i64) -> Result<(), ServerError>;
 }
 
@@ -258,21 +282,27 @@ pub trait GifApi {
 
 /// Text search over one server's messages.
 pub trait SearchApi {
-    async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i64, offset: i64) -> Result<SearchResults, ServerError>;
+    async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i64, offset: i64) -> Result<SearchPage, ServerError>;
 }
 
-/// A server's members: the roster, and adding, kicking, banning, timing out
-/// or re-adding a member.
+/// One page of a text search.
+pub struct SearchPage {
+    pub hits: Vec<discord_server::search::SearchHit>,
+    /// The offset of the next page, while there may be one.
+    pub next: Option<i64>,
+}
+
+/// A server's members: the roster, and kicking, banning or timing out a
+/// member.
 pub trait MembersApi {
     async fn list_members(server_id: i64) -> Result<Vec<MemberInfo>, ServerError>;
-    async fn add_member(server_id: i64, user_id: i64) -> Result<MemberResult, ServerError>;
     async fn remove_member(server_id: i64, user_id: i64) -> Result<MemberResult, ServerError>;
     async fn ban_member(server_id: i64, user_id: i64, reason: Option<String>) -> Result<MemberResult, ServerError>;
     async fn timeout_member(server_id: i64, user_id: i64, duration_secs: i64) -> Result<MemberResult, ServerError>;
 }
 
 /// Named roles: the snapshot, and create / rename / recolour / reorder /
-/// delete, plus giving or taking a role from a member.
+/// delete, and which of them a member holds.
 pub trait RolesApi {
     async fn server_roles(server_id: i64) -> Result<RolesSnapshot, ServerError>;
     async fn create_role(server_id: i64, name: String, color: String, mentionable: bool) -> Result<CustomRole, ServerError>;
@@ -280,7 +310,8 @@ pub trait RolesApi {
     async fn set_role_hoist(role_id: i64, hoist: bool) -> Result<CustomRole, ServerError>;
     async fn move_role(role_id: i64, position: i64) -> Result<CustomRole, ServerError>;
     async fn delete_role(role_id: i64) -> Result<(), ServerError>;
-    async fn assign_role(role_id: i64, user_id: i64, assigned: bool) -> Result<(), ServerError>;
+    /// The member holds `role_ids` from now on, and no other role.
+    async fn set_member_roles(server_id: i64, user_id: i64, role_ids: Vec<i64>) -> Result<(), ServerError>;
 }
 
 /// What the caller may do: the server-wide answer and per-channel overwrites.
@@ -292,15 +323,12 @@ pub trait PermissionsApi {
 }
 
 /// Voice calls: joining a voice channel asks the backend for the server's
-/// provider-agnostic call ticket, leaving clears the roster entry, and the
-/// state query says which provider is enabled (and re-issues the ticket
-/// when the caller is already in the channel, so a fresh browser restores
-/// its voice bar without a new click). The UI treats a ticket as opaque
-/// provider data and never talks to a provider directly.
+/// provider-agnostic call ticket, and leaving clears the roster entry. The UI
+/// treats a ticket as opaque provider data and never talks to a provider
+/// directly.
 pub trait CallApi {
     async fn join_voice(channel_id: i64) -> Result<CallTicket, ServerError>;
     async fn leave_voice(channel_id: i64) -> Result<LeaveVoiceResult, ServerError>;
-    async fn voice_state(channel_id: i64) -> Result<VoiceStateResult, ServerError>;
     /// Mute and deafen the caller's own connection (the server owns the
     /// flags: a browser's own toggles are invisible to peers, so every client
     /// must see the same icons). Refuses unless the caller is connected to
@@ -350,8 +378,8 @@ pub(crate) use capabilities_impl::VoiceProvider;
 pub(crate) use capabilities_impl::capabilities;
 
 /// The event-stream handle: what the UI holds after [`connect`]. Cheap to
-/// clone. Its verbs ask the backend for a history page, a message send /
-/// edit / delete, the typing indicator, or a status pick; [`incoming`]
+/// clone. Its verbs ask the backend for a history page, a message edit,
+/// the typing indicator, or a status pick; [`incoming`]
 /// yields every frame the backend pushes and [`connection_status`] reports
 /// the connection. The UI only calls these — it never builds a frame or
 /// connects itself.
@@ -371,39 +399,22 @@ impl Gateway {
             Gateway::IdeaChat(handle) => { handle.request_history(channel_id, before_id); }
         }
     }
-    pub fn send_message(
-        self: Gateway,
-        channel_id: i64,
-        content: String,
-        reply_to_message_id: Option<i64>,
-        attachments: Vec<AttachmentInput>,
-        sticker_id: Option<i64>,
-    ) {
-        match self {
-            Gateway::Cassette(handle) => {
-                handle.send(WsClientMsg::Send {
-                channel_id,
-                content,
-                reply_to_message_id,
-                attachments,
-                sticker_id,
-            });
-            }
-            Gateway::IdeaChat(handle) => handle.send_message(channel_id, content, reply_to_message_id, attachments, sticker_id),
-        }
-    }
-    pub fn edit_message(self: Gateway, message_id: i64, content: String) {
+    /// Change a message's text. `done` hears what the server says; by then
+    /// [`incoming`] has the new text.
+    pub fn edit_message(self: Gateway, message_id: i64, content: String, done: impl FnOnce(Result<(), String>) + 'static) {
         match self {
             Gateway::Cassette(handle) => {
                 handle.send(WsClientMsg::EditMessage { message_id, content });
+                done(Ok(()));
             }
-            Gateway::IdeaChat(handle) => handle.edit_message(message_id, content),
+            Gateway::IdeaChat(handle) => handle.edit_message(message_id, content, done),
         }
     }
-    pub fn delete_message(self: Gateway, message_id: i64) {
+    /// Tell [`incoming`] of a message that was deleted from here.
+    pub fn message_deleted(self: Gateway, channel_id: i64, message_id: i64) {
         match self {
-            Gateway::Cassette(handle) => { handle.send(WsClientMsg::DeleteMessage { message_id }); },
-            Gateway::IdeaChat(handle) => { handle.delete_message(message_id); },
+            Gateway::Cassette(_) => {}
+            Gateway::IdeaChat(handle) => handle.message_deleted(channel_id, message_id),
         }
     }
     pub fn announce_typing(self: Gateway, channel_id: i64) {
@@ -447,6 +458,54 @@ mod idea_chat;
 /// database speaks UUIDs, the app its first-seen i64s).
 pub fn chat_user_id_of(handle: &str) -> i64 {
     idea_chat::live::handle_id_of(handle)
+}
+
+/// The name of a channel, whichever server it is in; `None` for a direct
+/// conversation or a channel this person cannot see.
+pub fn channel_name(channel_id: i64) -> Option<String> {
+    idea_chat::live::channel_name(channel_id)
+}
+
+/// Whether a channel was deleted, or the user is out of the server it is in.
+pub fn channel_gone(channel_id: i64) -> bool {
+    idea_chat::live::is_gone(&idea_chat::live::snapshot(), idea_chat::live::wire_of(channel_id))
+}
+
+/// Whether the user is in a server.
+pub fn in_server(server_id: i64) -> bool {
+    idea_chat::live::snapshot().spaces.contains_key(&idea_chat::live::wire_of(server_id))
+}
+
+/// How many members of a server are around.
+pub fn online_in(server_id: i64) -> usize {
+    idea_chat::live::online_in(server_id)
+}
+
+/// What you may do with the messages of a channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MessageRights {
+    pub edit_own: bool,
+    pub delete_own: bool,
+    pub delete_others: bool,
+}
+
+/// What the server lets you do with the messages of a channel.
+pub fn message_rights(channel_id: i64) -> MessageRights {
+    idea_chat::live::message_rights(channel_id)
+}
+
+/// What the server knows to be unread in a channel or a direct conversation.
+/// The count only says whether there is anything (0 or 1).
+pub fn unread_in(channel_id: i64) -> UnreadCount {
+    let (count, unread_mentions) = idea_chat::live::unread_in(channel_id);
+    UnreadCount { channel_id, count, unread_mentions }
+}
+
+pub use idea_chat::impl_messages::UnreadSpan;
+
+/// The messages of a channel that you have not read, if there are any.
+pub fn unread_span(channel_id: i64) -> Option<UnreadSpan> {
+    idea_chat::live::unread_span(channel_id)
 }
 
 /// Seed the idea-chat client's schema config (the open question in wire doc
@@ -500,7 +559,7 @@ pub async fn create_invite(
         .map_err(|e| crate::errors::friendly(&e))
 }
 
-pub async fn redeem_invite(code: String) -> Result<RedeemResult, String> {
+pub async fn redeem_invite(code: String) -> Result<i64, String> {
     IdeaChatBackend::redeem_invite(code).await
         .map_err(|e| crate::errors::friendly(&e))
 }
@@ -596,6 +655,40 @@ pub(crate) const SIGNED_OUT: &str = idea_chat::live::SIGNED_OUT;
 // The message accessors keep the per-area wrappers' behaviour: a rejection
 // becomes friendly text (`Result<_, String>`), so the UI shows the server's
 // own message verbatim.
+
+/// Why a message was not sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotSent {
+    pub reason: String,
+    /// Whether that is certain. When no answer came, the server may have taken
+    /// the message all the same.
+    pub certain: bool,
+}
+
+/// Put a file on the server for a message to attach, and answer the id the
+/// attachment will have.
+pub async fn upload_file(file: AttachmentInput) -> Result<i64, NotSent> {
+    IdeaChatBackend::upload_file(file).await
+        .map_err(|e| NotSent { reason: crate::errors::friendly(&e), certain: true })
+}
+
+/// Post to a channel or a direct conversation, and answer the message's id. The
+/// message itself arrives through [`Gateway::incoming`], for its author too.
+pub async fn send_message(
+    channel_id: i64,
+    content: String,
+    reply_to_message_id: Option<i64>,
+    attachments: Vec<i64>,
+    sticker_id: Option<i64>,
+) -> Result<i64, NotSent> {
+    IdeaChatBackend::send_message(channel_id, content, reply_to_message_id, attachments, sticker_id).await
+        .map_err(|e| NotSent {
+            reason: crate::errors::friendly(&e),
+            // Anything in the 500s can come from a proxy that lost the server's answer.
+            certain: matches!(e, ServerError::Failed(_) | ServerError::Server { status: 400..=499, .. }),
+        })
+}
+
 pub async fn mark_read(channel_id: i64, message_id: i64) -> Result<MarkReadResult, String> {
     IdeaChatBackend::mark_read(channel_id, message_id).await
         .map_err(|e| crate::errors::friendly(&e))
@@ -603,6 +696,11 @@ pub async fn mark_read(channel_id: i64, message_id: i64) -> Result<MarkReadResul
 
 pub async fn unread_counts(server_id: i64) -> Result<Vec<UnreadCount>, String> {
     IdeaChatBackend::unread_counts(server_id).await
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
+pub async fn delete_message(message_id: i64) -> Result<(), String> {
+    IdeaChatBackend::delete_message(message_id).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -639,57 +737,21 @@ pub async fn remove_reaction(message_id: i64, emoji: String) -> Result<ReactionR
 // --- the direct-message accessors -------------------------------------------
 
 /// The DM accessors keep the client glue the per-area wrappers used to hold:
-/// a rejection becomes friendly text (`Result<_, String>`), and every
-/// returned participant lands in the shared avatar / display-name registries
-/// so the DM rows draw the real image on a cold load.
-
-/// Pull every participant of a DM list into the shared registries.
-fn remember_dm_avatars(dms: Vec<Dm>) {
-    for dm in dms.iter() {
-        for p in dm.participants.iter() {
-            crate::auth::remember_avatar(p.username.as_str(), p.avatar_url.clone());
-            crate::auth::remember_avatar_decoration(p.username.as_str(), p.avatar_decoration.clone());
-            crate::auth::remember_display_name(p.username.as_str(), p.display_name.clone());
-        }
-    }
-}
+/// a rejection becomes friendly text (`Result<_, String>`).
 
 pub async fn list_dms() -> Result<Vec<Dm>, String> {
-    let list = IdeaChatBackend::list_dms().await
-        .map_err(|e| crate::errors::friendly(&e))?;
-    remember_dm_avatars(list.clone());
-    Ok(list)
+    IdeaChatBackend::list_dms().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn start_dm(user_id: i64) -> Result<Dm, String> {
-    let dm = IdeaChatBackend::start_dm(user_id).await
-        .map_err(|e| crate::errors::friendly(&e))?;
-    for p in dm.participants.iter() {
-        crate::auth::remember_avatar(p.username.as_str(), p.avatar_url.clone());
-        crate::auth::remember_avatar_decoration(p.username.as_str(), p.avatar_decoration.clone());
-        crate::auth::remember_display_name(p.username.as_str(), p.display_name.clone());
-    }
-    Ok(dm)
+    IdeaChatBackend::start_dm(user_id).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
-/// Send into a DM and return the posted message. The backend pushes the
-/// message as an event-stream frame to every participant (the sender
-/// included), so the caller does NOT append the reply itself — the
-/// [`incoming`] feed renders it.
-pub async fn send_dm_message(channel_id: i64, content: String, sticker_id: Option<i64>) -> Result<DmMessage, String> {
-    let result = IdeaChatBackend::send_dm_message(channel_id, content, sticker_id).await
-        .map_err(|e| crate::errors::friendly(&e))?;
-    Ok(result.message)
-}
-
-pub async fn list_dm_messages(channel_id: i64, limit: Option<i64>) -> Result<Vec<DmMessage>, String> {
-    let history = IdeaChatBackend::list_dm_messages(channel_id, limit).await
-        .map_err(|e| crate::errors::friendly(&e))?;
-    for m in history.iter() {
-        crate::auth::remember_avatar(m.author_username.as_str(), m.author_avatar.clone());
-        crate::auth::remember_avatar_decoration(m.author_username.as_str(), m.author_decoration.clone());
-    }
-    Ok(history)
+pub async fn list_dm_messages(channel_id: i64, before: Option<i64>) -> Result<(Vec<DmMessage>, bool), String> {
+    IdeaChatBackend::list_dm_messages(channel_id, before).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 pub async fn create_group_dm(user_ids: Vec<i64>, name: String) -> Result<Dm, String> {
@@ -712,30 +774,16 @@ pub async fn rename_group_dm(dm_id: i64, name: String) -> Result<Dm, String> {
         .map_err(|e| crate::errors::friendly(&e))
 }
 
+pub async fn close_dm(dm_id: i64) -> Result<(), String> {
+    IdeaChatBackend::close_dm(dm_id).await
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
 // --- the friends and blocks accessors ---------------------------------------
 
 pub async fn list_friends() -> Result<FriendList, String> {
-    let list = IdeaChatBackend::list_friends().await
-        .map_err(|e| crate::errors::friendly(&e))?;
-    remember_friend_avatars(list.clone());
-    Ok(list)
-}
-
-/// Pull every participant of a friends list into the shared avatar and
-/// display-name registries so the friends rows draw uploaded images on a cold
-/// load.
-fn remember_friend_avatars(list: FriendList) {
-    for group in
-        list
-            .incoming
-            .iter()
-            .chain(list.outgoing.iter())
-            .chain(list.accepted.iter())
-    {
-        crate::auth::remember_avatar(group.username.as_str(), group.avatar_url.clone());
-        crate::auth::remember_avatar_decoration(group.username.as_str(), group.avatar_decoration.clone());
-        crate::auth::remember_display_name(group.username.as_str(), group.display_name.clone());
-    }
+    IdeaChatBackend::list_friends().await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 /// Send a friend request, then answer with the actor's refreshed list — the
@@ -896,7 +944,7 @@ pub async fn get_user_profile(user_id: i64, server_id: Option<i64>) -> Result<Us
         .map_err(|e| crate::errors::friendly(&e))
 }
 
-pub async fn set_profile(display_name: String, about: String) -> Result<ProfileFields, String> {
+pub async fn set_profile(display_name: Option<String>, about: Option<String>) -> Result<ProfileFields, String> {
     IdeaChatBackend::set_profile(display_name, about).await
         .map_err(|e| crate::errors::friendly(&e))
 }
@@ -908,6 +956,11 @@ pub async fn set_avatar_decoration(decoration: Option<String>) -> Result<Option<
 
 pub async fn set_profile_effect(effect: Option<String>) -> Result<Option<String>, String> {
     IdeaChatBackend::set_profile_effect(effect).await
+        .map_err(|e| crate::errors::friendly(&e))
+}
+
+pub async fn set_profile_banner(banner: Option<String>) -> Result<Option<String>, String> {
+    IdeaChatBackend::set_profile_banner(banner).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -950,20 +1003,14 @@ pub async fn upload_sticker(
     server_id: i64,
     name: String,
     description: String,
-    related_emoji: String,
     data_url: String,
 ) -> Result<Sticker, String> {
-    IdeaChatBackend::upload_sticker(server_id, name, description, related_emoji, data_url).await
+    IdeaChatBackend::upload_sticker(server_id, name, description, data_url).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
-pub async fn edit_sticker(
-    sticker_id: i64,
-    name: String,
-    description: String,
-    related_emoji: String,
-) -> Result<Sticker, String> {
-    IdeaChatBackend::edit_sticker(sticker_id, name, description, related_emoji).await
+pub async fn rename_sticker(sticker_id: i64, name: String) -> Result<(), String> {
+    IdeaChatBackend::rename_sticker(sticker_id, name).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -977,7 +1024,7 @@ pub async fn gif_search(query: String, offset: u32) -> Result<GifPage, String> {
         .map_err(|e| crate::errors::friendly(&e))
 }
 
-pub async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i64, offset: i64) -> Result<SearchResults, String> {
+pub async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i64, offset: i64) -> Result<SearchPage, String> {
     IdeaChatBackend::search_messages(server_id, query, tz_offset_minutes, offset).await
         .map_err(|e| crate::errors::friendly(&e))
 }
@@ -985,19 +1032,7 @@ pub async fn search_messages(server_id: i64, query: String, tz_offset_minutes: i
 // --- members, roles and permissions -----------------------------------------
 
 pub async fn list_members(server_id: i64) -> Result<Vec<MemberInfo>, String> {
-    let members = IdeaChatBackend::list_members(server_id).await
-        .map_err(|e| crate::errors::friendly(&e))?;
-    // The roster is authoritative for avatars: register (or wipe) every row
-    // so the member panels, message rows and DMs draw the real image.
-    for m in members.iter() {
-        crate::auth::remember_avatar(m.username.as_str(), m.avatar_url.clone());
-        crate::auth::remember_avatar_decoration(m.username.as_str(), m.avatar_decoration.clone());
-    }
-    Ok(members)
-}
-
-pub async fn add_member(server_id: i64, user_id: i64) -> Result<MemberResult, String> {
-    IdeaChatBackend::add_member(server_id, user_id).await
+    IdeaChatBackend::list_members(server_id).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -1088,6 +1123,12 @@ pub async fn refresh_video_feeds(channel_id: i64) -> bool {
     call_media::refresh_videos(channel_id).await
 }
 
+/// Which video `user_id` sends in `channel_id`. The name stays while the same
+/// one is sent, whatever else changes in the call.
+pub fn video_track(channel_id: i64, user_id: i64) -> Option<String> {
+    video_feeds::track(channel_id, user_id)
+}
+
 /// The live video for `user_id` in `channel_id`, if this tab has one.
 pub fn video_feed(channel_id: i64, user_id: i64) -> Option<media_stream::MediaStream> {
     video_feeds::feed(channel_id, user_id)
@@ -1116,6 +1157,13 @@ pub fn set_screen_options(height: u32, fps: u32) {
     calls::set_screen_options(height, fps)
 }
 
+/// What keeps sound from going through the call in `channel_id`, as a sentence, or `None` while it does: the microphone or the
+/// call's server could not be had when the call was joined, or the connection to it was lost since.
+pub fn call_trouble(channel_id: i64) -> Option<String> {
+    idea_chat::impl_voice::media_error()
+        .or_else(|| (!call_media::is_open(channel_id)).then(|| "The connection to the call was lost.".to_string()))
+}
+
 /// The live call's microphone: "muted", "live" or "no call" (robot hook).
 pub fn mic_state() -> String {
     call_media::mic_state()
@@ -1136,14 +1184,14 @@ pub fn call_audio_state(channel_id: i64) -> String {
     call_media::audio_state(channel_id)
 }
 
-/// Whether this tab is still sharing its screen in a voice channel (the
-/// browser's own "Stop sharing" bar can end a share without the app).
-pub async fn screen_share_active(channel_id: i64) -> bool {
-    call_media::is_screen_sharing(channel_id).await
+/// Whether this tab's screen share in a voice channel was ended without the
+/// app: by the browser's own "Stop sharing" bar, or with the shared window.
+pub fn screen_share_ended(channel_id: i64) -> bool {
+    call_media::screen_share_ended(channel_id)
 }
 
-pub async fn assign_role(role_id: i64, user_id: i64, assigned: bool) -> Result<(), String> {
-    IdeaChatBackend::assign_role(role_id, user_id, assigned).await
+pub async fn set_member_roles(server_id: i64, user_id: i64, role_ids: Vec<i64>) -> Result<(), String> {
+    IdeaChatBackend::set_member_roles(server_id, user_id, role_ids).await
         .map_err(|e| crate::errors::friendly(&e))
 }
 
@@ -1169,6 +1217,11 @@ pub async fn set_everyone_permissions(server_id: i64, permissions: Permissions) 
 
 // --- the call accessors ------------------------------------------------------
 
+/// Everybody who is in a call now, by its channel.
+pub fn voice_rosters() -> std::collections::HashMap<i64, Vec<discord_server::voice::VoiceUser>> {
+    idea_chat::live::rosters_of(&idea_chat::live::snapshot())
+}
+
 pub async fn join_voice(channel_id: i64) -> Result<CallTicket, String> {
     IdeaChatBackend::join_voice(channel_id).await
         .map_err(|e| crate::errors::friendly(&e))
@@ -1179,51 +1232,80 @@ pub async fn leave_voice(channel_id: i64) -> Result<LeaveVoiceResult, String> {
         .map_err(|e| crate::errors::friendly(&e))
 }
 
-pub async fn voice_state(channel_id: i64) -> Result<VoiceStateResult, String> {
-    IdeaChatBackend::voice_state(channel_id).await
-        .map_err(|e| crate::errors::friendly(&e))
+/// End this tab's call for an account that signs out, and forget what it set
+/// for the people in it. The server hears of it by the live connection, which
+/// closes too.
+pub fn end_calls() {
+    idea_chat::impl_voice::let_go();
+    call_media::end();
 }
 
-pub async fn set_voice_flags(
-    channel_id: i64,
-    muted: bool,
-    deafened: bool,
-    camera: bool,
-    screen_share: bool,
-) -> Result<(), String> {
-    // The share toggle has to do the sharing, not only tell the server: start the capture first (so a refused or cancelled browser
-    // prompt leaves no flag set), stop it after the flag is cleared, and undo it if the server refuses the flag.
-    let was_sharing = call_media::is_screen_sharing(channel_id).await;
-    if screen_share && !was_sharing {
-        call_media::set_screen_share(channel_id, true).await?;
-    }
-    // The camera toggle has to do the capturing too, same order as the share above.
-    let was_camera = call_media::is_camera_on(channel_id).await;
-    if camera && !was_camera {
-        call_media::set_camera(channel_id, true).await?;
-    }
-    let answer = IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
-        .map_err(|e| crate::errors::friendly(&e));
-    if answer.is_err() {
-        if camera && !was_camera {
-            let _ = call_media::set_camera(channel_id, false).await;
-        }
-        if screen_share && !was_sharing {
-            let _ = call_media::set_screen_share(channel_id, false).await;
+/// What this tab sends into its call, and whether it plays what comes in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VoiceFlags {
+    pub muted: bool,
+    pub deafened: bool,
+    pub camera: bool,
+    pub screen_share: bool,
+}
+
+impl VoiceFlags {
+    /// Only what both send, and quiet where one of them is.
+    pub fn least(self, other: VoiceFlags) -> VoiceFlags {
+        VoiceFlags {
+            muted: self.muted || other.muted,
+            deafened: self.deafened || other.deafened,
+            camera: self.camera && other.camera,
+            screen_share: self.screen_share && other.screen_share,
         }
     }
-    if answer.is_ok() {
-        // The server's flags only change what others SEE (the tile, the icon). The mic itself has to be muted in the live
-        // call (it then sends silence) and deafen has to silence what comes in; this was lost with LiveKit's removal.
-        call_media::apply_flags(channel_id, muted, deafened).await;
-        if !camera && was_camera {
-            call_media::set_camera(channel_id, false).await?;
-        }
-        if !screen_share && was_sharing {
-            call_media::set_screen_share(channel_id, false).await?;
-        }
+}
+
+/// Turn this tab's microphone and its playback off or on, in the call it is in
+/// and in the next ones. Somebody deafened sends no voice either: the server
+/// shows them to the others as muted.
+pub fn hush(flags: VoiceFlags) {
+    call_media::hush(flags.muted || flags.deafened, flags.deafened);
+}
+
+/// Start sending the camera, once the person has allowed the browser to.
+/// Answers whether the call sends it now: it may have been left meanwhile.
+pub async fn start_camera(channel_id: i64) -> Result<bool, String> {
+    match call_media::set_camera(channel_id, true).await {
+        Ok(()) => Ok(call_media::is_camera_on(channel_id)),
+        Err(why) => Err(idea_chat::impl_voice::camera_trouble(&why)),
     }
-    answer
+}
+
+/// Start sending the screen that the person picks in the browser's own dialog.
+/// Answers false when they closed it without picking one.
+pub async fn start_screen_share(channel_id: i64) -> Result<bool, String> {
+    match call_media::set_screen_share(channel_id, true).await {
+        Ok(()) => Ok(call_media::is_screen_sharing(channel_id)),
+        Err(why) => match idea_chat::impl_voice::screen_trouble(&why, calls::has_screen_dialog()) {
+            Some(why) => Err(why),
+            None => Ok(false),
+        },
+    }
+}
+
+/// Stop sending the camera and the screen where `flags` have them off.
+pub async fn stop_captures(channel_id: i64, flags: VoiceFlags) {
+    if !flags.camera {
+        let _ = call_media::set_camera(channel_id, false).await;
+    }
+    if !flags.screen_share {
+        let _ = call_media::set_screen_share(channel_id, false).await;
+    }
+}
+
+/// Tell the server, and by it everybody in the call, what this tab sends.
+/// Doing so is up to [`hush`], [`start_camera`], [`start_screen_share`] and
+/// [`stop_captures`].
+pub async fn set_voice_flags(channel_id: i64, flags: VoiceFlags) -> Result<(), String> {
+    let VoiceFlags { muted, deafened, camera, screen_share } = flags;
+    IdeaChatBackend::set_voice_flags(channel_id, muted, deafened, camera, screen_share).await
+        .map_err(|e| crate::errors::friendly(&e))
 }
 
 // --- per-person local volume (LOCAL ONLY, no server call) -------------------

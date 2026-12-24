@@ -1,14 +1,12 @@
 //! Direct messages: a DM is a channel on this server (`Direct`/`Group` kinds
 //! outside any space), so `open_direct`/`create_group` answer channels and the
-//! roster rides the snapshot. A sticker send rides `send` too; the server
-//! refuses a sticker that is not one of the space's, which a DM never has.
+//! roster rides the snapshot. Sending into one is `MessagesApi::send_message`.
 
 use crate::backend::*;
 use crate::backend::idea_chat::{client, emoji, live};
 use chat_model::live::State;
 use chat_model::{Channel, ChannelKind, Id, Message};
 use discord_server::dms::{DmParticipant};
-use serde_json::Value;
 
 impl DmsApi for IdeaChatBackend {
     // No list RPC: DM channels appear in the snapshot with no space.
@@ -26,51 +24,12 @@ impl DmsApi for IdeaChatBackend {
         }
     }
 
-    // A DM is a channel: `send(channel, body, reply?, attachments, sticker)`;
-    // a sticker must be one of the space's, so a DM's sticker is refused by the
-    // server, and an empty body with a sticker sends there.
-    async fn send_dm_message(channel_id: i64, content: String, sticker_id: Option<i64>) -> Result<SendDmMessageResult, ServerError> {
-        let mut args = Vec::new();
-        args.push(client::arg(live::wire_of(channel_id)));
-        args.push(client::arg(&content));
-        args.push(Value::Null);
-        args.push(client::arg(Vec::<chat_model::Message>::new()));
-        args.push(match sticker_id {
-            Some(id) => client::arg(live::wire_of(id)),
-            None => Value::Null,
-        });
-        match client::call_as::<Message>("send", args).await {
-            Err(e) => Err(e),
-            Ok(message) => Ok(SendDmMessageResult {
-                message: dm_message_of(message, &live::snapshot()),
-            }),
-        }
-    }
-
-    // `history(channel, Window::Latest)` answers the newest page.
-    async fn list_dm_messages(channel_id: i64, limit: Option<i64>) -> Result<Vec<DmMessage>, ServerError> {
-        let page = match live::history(channel_id, None).await {
-            Err(e) => return Err(e),
-            Ok(page) => page,
-        };
+    // `history(channel, window)` answers one page of any channel.
+    async fn list_dm_messages(channel_id: i64, before: Option<i64>) -> Result<(Vec<DmMessage>, bool), ServerError> {
+        let page = live::history(channel_id, before).await?;
         let world = live::snapshot();
-        let mut out: Vec<DmMessage> = Vec::new();
-        for message in page.messages.iter() {
-            out.push(dm_message_of(message.clone(), &world));
-        }
-        match limit {
-            None => Ok(out),
-            Some(n) => {
-                let mut kept: Vec<DmMessage> = Vec::new();
-                let start = if (n as i64) < (out.len() as i64) { (out.len() as i64) - n } else { 0 };
-                for (index, row) in out.iter().enumerate() {
-                    if index as i64 >= start {
-                        kept.push(row.clone());
-                    }
-                }
-                Ok(kept)
-            },
-        }
+        let messages = page.messages.into_iter().map(|message| dm_message_of(message, &world)).collect();
+        Ok((messages, page.older))
     }
 
     // `create_group(with, name)` answers the group channel.
@@ -114,27 +73,16 @@ impl DmsApi for IdeaChatBackend {
         }
     }
 
-    // `update_channel(channel, name, topic, category, view, post)` answers the
-    // fresh channel; only the name is the rename's, the rest is restated
-    // unchanged from the state.
+    // `rename_channel(channel, name)` answers the fresh channel.
     async fn rename_group_dm(dm_id: i64, name: String) -> Result<Dm, ServerError> {
-        let world = live::snapshot();
-        let channel = live::wire_of(dm_id);
-        let (topic, view, post) = match world.channels.get(&channel) {
-            None => ("".to_string(), 0, 0),
-            Some(found) => (found.topic.clone(), found.view, found.post),
-        };
-        let mut args = Vec::new();
-        args.push(client::arg(channel));
-        args.push(client::arg(&name));
-        args.push(client::arg(&topic));
-        args.push(Value::Null);
-        args.push(client::arg(view));
-        args.push(client::arg(post));
-        match client::call_as::<Channel>("update_channel", args).await {
-            Err(e) => Err(e),
-            Ok(fresh) => Ok(dm_of(fresh)),
-        }
+        let args = vec![client::arg(live::wire_of(dm_id)), client::arg(&name)];
+        client::call_as::<Channel>("rename_channel", args).await.map(dm_of)
+    }
+
+    // `close_conversation(channel)` answers unit; the `ChannelRemoved` event
+    // drops it from the state.
+    async fn close_dm(dm_id: i64) -> Result<(), ServerError> {
+        client::post("close_conversation", vec![client::arg(live::wire_of(dm_id))]).await.map(|_| ())
     }
 }
 
@@ -152,7 +100,10 @@ pub(crate) fn leave_is_own(world: &State, user_id: i64) -> bool {
 
 /// One DM channel as RWND's `Dm`: participants from its member ids.
 pub(crate) fn dm_of(channel: Channel) -> Dm {
-    let world = live::snapshot();
+    dm_in(&live::snapshot(), channel)
+}
+
+fn dm_in(world: &State, channel: Channel) -> Dm {
     let mut participants: Vec<DmParticipant> = Vec::new();
     for user_id in channel.members.iter() {
         match world.users.get(&user_id) {
@@ -182,10 +133,6 @@ pub(crate) fn dm_of(channel: Channel) -> Dm {
 /// One wire message as RWND's `DmMessage`: the body comes back readable — a
 /// `<@uuid>` token becomes the person's name, like `message_row` does.
 pub(crate) fn dm_message_of(message: Message, world: &State) -> DmMessage {
-    let author_name = match world.users.get(&message.author) {
-        None => live::see(message.author).to_string(),
-        Some(found) => found.handle.clone(),
-    };
     let author_avatar = match world.users.get(&message.author) {
         None => None,
         Some(found) => found.avatar.clone(),
@@ -194,7 +141,7 @@ pub(crate) fn dm_message_of(message: Message, world: &State) -> DmMessage {
         message_id: live::see(message.id),
         channel_id: live::see(message.channel),
         author_id: live::see(message.author),
-        author_username: author_name,
+        author_username: live::handle_of(world, message.author),
         author_avatar: author_avatar,
         // The client registers what the frame says; "none" here would erase the decoration the roster gave.
         author_decoration: world.users.get(&message.author).and_then(|found| found.avatar_decoration.clone()),
@@ -211,23 +158,10 @@ pub(crate) fn dm_message_of(message: Message, world: &State) -> DmMessage {
     }
 }
 
-/// The DM channels in the snapshot: `Direct`/`Group` kinds with no space.
+/// The DM channels in the snapshot (`Direct`/`Group` kinds), the one with the
+/// newest message first.
 pub(crate) fn dms_of(world: chat_model::live::State) -> Vec<Dm> {
-    let mut out: Vec<Dm> = Vec::new();
-    for (id, channel) in world.channels.iter() {
-        let _ = id;
-        match channel.space {
-            Some(space) => {
-                let _ = space;
-            },
-            None => {
-                if channel.kind == ChannelKind::Direct || channel.kind == ChannelKind::Group {
-                    out.push(dm_of(channel.clone()));
-                }
-            },
-        }
-    }
-    out
+    world.conversations().into_iter().map(|channel| dm_in(&world, channel.clone())).collect()
 }
 
 #[cfg(test)]
@@ -281,11 +215,24 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_message_puts_its_conversation_first() {
+        let mut s = State::default();
+        for (n, last) in [(20, Some(300)), (21, None), (22, Some(400))] {
+            let mut channel = blank(ChannelKind::Direct, None, "".to_string(), vec![uid(7)]);
+            channel.id = uid(n);
+            channel.last_message = last.map(uid);
+            s.channels.insert(uid(n), channel);
+        }
+        let order: Vec<i64> = dms_of(s).iter().map(|dm| dm.channel_id).collect();
+        assert_eq!(order, vec![live::see(uid(22)), live::see(uid(20)), live::see(uid(21))]);
+    }
+
+    #[test]
     fn a_dm_row_names_the_person_behind_a_mention_token() {
         // The mapping is pure over the message and the state: a `<@uuid>` body
         // comes back as `@handle`; a token the state cannot name stays raw.
         let mut world = State::default();
-        world.users.insert(uid(7), chat_model::User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        world.users.insert(uid(7), chat_model::User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None });
         let message = Message {
             id: uid(100),
             channel: uid(11),
@@ -320,7 +267,7 @@ mod tests {
         // `leave_group` post may name; a member who is not the viewer is not.
         let mut world = State::default();
         world.me = Some(chat_model::Me {
-            user: chat_model::User { id: uid(7), handle: "me".to_string(), display_name: "Me".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None },
+            user: chat_model::User { id: uid(7), handle: "me".to_string(), display_name: "Me".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None },
             email: "".to_string(),
             status: chat_model::Status::default(),
         });

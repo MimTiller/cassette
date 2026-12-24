@@ -126,7 +126,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "x11rb",
 ]
 
@@ -327,9 +327,9 @@ checksum = "21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4"
 
 [[package]]
 name = "audio"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "9f6ad415330c11dddefe165cc245b9511ce7480ddfe6483d84f5faf463364b64"
+checksum = "ab7d96abd04dc8d8cd31c8af964e2e1f61c833c1b366e80aa5c850bddcf97364"
 dependencies = [
  "async-channel",
  "gio",
@@ -349,7 +349,7 @@ dependencies = [
 [[package]]
 name = "audio-codec"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "jitter",
  "rusty-opus",
@@ -357,9 +357,9 @@ dependencies = [
 
 [[package]]
 name = "audio-engine"
-version = "15.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "a1621ec685eeba2072b7a4ad6bb0154645d8f361dc55a9bbf242e0b05a8e9ed0"
+checksum = "a0e94f5a0b8541661b0b24dd92269211086fa9b8613f612dfb40843e5e28c433"
 dependencies = [
  "cpal",
  "crossbeam-queue",
@@ -381,7 +381,7 @@ dependencies = [
 [[package]]
 name = "audio-io"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "audio-engine",
  "futures",
@@ -403,7 +403,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "av-sync"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 
 [[package]]
 name = "aws-lc-rs"
@@ -430,9 +430,9 @@ dependencies = [
 
 [[package]]
 name = "backend-android-core"
-version = "10.0.0"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "506c4408ab1736aa8db75572e0af0c7a2bcc335ca9d87f60a67a5685c25a6892"
+checksum = "3a83d2a1431bea2e7cda4e0a49051d3576b48ee9bc1acb8e42b762950a643b7d"
 dependencies = [
  "android_logger",
  "jni 0.21.1",
@@ -444,9 +444,9 @@ dependencies = [
 
 [[package]]
 name = "backend-android-mobile"
-version = "18.0.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "75482cb96669f6d99159b24c9880bedf68f5c42bd8fefdeaeb958975602ce394"
+checksum = "825e30ae28de7190329aad05674476b19205e73935f2c5a12163493d6c10bf73"
 dependencies = [
  "android_logger",
  "backend-android-core",
@@ -470,9 +470,9 @@ dependencies = [
 
 [[package]]
 name = "backend-apple-core"
-version = "11.0.0"
+version = "12.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "9c7b7f536091187805e3a80fc3d3660354b71d76bedf05f0259ec8fde9ee46c8"
+checksum = "674cf258ce387ce850b047492ba6914a44159edd42ad5772263bac6c52685d1a"
 dependencies = [
  "backend-image-source",
  "block2",
@@ -484,9 +484,9 @@ dependencies = [
 
 [[package]]
 name = "backend-image-source"
-version = "10.0.0"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "cfb6ad873dde46d52cc4a444e2f8c398cc81af8efc13995750fc65987d77c7dd"
+checksum = "27358229664488444dca4fa07d67921e4a5f7e80d76bd680d58367cc026c3536"
 dependencies = [
  "resvg",
  "runtime-shared",
@@ -494,9 +494,9 @@ dependencies = [
 
 [[package]]
 name = "backend-ios-core"
-version = "12.0.0"
+version = "13.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "712e2a25d98d958622e898766ef17577cdb8cc066d081eeedebd5724b8394168"
+checksum = "7846de93c3e87ddf242f7762c2a6a2ce2daec41d6e268563e9bf17b5feb5b47e"
 dependencies = [
  "backend-apple-core",
  "block2",
@@ -510,9 +510,9 @@ dependencies = [
 
 [[package]]
 name = "backend-ios-mobile"
-version = "19.0.0"
+version = "20.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "301cbdfc7f151cd8824024a9da56b093b2a0c604d47bf684fefdf5e3e729490b"
+checksum = "fbde2b42b5c285309d3eefc2f5be07594c66aefffffca30c50ae0265ac426ae6"
 dependencies = [
  "backend-apple-core",
  "backend-image-source",
@@ -534,9 +534,9 @@ dependencies = [
 
 [[package]]
 name = "backend-linux"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "93a9d954c4dca7f43704d6d0d83b4aff4dfcc80a70022fd3f79ee085af132055"
+checksum = "3b15cf38fa1a044c26d19d1d4d96037be35c74126ddf6680384a004e815d547a"
 dependencies = [
  "backend-image-source",
  "clipboard",
@@ -557,9 +557,9 @@ dependencies = [
 
 [[package]]
 name = "backend-macos"
-version = "19.0.0"
+version = "20.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "08c0bd70b9f85fe1a3fac230ff2dcfe375e10648be757c461b264096f5c54c74"
+checksum = "074729c7506a11dc64c656a75786d7e850400ccf447dc8574d7c652804597d11"
 dependencies = [
  "backend-apple-core",
  "backend-image-source",
@@ -580,9 +580,9 @@ dependencies = [
 
 [[package]]
 name = "backend-web"
-version = "19.0.0"
+version = "20.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "1c90c05fe31e2751a5b3952fbb96ef5b5c25a8ae32965ae1c9e79ed4d5a78d73"
+checksum = "a84b69906e4c3abfa0946b349c1982629c8eceacdb4de914caef22c47178f0f3"
 dependencies = [
  "css",
  "dev-hot",
@@ -603,9 +603,9 @@ dependencies = [
 
 [[package]]
 name = "backend-windows"
-version = "17.0.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "474be139ab90175fae08af713a4bf43c913420a2765025ac8f7166cc858b2ca7"
+checksum = "cc08f1b9c9f5c2c7844ba308cd65f3a79344b9240730fddbf0170ccf5ac0e17f"
 dependencies = [
  "backend-image-source",
  "clipboard",
@@ -782,7 +782,7 @@ dependencies = [
 [[package]]
 name = "call-audio"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "audio-codec",
  "audio-io",
@@ -801,7 +801,7 @@ dependencies = [
 [[package]]
 name = "call-e2ee"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "aes",
  "call-proto",
@@ -813,17 +813,17 @@ dependencies = [
 [[package]]
 name = "call-proto"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 
 [[package]]
 name = "call-rate"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 
 [[package]]
 name = "call-session"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "call-audio",
  "call-e2ee",
@@ -843,7 +843,7 @@ dependencies = [
 [[package]]
 name = "call-video"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "av-sync",
  "call-proto",
@@ -864,9 +864,9 @@ dependencies = [
 
 [[package]]
 name = "camera"
-version = "18.0.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "eb129d3f40e072ad8cbd0710454a60e49d19e58bf344b0f4e7916ced661c5d3e"
+checksum = "523c1bcd99d643570c08bd9c0bb304b0b36fb73f5740a94167dbd4025c241361"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -886,6 +886,12 @@ dependencies = [
  "web-glue",
  "windows 0.62.2",
 ]
+
+[[package]]
+name = "cancel"
+version = "0.1.0"
+source = "sparse+https://crates.idealyst.io/index/"
+checksum = "1640f433e47f4c52a43d39530c7af77f991646e0e42209606f30e71039ab0d1e"
 
 [[package]]
 name = "cassette-wire"
@@ -991,7 +997,7 @@ dependencies = [
 [[package]]
 name = "chat-keys"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=2ff56bc1706ebabfad935d660ce6c6e21e408700#2ff56bc1706ebabfad935d660ce6c6e21e408700"
+source = "git+https://github.com/MimTiller/idea-chat?rev=f719458c7245aeb23447a599d62bfb6cc19625f5#f719458c7245aeb23447a599d62bfb6cc19625f5"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -1004,7 +1010,7 @@ dependencies = [
 [[package]]
 name = "chat-model"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=2ff56bc1706ebabfad935d660ce6c6e21e408700#2ff56bc1706ebabfad935d660ce6c6e21e408700"
+source = "git+https://github.com/MimTiller/idea-chat?rev=f719458c7245aeb23447a599d62bfb6cc19625f5#f719458c7245aeb23447a599d62bfb6cc19625f5"
 dependencies = [
  "idea-state",
  "serde",
@@ -1035,9 +1041,9 @@ dependencies = [
 
 [[package]]
 name = "clipboard"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "1207b32bd7321e0b738039b80946fd85cdbec69c27e412a1137e2a67d3e673ba"
+checksum = "9b4c692b9c28a4ccd614a757822c048cbe89407e90c831c2af3273e729234d02"
 dependencies = [
  "arboard",
  "jni 0.21.1",
@@ -1270,9 +1276,9 @@ dependencies = [
 
 [[package]]
 name = "css"
-version = "10.0.0"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "1627b2c879cca0c03b69c66a968def537621d8881f48d0614cbcea742ee4ff1b"
+checksum = "9edf48d26c246b5f3af2aa07ff04b354ca170e605f0b1484e7509725c99d2610"
 dependencies = [
  "runtime-shared",
 ]
@@ -1324,7 +1330,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 [[package]]
 name = "datagram"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 dependencies = [
  "bytes",
  "futures",
@@ -1423,6 +1429,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "design-manifest"
+version = "0.1.0"
+source = "sparse+https://crates.idealyst.io/index/"
+checksum = "7844853e9c1063c07583ef17059f35a8d496932ae9b444a78deb0eb73a407bc2"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dev-events"
 version = "3.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
@@ -1459,9 +1475,9 @@ dependencies = [
 
 [[package]]
 name = "dev-server"
-version = "23.0.0"
+version = "24.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "3937ac5f496afee1325acdcdd174cc89ad2dfab0c5ab89bbe5e98e1c51e3bf54"
+checksum = "6c07ded9076399a0b467bb1b885ac293691f52a4526fe310704f133bc3548f4e"
 dependencies = [
  "dev-events",
  "dev-overlay",
@@ -1582,9 +1598,9 @@ dependencies = [
 
 [[package]]
 name = "dnd"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "d183ec62bcf39d403a9acb729b0868fe59204791409ac78b22d1c3980768e285"
+checksum = "5342687e8edaed8217b561a905eccfff76f21bc06b74e2b1b9c30161500872d0"
 dependencies = [
  "runtime-core",
  "runtime-shared",
@@ -1705,7 +1721,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1800,9 +1816,9 @@ dependencies = [
 
 [[package]]
 name = "file-picker"
-version = "17.0.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "473ad899d4d23362aedc04e23ad4fc395c4ec9977810839034b2ca096397d636"
+checksum = "2089625eee1ed19f0118292b18113b5ed6750c73c589b34599b8d2c3e811aab6"
 dependencies = [
  "ashpd",
  "backend-android-mobile",
@@ -2613,9 +2629,9 @@ dependencies = [
 
 [[package]]
 name = "icons-lucide"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "8dd14bc52cbaf314b400cc2d978cf3ce11486ed6ead3bc42cc682a539508f35f"
+checksum = "254344ec5bb7e82d3f8055917bb7cd0c3dc04d7df50a7705c6844c5d4ba234ef"
 dependencies = [
  "runtime-core",
 ]
@@ -2706,7 +2722,7 @@ dependencies = [
 [[package]]
 name = "idea-state"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=2ff56bc1706ebabfad935d660ce6c6e21e408700#2ff56bc1706ebabfad935d660ce6c6e21e408700"
+source = "git+https://github.com/MimTiller/idea-chat?rev=f719458c7245aeb23447a599d62bfb6cc19625f5#f719458c7245aeb23447a599d62bfb6cc19625f5"
 dependencies = [
  "serde",
  "tokio",
@@ -2714,9 +2730,9 @@ dependencies = [
 
 [[package]]
 name = "idea-theme"
-version = "22.0.0"
+version = "23.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "afc7e9871a9410e84d8136044010c0ed5fbf70763b60528f6e9d19eada5261d1"
+checksum = "74160fb99d06ff03d1d912ce255f05e4b93cbb2d60aa553737e3242ae42c31fc"
 dependencies = [
  "runtime-core",
  "runtime-tls",
@@ -2725,9 +2741,9 @@ dependencies = [
 
 [[package]]
 name = "idea-ui"
-version = "32.0.0"
+version = "33.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "22d3ed956bf3ec216534a6548acb4c38d48fc48022a77537be43941399538773"
+checksum = "8744e3ef97c27b57e0aef1f7afaa6714f5142ca118d3c9207e9d0a381b06c3aa"
 dependencies = [
  "dnd",
  "idea-theme",
@@ -2739,9 +2755,9 @@ dependencies = [
 
 [[package]]
 name = "idealyst"
-version = "19.0.0"
+version = "20.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "dda4068b691ac29396db864a2a30a7ff10209b9786d2c18b1bdf341ae5472d5f"
+checksum = "35a4c5d0ef7df7a3ca31919fa78473740703d392b5085d0ce8ba46a819aed585"
 dependencies = [
  "backend-android-mobile",
  "backend-ios-mobile",
@@ -2910,7 +2926,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "jitter"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 
 [[package]]
 name = "jni"
@@ -3243,9 +3259,9 @@ checksum = "3e2e65a1a2e43cfcb47a895c4c8b10d1f4a61097f9f254f183aee60cad9c651d"
 
 [[package]]
 name = "markdown"
-version = "22.0.0"
+version = "23.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "2b1588cf33df9383821b730d9215047bdc0db7832352cdd4e11f9b604c88a899"
+checksum = "07f78d69bb5ee7b796ae882db290b52ee3ea6b4aff8b5ff4b4354aa5642b6684"
 dependencies = [
  "backend-android-mobile",
  "backend-ios-core",
@@ -3287,9 +3303,9 @@ dependencies = [
 
 [[package]]
 name = "mcp-catalog"
-version = "3.3.0"
+version = "4.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "4f687d373f4e0ab256b34361fb5d06c0aa5ff0313c622ebf97b1eba302cc726f"
+checksum = "7dae420a40e9aa81c18829b173183b8d535d49a2f942435121fab390c9a7641a"
 dependencies = [
  "inventory",
  "serde",
@@ -3350,9 +3366,9 @@ dependencies = [
 
 [[package]]
 name = "microphone"
-version = "18.0.0"
+version = "19.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "926d4a3b4c1bd8f2065d8dfe17578a67a40d689a0df7e7f8753d92ec6808f7bd"
+checksum = "68e2a717a61ace1f8f37c9ef7f8ff5249cb842fb1b029a410887a3e2649ed04e"
 dependencies = [
  "cpal",
  "futures-channel",
@@ -3501,11 +3517,12 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "2.2.0"
+version = "2.4.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "6e73d7d850500871bf1f9e77e41586efb6104af576c88fe7cda99bd0f8ee444f"
+checksum = "6a9a4fed2c8c527572af9d111d69e36529a59d4b7bbe8b20b64ed79b04e540b6"
 dependencies = [
  "block2",
+ "cancel",
  "futures-channel",
  "futures-util",
  "jni 0.21.1",
@@ -3517,7 +3534,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
- "test-net 0.2.0",
+ "test-net",
  "thiserror 2.0.21",
  "tokio",
  "tungstenite 0.21.0",
@@ -3582,7 +3599,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4129,9 +4146,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "permissions"
-version = "17.0.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "1c13346e1effc742b3ab9ba2a4fdf39471860cab4fe69dcd818a20120f886e95"
+checksum = "dab99b8eda04d74c50980b8b0a20d62211319f5362e96a5ef6a08f1f18dd2595"
 dependencies = [
  "backend-android-mobile",
  "backend-windows",
@@ -4464,7 +4481,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4739,9 +4756,9 @@ dependencies = [
 
 [[package]]
 name = "robot-relay"
-version = "4.0.0"
+version = "4.0.1"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "87bdb24680993ae87287a84974c937c21a7f2606da518df5399130bd3cf87735"
+checksum = "8fe3f6cc44b17e325a41d41145751b413e577361a35b8df37573799c1ac89fb3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4751,9 +4768,9 @@ dependencies = [
 
 [[package]]
 name = "robot-test"
-version = "3.12.0"
+version = "3.13.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "add32f1898280f2464e0cb4ea6349ececf8d427f9ac0b2665d6e89121a6aeb81"
+checksum = "1a78cf6dcdd2f2e53c35f0c883ac116fe3f144fcd8fcb5f4174f7d75471f08cd"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4796,9 +4813,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-core"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "74b5ffda60f3f53014344c85a62e40d9a71a1ce357fd9f8ef15c83861c058112"
+checksum = "d3e8a5da28c908e6d8d94b5ae3b14636f02f5258b60836ba011a90a26d67b143"
 dependencies = [
  "runtime-macros",
  "runtime-shared",
@@ -4807,9 +4824,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-layout"
-version = "11.0.0"
+version = "12.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "a44846f5af14cad61f43bd97dab5324a48493451c9e94489920cedfcdcab6e49"
+checksum = "fe8f59b1aeea22f0abb52b86be184d5ce0eac526829520a33a351597a9a1e04d"
 dependencies = [
  "runtime-shared",
  "taffy",
@@ -4817,22 +4834,38 @@ dependencies = [
 
 [[package]]
 name = "runtime-macros"
-version = "9.0.0"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "4b18d0d4d593832dfeaff932931556b1bbdc11f2e2a5d0a7494d07de5d32e937"
+checksum = "4330d494c476e2116982e53a4f73400172ff7b9bfeb62abe14f40463fa27184d"
 dependencies = [
  "runtime-macros-expand",
 ]
 
 [[package]]
-name = "runtime-macros-expand"
-version = "9.0.0"
+name = "runtime-macros-declarative"
+version = "0.1.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "b1c1785520d81b3c5646dfe40ecda65d21736a03880e149fc1cd137e41e43b66"
+checksum = "f8f306e2d666e6c1e12cfe1cd5635e8a76867134c8932d3d748975419ca7ff11"
+dependencies = [
+ "design-manifest",
+ "mcp-catalog",
+ "proc-macro2",
+ "quote",
+ "runtime-macros-parse",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "runtime-macros-expand"
+version = "11.0.0"
+source = "sparse+https://crates.idealyst.io/index/"
+checksum = "0b5fbac0f0a4735f51649b6539e89e27de16a9e66c6145d8230f1060e7aef873"
 dependencies = [
  "prettyplease",
  "proc-macro2",
  "quote",
+ "runtime-macros-declarative",
  "runtime-macros-parse",
  "runtime-template",
  "sha2",
@@ -4842,9 +4875,9 @@ dependencies = [
 
 [[package]]
 name = "runtime-macros-parse"
-version = "2.0.0"
+version = "2.1.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "679d5e975b1f8b57b2eb59caf532ef3557e2da2d1f5a134e175c8f5e4dac3efa"
+checksum = "28a5fa75d82f868ecd03a6ef0e9c6649f73dced60aaad2599c7d5b939db5be1e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4865,12 +4898,13 @@ dependencies = [
 
 [[package]]
 name = "runtime-shared"
-version = "10.2.0"
+version = "11.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "7f54cc2143865fb702a17d7e8be341d62abda7cdc044309db8f02b6715bf276c"
+checksum = "cc08597d308a8beb1eac7a466d3cd5e2d280b47366091bf2219ac9a5646ba8ed"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
+ "cancel",
  "libc",
  "log",
  "mcp-catalog",
@@ -4903,10 +4937,11 @@ source = "git+https://github.com/IdealystIO/idealyst-native?rev=9bf6086171240718
 
 [[package]]
 name = "runtime-vocabulary"
-version = "17.0.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "aef34691cb624c35dcbf55188fbe62ff8ed9be995584cb02354486b8035850eb"
+checksum = "874983fdab6e2fd9009a44eea1248ae4df872bab1c45a38f8d13a2530e83c91f"
 dependencies = [
+ "cancel",
  "dev-hot",
  "mcp-catalog",
  "origin-headers",
@@ -4917,14 +4952,14 @@ dependencies = [
  "runtime-world",
  "serde",
  "test-clock",
- "test-net 0.3.0",
+ "test-net",
 ]
 
 [[package]]
 name = "runtime-world"
-version = "2.2.0"
+version = "2.3.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "9e6ab92180aa4d0973a2176b28f9cc9666e0a4b2c53934f01bc808db373e54dc"
+checksum = "918d9e04bf023444e2f4ccc304cdf72602e0d5303793034923a03b3c024084de"
 dependencies = [
  "runtime-tls",
  "rustc-hash",
@@ -4979,7 +5014,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5052,7 +5087,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5288,9 +5323,9 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "17.0.0"
+version = "18.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "7756116c5ebda2f62bfafce7d396dae60231ae67fb73aef6640ed9453f8bd625"
+checksum = "9fddcde799d865a46628ed35da5aae1f68f0dc9df2daa24a99ae3ffea2a98c56"
 dependencies = [
  "futures-channel",
  "inventory",
@@ -5442,7 +5477,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5470,7 +5505,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5481,9 +5516,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "16.0.0"
+version = "17.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "76761ef5f870e726cba917f1eedeed69cebac4611c450aa6cad054eb7ac858a1"
+checksum = "9464cd83db323bd91e5f565d7c49f687ec61e8c523d7f41c7c5bd7fcaa8f8605"
 dependencies = [
  "jni 0.21.1",
  "ndk-context",
@@ -5742,9 +5777,9 @@ dependencies = [
 
 [[package]]
 name = "synth"
-version = "15.0.0"
+version = "16.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "8c2cde2e0e3acf9e9a86151234c42f12534ac97a361b67c74d288ad006614ccc"
+checksum = "bfd8b743a0d4ab089f85adbd749fdb69fd838481eb68962625068bf0b3ec9784"
 dependencies = [
  "audio",
  "media-stream",
@@ -5768,9 +5803,9 @@ dependencies = [
 
 [[package]]
 name = "table"
-version = "20.0.0"
+version = "21.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "e7d0dedc8c35836764d78b855813849694f051c5a35b7881c60304d832408b0e"
+checksum = "82ce2a5c2b3cfb2285ecd90cf2ba2f4f0da8a53ee41e6d5aa7cd65ef9fe3f649"
 dependencies = [
  "runtime-scene",
  "runtime-shared",
@@ -5817,7 +5852,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5825,12 +5860,6 @@ name = "test-clock"
 version = "0.1.0"
 source = "sparse+https://crates.idealyst.io/index/"
 checksum = "e50d7d017cf14f5bac0b8d5ccba3c8e886d1c7d90d7f7beeeebe7ab8d3ce937d"
-
-[[package]]
-name = "test-net"
-version = "0.2.0"
-source = "sparse+https://crates.idealyst.io/index/"
-checksum = "ad08d4c7dcf174e4f8248e6616078e64766185dd09e5c8bad0c46c5e991fe6b0"
 
 [[package]]
 name = "test-net"
@@ -6463,7 +6492,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6542,9 +6571,9 @@ dependencies = [
 
 [[package]]
 name = "url-opener"
-version = "1.0.0"
+version = "2.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "72fee0b44a903ce0ae847abf48d73d229d03e698a8c0296fb238188858e88ade"
+checksum = "af661281f848fb95eefc0da88d8dba8f77e22aa151f7f64534e2719cc3ffd153"
 dependencies = [
  "block2",
  "jni 0.21.1",
@@ -6630,9 +6659,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video"
-version = "19.0.0"
+version = "20.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "be55a75afb6b33138536acebce7e1a7e13a54aee4273b48b6f4ad0a005ce9b4c"
+checksum = "e1939dca07eb95c727292a895ed7178fadfbecf79dca13fead11e59e97c669e9"
 dependencies = [
  "backend-android-core",
  "backend-android-mobile",
@@ -6664,7 +6693,7 @@ dependencies = [
 [[package]]
 name = "voice-dsp"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=dd647a972470b9ab0992387cd49eb8404d607966#dd647a972470b9ab0992387cd49eb8404d607966"
+source = "git+https://github.com/MimTiller/idea-chat?rev=38d0601ba1fb2048cd6d1b6991233c2c4a764208#38d0601ba1fb2048cd6d1b6991233c2c4a764208"
 
 [[package]]
 name = "walkdir"
@@ -6931,7 +6960,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -7449,9 +7478,9 @@ dependencies = [
 
 [[package]]
 name = "wire"
-version = "7.0.1"
+version = "8.0.0"
 source = "sparse+https://crates.idealyst.io/index/"
-checksum = "84bf660b8a5e85f9ab643a63cb5f418e5c83500cb7a6f1cbb885e568c8eaf663"
+checksum = "726e091492c25c1f80884bf2365a55df733d99c725d1b5ccb30e62a799392084"
 dependencies = [
  "runtime-template",
  "serde",

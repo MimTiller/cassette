@@ -1,8 +1,17 @@
 //! The sign-in / sign-up screen.
 //! `use super::*` keeps app.rs's imports and shared colors/helpers in scope.
 
+use crate::dialog::DialogField;
+use crate::icon_button::Press;
+use crate::styles::{
+    LoginAbout, LoginField, LoginFields, LoginLink, LoginNote, LoginNoteTone, LoginScroll, LoginSend, LoginStage,
+    LoginSwitch, LoginSwitchText, LoginTabBox, LoginTabBoxOpen, LoginTabName, LoginTabNameTone, LoginTabs, LoginTitle,
+};
+use crate::text_button::{ButtonKind, TextButton};
 use crate::theme;
 use super::*;
+use runtime_core::accessibility::{AccessibilityTraits, Role};
+use runtime_core::{component, pressable, rx, IntoElement, KeyboardKind};
 
 /// Which form the login card shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +27,32 @@ enum Screen {
     /// "Forgot your password?": asks for the address and emails it a
     /// reset code, then moves to the reset form.
     Forgot,
+}
+
+/// What a form asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Username,
+    Email,
+    /// The address that a reset code is sent to.
+    Address,
+    Code,
+    Password,
+    Confirm,
+}
+
+/// The fields of a form, in their order. `by_code`: the reset form works with
+/// an emailed code, not with the token of a link.
+fn fields(form: Screen, by_code: bool) -> &'static [Field] {
+    use Field::*;
+    match form {
+        Screen::LogIn => &[Email, Password],
+        Screen::SignUp => &[Username, Email, Password, Confirm],
+        Screen::VerifyEmail => &[Email, Code],
+        Screen::Reset if by_code => &[Email, Code, Password, Confirm],
+        Screen::Reset => &[Email, Password, Confirm],
+        Screen::Forgot => &[Address],
+    }
 }
 
 /// A rough "looks like an email address" check for the reset form: exactly
@@ -42,6 +77,27 @@ fn looks_like_email(value: &str) -> bool {
         Some(dot) => dot > 0 && dot + 1 < domain.len(),
         None => false,
     }
+}
+
+/// One of the two tabs over the form, for `form`.
+#[component]
+fn LoginTab(
+    #[prop(static)] test_id: &'static str,
+    #[prop(static)] label: &'static str,
+    #[prop(required)] form: Screen,
+    #[prop(required)] open: Signal<Screen>,
+    #[prop(static)] on_press: Press,
+) -> Element {
+    let hovered = signal(false);
+    let is_open = move || open.get() == form;
+    let tone = rx!(if is_open() || hovered.get() { LoginTabNameTone::Lit } else { LoginTabNameTone::Rest });
+    pressable(vec![ui! { text(style = LoginTabName().tone(tone)) { label } }], move || on_press.run())
+        .on_hover(move |over| hovered.set(over))
+        .with_style(LoginTabBox().open(rx!(if is_open() { LoginTabBoxOpen::Yes } else { LoginTabBoxOpen::No })))
+        .test_id(test_id)
+        .a11y_role(Role::Tab)
+        .a11y_state(move || if is_open() { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() })
+        .into_element()
 }
 
 /// Decoration for the login canvas: a cassette-motif outline (a rounded
@@ -192,6 +248,7 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
     }
 
     let card_style = StyleRules {
+        flex_shrink: Some(grow(0.0)),
         width: Some(px(crate::app::mobile::fit_width(480.0))),
         padding_top: Some(px(32.0)),
         padding_bottom: Some(px(36.0)),
@@ -211,52 +268,11 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
         align_items: Some(AlignItems::Center),
         ..rounded(12.0)
     };
-    let heading_style = StyleRules {
-        margin_top: Some(px(24.0)),
-        font_size: Some(px(22.0)),
-        font_weight: Some(FontWeight::Bold),
-        color: Some(col(TEXT)),
-        text_align: Some(TextAlign::Center),
-        ..Default::default()
-    };
-    let sub_style = StyleRules {
-        margin_top: Some(px(4.0)),
-        margin_bottom: Some(px(12.0)),
-        font_size: Some(px(14.0)),
-        color: Some(col(TEXT_MUTED)),
-        text_align: Some(TextAlign::Center),
-        ..Default::default()
-    };
-    let label_style = StyleRules {
-        align_self: Some(AlignSelf::Stretch),
-        margin_top: Some(px(12.0)),
-        margin_bottom: Some(px(6.0)),
-        font_size: Some(px(11.0)),
-        font_weight: Some(FontWeight::SemiBold),
-        color: Some(col(TEXT_MUTED)),
-        text_transform: Some(TextTransform::Uppercase),
-        ..Default::default()
-    };
-    let hint_style = StyleRules {
-        margin_top: Some(px(6.0)),
-        font_size: Some(px(12.0)),
-        color: Some(col(theme::TEXT_FAINT)),
-        ..Default::default()
-    };
-    let field_style = StyleRules {
-        align_self: Some(AlignSelf::Stretch),
-        ..crate::style_helpers::text_field_style()
-    };
-    let submit_style = StyleRules {
-        align_self: Some(AlignSelf::Stretch),
-        margin_top: Some(px(20.0)),
-        ..Default::default()
-    };
 
     // Server calls finish in callbacks anchored to this screen, so a reply
     // that lands after it unmounted is dropped instead of writing freed
-    // signals. (The handlers' own `busy` write rebuilds the form, so the
-    // handler's node is the wrong anchor.)
+    // signals. (A form is gone once another one is shown, so the handler's
+    // node is the wrong anchor.)
     let alive = runtime_core::ScopeAlive::current();
 
     // Log in: validate, call the server, and flip `authed` on success. The
@@ -468,10 +484,10 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             });
         }
     };
-    // Reset: set the new password, then show the log-in form with the
-    // username filled in. Two links get here: the legacy `?reset=<token>`
-    // one carries an opaque token, and an emailed `/reset?email=…&code=…`
-    // carries the account's address and the code it proved.
+    // Reset: set the new password, then show the log-in form. Two links get
+    // here: the legacy `?reset=<token>` one carries an opaque token, and an
+    // emailed `/reset?email=…&code=…` carries the code and the account's
+    // address, which the log-in form keeps.
     let do_reset = {
         let alive = alive.clone();
         let busy = busy.clone();
@@ -509,10 +525,9 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
                 }
             }, move |result| {
                 match result {
-                    Ok(name) => {
+                    Ok(_) => {
                         crate::auth::clear_reset_token_from_url();
                         reset_token.set(String::new());
-                        username.set(name);
                         password.set(String::new());
                         confirm.set(String::new());
                         notice.set("Password changed. Log in with your new password.".to_string());
@@ -524,21 +539,19 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             });
         }
     };
-    let on_submit: Rc<dyn Fn()> = Rc::new(move || match screen.get() {
+    let on_submit = Press::from(move || match screen.get() {
         Screen::LogIn => do_login(),
         Screen::SignUp => do_signup(),
         Screen::Reset => do_reset(),
         Screen::VerifyEmail => do_verify(),
         Screen::Forgot => do_forgot(),
     });
-    // The resend link calls the fire-and-forget resend through an Rc, so
-    // each render of the form can copy the handle instead of moving it.
-    // On the code-based reset form the same link emails a NEW reset code
+    // On the code-based reset form the resend link emails a NEW reset code
     // instead (the server throttles to one per minute).
-    let resend_fn: Rc<dyn Fn()> = {
+    let resend = {
         let do_resend = do_resend.clone();
         let reset_is_code = reset_is_code.clone();
-        Rc::new(move || {
+        Press::from(move || {
             if reset_is_code.get() && screen.get() == Screen::Reset {
                 do_reset_resend();
             } else {
@@ -546,27 +559,6 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             }
         })
     };
-    // Each input gets its own Enter-to-submit handler.
-    let on_enter = {
-        let on_submit = on_submit.clone();
-        move || {
-            let on_submit = on_submit.clone();
-            move |ev: &KeyEvent| {
-                if ev.key == "Enter" && !ev.shift && !ev.ctrl && !ev.alt && !ev.meta {
-                    on_submit();
-                    KeyOutcome::PreventDefault
-                } else {
-                    KeyOutcome::Default
-                }
-            }
-        }
-    };
-    let on_username_change = move |s: String| username.set(s);
-    let on_pw_change = move |s: String| password.set(s);
-    let on_confirm_change = move |s: String| confirm.set(s);
-    let on_email_change = move |s: String| email.set(s);
-    let on_forgot_email_change = move |s: String| forgot_email.set(s);
-    let on_code_change = move |s: String| code.set(s);
     // Switching forms clears the passwords and any messages, so nothing typed
     // or reported in one form carries into the other. Leaving the reset form
     // drops the link's token.
@@ -584,410 +576,142 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
         }
     };
 
-    // Rebuilt when any of these change; the inputs refill from their signals.
+    let tabs = ui! {
+        if screen.get() != Screen::Reset {
+            view(style = LoginTabs()) {
+                LoginTab(test_id = "login-tab-signin", label = "Log In", form = Screen::LogIn, open = screen, on_press = move || set_screen(Screen::LogIn))
+                LoginTab(test_id = "login-tab-signup", label = "Sign Up", form = Screen::SignUp, open = screen, on_press = move || set_screen(Screen::SignUp))
+            }
+        }
+    };
+
+    // What an answer changes (`error`, `notice`, `busy`) is read where it is
+    // drawn, so the caret and what is typed stay while one is awaited.
     let form = switch(
-        move || (error.get(), screen.get(), busy.get(), notice.get(), reset_is_code.get()),
-        move |state: &(String, Screen, bool, String, bool)| {
-            let (err, current, in_flight, note, by_code) = state.clone();
-            let is_signup = current == Screen::SignUp;
-            let is_reset = current == Screen::Reset;
-            let is_verify = current == Screen::VerifyEmail;
-            let is_forgot = current == Screen::Forgot;
-            // The account is keyed by an email, so both the log-in and the
-            // sign-up form show one, and the code step keys on it too.
-
-            let tab = |label: &str, target: Screen, test_id: &'static str| {
-                let active = target == current;
-                let tab_style = StyleRules {
-                    flex_grow: Some(grow(1.0)),
-                    padding_top: Some(px(10.0)),
-                    padding_bottom: Some(px(10.0)),
-                    align_items: Some(AlignItems::Center),
-                    justify_content: Some(JustifyContent::Center),
-                    border_bottom_width: Some(border_width(3.0)),
-                    border_bottom_color: Some(if active {
-                        col(theme::ACCENT)
-                    } else {
-                        col(theme::DIVIDER)
-                    }),
-                    ..Default::default()
-                };
-                let text_style = StyleRules {
-                    font_size: Some(px(15.0)),
-                    font_weight: Some(FontWeight::SemiBold),
-                    color: Some(col(if active { TEXT } else { TEXT_MUTED })),
-                    ..Default::default()
-                };
-                let label = label.to_string();
-                ui! {
-                    view(style = tab_style, test_id = test_id) {
-                        text(style = text_style) { label }
-                    }
-                    .on_touch(move |ev| {
-                        if ev.phase == TouchPhase::Ended {
-                            set_screen(target);
-                        }
-                        TouchResponse::CONSUMED
-                    })
-                }
-            };
-            let tabs = (!is_reset).then(|| {
-                ui! {
-                    view(style = StyleRules {
-                        align_self: Some(AlignSelf::Stretch),
-                        margin_top: Some(px(20.0)),
-                        flex_direction: Some(FlexDirection::Row),
-                        ..Default::default()
-                    }) {
-                        tab("Log In", Screen::LogIn, "login-tab-signin")
-                        tab("Sign Up", Screen::SignUp, "login-tab-signup")
-                    }
-                }
-            });
-
-            let (heading, sub) = match current {
+        move || (screen.get(), reset_is_code.get()),
+        move |&(current, by_code): &(Screen, bool)| {
+            let by_code = by_code && current == Screen::Reset;
+            let (title, about) = match current {
                 Screen::LogIn => ("Welcome back!", "We're so excited to see you again!"),
                 Screen::SignUp => ("Create an account", "Pick an email and a password to join."),
+                Screen::Reset if by_code => ("Choose a new password", "Enter it with the code from your email."),
                 Screen::Reset => ("Choose a new password", "This link works once."),
                 Screen::VerifyEmail => ("Check your email", "Enter the code we sent to your email to finish."),
                 Screen::Forgot => ("Reset your password", "We'll email your address a six-digit code."),
             };
-            let notice_el = (!note.is_empty()).then(|| {
-                ui! {
-                    text(style = StyleRules {
-                        margin_bottom: Some(px(4.0)),
-                        font_size: Some(px(13.0)),
-                        color: Some(col(theme::SUCCESS)),
-                        text_align: Some(TextAlign::Center),
-                        ..Default::default()
-                    }) { note }
-                }
-            });
-            let username_label: String = if current == Screen::LogIn {
-                "Email".to_string()
-            } else {
-                "Username".to_string()
+
+            let value_of = move |field: Field| match field {
+                Field::Username => username,
+                Field::Email => email,
+                Field::Address => forgot_email,
+                Field::Code => code,
+                Field::Password => password,
+                Field::Confirm => confirm,
             };
-            let username_el = is_signup.then(|| {
-                ui! {
-                    view(style = StyleRules {
-                        align_self: Some(AlignSelf::Stretch),
-                        flex_direction: Some(FlexDirection::Column),
-                        ..Default::default()
-                    }) {
-                        text(style = label_style.clone()) { username_label }
-                        text_input(
-                            value = username,
-                            test_id = "login-email",
-                            on_change = on_username_change,
-                            placeholder = "username",
-                            style = field_style.clone(),
-                        )
-                        .on_key_down(on_enter())
-                    }
-                }
-            });
-            // Log in only: opens the Forgot form, which asks the server to
-            // email a reset code to the address typed here. The address the
-            // login field holds seeds the Forgot form's own field.
-            let forgot_el = (current == Screen::LogIn).then(|| {
-                let open = {
-                    let forgot_email = forgot_email.clone();
-                    let email = email.clone();
-                    move || {
-                        let seed = email.get();
-                        // Prefill when the login field holds an address; the
-                        // submit check is the stricter judge of one.
-                        if seed.contains('@') {
-                            forgot_email.set(seed);
-                        }
-                        set_screen(Screen::Forgot);
-                    }
+            // A form opens with the caret in its first empty field, or in the
+            // last one, where Enter sends it.
+            let shown = fields(current, by_code);
+            let first = shown.iter().position(|&field| value_of(field).peek().is_empty()).unwrap_or(shown.len() - 1);
+            let parts: Vec<Element> = shown.iter().enumerate().map(|(index, &field)| {
+                let (test_id, label, placeholder) = match field {
+                    Field::Username => ("login-email", "Username", "username"),
+                    Field::Email => ("login-email-field", "Email", "you@example.com"),
+                    Field::Address => ("login-forgot-email", "Email", "you@example.com"),
+                    Field::Code => ("login-code", "Code", "code from your email"),
+                    Field::Password if current == Screen::Reset => ("login-password", "New password", "••••••••"),
+                    Field::Password => ("login-password", "Password", "••••••••"),
+                    Field::Confirm => ("login-confirm-password", "Confirm password", "type it again"),
                 };
-                ui! {
-                    view(style = StyleRules {
-                        margin_top: Some(px(6.0)),
-                        flex_direction: Some(FlexDirection::Row),
-                        ..Default::default()
-                    }, test_id = "login-forgot") {
-                        text(style = StyleRules {
-                            font_size: Some(px(12.0)),
-                            color: Some(col(theme::TEXT_LINK)),
-                            ..Default::default()
-                        }) { "Forgot your password?".to_string() }
-                    }
-                    .on_touch(move |ev| {
-                        if ev.phase == TouchPhase::Ended {
-                            open();
+                let keyboard = match field {
+                    Field::Email | Field::Address => KeyboardKind::Email,
+                    Field::Code => KeyboardKind::Number,
+                    _ => KeyboardKind::Default,
+                };
+                let below = match field {
+                    Field::Username => vec![ui! { text(style = LoginNote()) { "This is how others see you. You can change it later." } }],
+                    Field::Code => vec![ui! {
+                        view(style = LoginLink()) {
+                            TextButton(
+                                test_id = "login-resend-code",
+                                label = if by_code { "Send a new code" } else { "Resend code" },
+                                kind = ButtonKind::Link,
+                                on_press = resend.clone(),
+                            )
                         }
-                        TouchResponse::CONSUMED
-                    })
-                }
-            });
-            // The Email field, shown on every step of the flow — the first
-            // field of the log-in form, the sign-up form, and the code step.
-            // The Forgot form shows its own address field instead.
-            let email_el = (!is_forgot).then(|| ui! {
-                view(style = StyleRules {
-                    align_self: Some(AlignSelf::Stretch),
-                    flex_direction: Some(FlexDirection::Column),
-                    ..Default::default()
-                }) {
-                    text(style = label_style.clone()) { "Email".to_string() }
-                    text_input(
-                        value = email,
-                        test_id = "login-email-field",
-                        on_change = on_email_change,
-                        placeholder = "you@example.com",
-                        style = field_style.clone(),
-                    )
-                    .on_key_down(on_enter())
-                }
-            });
-            // The Forgot form's own address field, seeded from the login
-            // form's and kept while the person works the reset flow.
-            let forgot_email_el = is_forgot.then(|| ui! {
-                view(style = StyleRules {
-                    align_self: Some(AlignSelf::Stretch),
-                    flex_direction: Some(FlexDirection::Column),
-                    ..Default::default()
-                }) {
-                    text(style = label_style.clone()) { "Email".to_string() }
-                    text_input(
-                        value = forgot_email,
-                        test_id = "login-forgot-email",
-                        on_change = on_forgot_email_change,
-                        placeholder = "you@example.com",
-                        style = field_style.clone(),
-                    )
-                    .on_key_down(on_enter())
-                }
-            });
-            // Idea-chat's code step: the code the server emailed, entered
-            // against the email above. The reset form shows the same code
-            // field once it works with a code — from an emailed `/reset`
-            // link (filled in from the link) or from the Forgot form.
-            let code_el = (is_verify || by_code).then(|| {
-                ui! {
-                    view(style = StyleRules {
-                        align_self: Some(AlignSelf::Stretch),
-                        flex_direction: Some(FlexDirection::Column),
-                        ..Default::default()
-                    }) {
-                        text(style = label_style.clone()) { "Code".to_string() }
-                        text_input(
-                            value = code,
-                            test_id = "login-code",
-                            on_change = on_code_change,
-                            placeholder = "code from your email",
-                            style = field_style.clone(),
-                        )
-                        .on_key_down(on_enter())
-                    }
-                }
-            });
-            let err_el = (!err.is_empty()).then(|| {
-                ui! {
-                    text(style = StyleRules {
-                        margin_top: Some(px(12.0)),
-                        font_size: Some(px(13.0)),
-                        color: Some(col(theme::DANGER)),
-                        text_align: Some(TextAlign::Center),
-                        ..Default::default()
-                    }) { err }
-                }
-            });
-            let username_hint = is_signup.then(|| {
-                ui! {
-                    text(style = hint_style.clone()) {
-                        "This is how others see you. You can change it later.".to_string()
-                    }
-                }
-            });
-            let confirm_el = (is_signup || is_reset).then(|| {
-                ui! {
-                    view(style = StyleRules {
-                        align_self: Some(AlignSelf::Stretch),
-                        flex_direction: Some(FlexDirection::Column),
-                        ..Default::default()
-                    }) {
-                        text(style = label_style.clone()) { "Confirm password".to_string() }
-                        text_input(
-                            value = confirm,
-                            test_id = "login-confirm-password",
-                            on_change = on_confirm_change,
-                            placeholder = "type it again",
-                            secure = true,
-                            style = field_style.clone(),
-                        )
-                        .on_key_down(on_enter())
-                    }
-                }
-            });
-
-            let submit_label = match (current, in_flight) {
-                (Screen::LogIn, true) => "Logging in…",
-                (Screen::LogIn, false) => "Log In",
-                (Screen::SignUp, true) => "Creating account…",
-                (Screen::SignUp, false) => "Create Account",
-                (Screen::Reset, true) => "Saving…",
-                (Screen::Reset, false) => "Set Password",
-                (Screen::VerifyEmail, true) => "Verifying…",
-                (Screen::VerifyEmail, false) => "Verify",
-                (Screen::Forgot, true) => "Sending…",
-                (Screen::Forgot, false) => "Send code",
-            }
-            .to_string();
-            let password_label = if is_reset { "New password" } else { "Password" }.to_string();
-            // The Forgot form is one email field and the Send code button;
-            // it has no password of its own.
-            let password_el = (!is_verify && !is_forgot).then(|| ui! {
-                view(style = StyleRules {
-                    align_self: Some(AlignSelf::Stretch),
-                    flex_direction: Some(FlexDirection::Column),
-                    ..Default::default()
-                }) {
-                    text(style = label_style.clone()) { password_label }
-                    text_input(
-                        value = password,
-                        test_id = "login-password",
-                        on_change = on_pw_change,
-                        placeholder = "••••••••",
-                        secure = true,
-                        style = field_style.clone(),
-                    )
-                    .on_key_down(on_enter())
-                }
-            });
-            let resend_click = {
-                let resend_fn = resend_fn.clone();
-                move || resend_fn()
-            };
-            // The code step resends a verification code; the code-based
-            // reset form emails a new RESET code instead (same handler, the
-            // link's label says which it is).
-            let resend_label = if is_reset { "Send a new code" } else { "Resend code" }.to_string();
-            let resend_el = (is_verify || (is_reset && by_code)).then(|| {
-                ui! {
-                    view(style = StyleRules {
-                        margin_top: Some(px(6.0)),
-                        flex_direction: Some(FlexDirection::Row),
-                        ..Default::default()
-                    }, test_id = "login-resend-code") {
-                        text(style = StyleRules {
-                            font_size: Some(px(12.0)),
-                            color: Some(col(theme::TEXT_LINK)),
-                            ..Default::default()
-                        }) { resend_label.clone() }
-                    }
-                    .on_touch(move |ev| {
-                        if ev.phase == TouchPhase::Ended {
-                            resend_click();
+                    }],
+                    // The address in the log-in form is where the Forgot form
+                    // starts from; its own check is the stricter judge of one.
+                    Field::Password if current == Screen::LogIn => vec![ui! {
+                        view(style = LoginLink()) {
+                            TextButton(test_id = "login-forgot", label = "Forgot your password?", kind = ButtonKind::Link, on_press = move || {
+                                if email.get().contains('@') {
+                                    forgot_email.set(email.get());
+                                }
+                                set_screen(Screen::Forgot);
+                            })
                         }
-                        TouchResponse::CONSUMED
-                    })
+                    }],
+                    _ => Vec::new(),
+                };
+                let send = on_submit.clone();
+                ui! {
+                    view(style = LoginField()) {
+                        DialogField(
+                            test_id = test_id,
+                            label = label,
+                            value = value_of(field),
+                            placeholder = placeholder,
+                            takes_caret = index == first && mobile::takes_caret(),
+                            secure = matches!(field, Field::Password | Field::Confirm),
+                            keyboard = keyboard,
+                            on_submit = send,
+                        )
+                        below
+                    }
                 }
-            });
-            let submit_click = {
-                let on_submit = on_submit.clone();
-                move || on_submit()
-            };
+            }).collect();
 
-            let (switch_prompt, switch_action, switch_to, switch_test_id) = match current {
+            let (at_rest, on_its_way) = match current {
+                Screen::LogIn => ("Log In", "Logging in…"),
+                Screen::SignUp => ("Create Account", "Creating account…"),
+                Screen::Reset => ("Set Password", "Saving…"),
+                Screen::VerifyEmail => ("Verify", "Verifying…"),
+                Screen::Forgot => ("Send code", "Sending…"),
+            };
+            let (prompt, action, other, other_id) = match current {
                 Screen::LogIn => ("Need an account?", "Sign up", Screen::SignUp, "login-signup-toggle"),
                 Screen::SignUp => ("Already have an account?", "Log in", Screen::LogIn, "login-signin-toggle"),
                 Screen::Reset => ("Remembered it?", "Log in", Screen::LogIn, "login-signin-toggle"),
                 Screen::VerifyEmail => ("Wrong email?", "Start over", Screen::LogIn, "login-signin-toggle"),
                 Screen::Forgot => ("Remembered it?", "Back to log in", Screen::LogIn, "login-signin-toggle"),
             };
-            let switch_link = ui! {
-                view(style = StyleRules {
-                    margin_top: Some(px(16.0)),
-                    gap: Some(px(4.0)),
-                    flex_direction: Some(FlexDirection::Row),
-                    justify_content: Some(JustifyContent::Center),
-                    ..Default::default()
-                }, test_id = switch_test_id) {
-                    text(style = StyleRules {
-                        font_size: Some(px(13.0)),
-                        color: Some(col(TEXT_MUTED)),
-                        ..Default::default()
-                    }) { switch_prompt.to_string() }
-                    text(style = StyleRules {
-                        font_size: Some(px(13.0)),
-                        font_weight: Some(FontWeight::SemiBold),
-                        color: Some(col(theme::TEXT_LINK)),
-                        ..Default::default()
-                    }) { switch_action.to_string() }
-                }
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Ended {
-                        set_screen(switch_to);
-                    }
-                    TouchResponse::CONSUMED
-                })
-            };
-
+            let send = on_submit.clone();
             ui! {
-                view(style = StyleRules {
-                    // One inset column for the whole form: the fields, the
-                    // primary button and the switch link share it, so the
-                    // card reads as a single grid rather than a full-width
-                    // button crowding inset fields.
-                    width: Some(px(crate::app::mobile::fit_width(312.0))),
-                    align_self: Some(AlignSelf::Center),
-                    flex_direction: Some(FlexDirection::Column),
-                    ..Default::default()
-                }) {
-                    if let Some(el) = tabs {
-                        el
+                view(style = LoginFields()) {
+                    view {
+                        text(style = LoginTitle()) { title }
+                        text(style = LoginAbout()) { about }
                     }
-                    text(style = heading_style.clone()) { heading.to_string() }
-                    text(style = sub_style.clone()) { sub.to_string() }
-                    if let Some(el) = notice_el {
-                        el
+                    if !notice.get().is_empty() {
+                        text(style = LoginNote().tone(LoginNoteTone::Done)) { move || notice.get() }
                     }
-                    if let Some(el) = username_el {
-                        el
+                    parts
+                    if !error.get().is_empty() {
+                        text(style = LoginNote().tone(LoginNoteTone::Error)) { move || error.get() }
                     }
-                    if let Some(el) = username_hint {
-                        el
-                    }
-                    if let Some(el) = email_el {
-                        el
-                    }
-                    if let Some(el) = forgot_email_el {
-                        el
-                    }
-                    if let Some(el) = password_el {
-                        el
-                    }
-                    if let Some(el) = forgot_el {
-                        el
-                    }
-                    if let Some(el) = confirm_el {
-                        el
-                    }
-                    if let Some(el) = err_el {
-                        el
-                    }
-                    if let Some(el) = code_el {
-                        el
-                    }
-                    if let Some(el) = resend_el {
-                        el
-                    }
-                    view(style = submit_style.clone()) {
-                        button(
-                            label = submit_label,
+                    view(style = LoginSend()) {
+                        TextButton(
                             test_id = "login-submit",
-                            on_click = submit_click,
-                            // Read live so the button greys out while `busy`.
-                            disabled = move || busy.get(),
-                            style = crate::styles::ButtonBox().kind(crate::styles::ButtonBoxKind::Primary),
+                            label = rx!(if busy.get() { on_its_way } else { at_rest }.to_string()),
+                            wide = true,
+                            disabled = busy,
+                            on_press = send,
                         )
                     }
-                    switch_link
+                    view(style = LoginSwitch()) {
+                        text(style = LoginSwitchText()) { prompt }
+                        TextButton(test_id = other_id, label = action, kind = ButtonKind::Link, on_press = move || set_screen(other))
+                    }
                 }
             }
         },
@@ -998,8 +722,6 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             width: Some(pct(100.0)),
             height: Some(pct(100.0)),
             background: Some(col(BG_RAIL)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
             overflow: Some(Overflow::Hidden),
             position: Some(Position::Relative),
             ..Default::default()
@@ -1031,9 +753,21 @@ pub(super) fn login_screen(authed: Signal<bool>, busy: Signal<bool>) -> Element 
             }) {}
             cassette_motif(-460.0, -60.0)
             cassette_motif(420.0, 80.0)
-            view(style = card_style) {
-                login_lockup()
-                form
+            scroll_view(style = LoginScroll()) {
+                view(style = LoginStage()) {
+                    view(style = card_style) {
+                        login_lockup()
+                        // One column for the whole form, so the card reads as
+                        // a single grid.
+                        view(style = StyleRules {
+                            width: Some(px(mobile::fit_width(312.0))),
+                            ..Default::default()
+                        }) {
+                            tabs
+                            form
+                        }
+                    }
+                }
             }
         }
     }

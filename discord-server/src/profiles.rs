@@ -78,6 +78,21 @@ pub const AVATAR_DECORATIONS: [&str; 5] =
 /// `users.profile_effect`. The client draws each id in `profile_effects.rs`.
 pub const PROFILE_EFFECTS: [&str; 3] = ["vhs_static", "falling_petals", "starfield"];
 
+/// The banners anyone can have at the top of their profile card. The client
+/// draws each id in `card_head.rs`.
+pub const PROFILE_BANNERS: [&str; 10] = [
+    "night_drive",
+    "moonlit_cat",
+    "northern_lights",
+    "night_train",
+    "koi_pond",
+    "balloon_ride",
+    "mixtape",
+    "deep_sea",
+    "cherry_branch",
+    "paper_dunes",
+];
+
 /// Input for [`set_avatar_decoration`]: a catalog id, or `None` to take the
 /// current decoration off.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -124,6 +139,10 @@ pub struct UserProfile {
     /// The catalog id of the effect over their profile card.
     #[serde(default)]
     pub profile_effect: Option<String>,
+    /// The banner at the top of their profile card: a catalog id, or the
+    /// address of a picture of their own.
+    #[serde(default)]
+    pub profile_banner: Option<String>,
     /// When the account was created, epoch milliseconds ("Member Since").
     pub created_at: i64,
     /// The role in the requested server, when the user is a member of it.
@@ -195,6 +214,7 @@ impl ProfileService {
             avatar_url: self.db.user_avatar(target),
             avatar_decoration: self.db.user_avatar_decoration(target),
             profile_effect: self.db.user_profile_effect(target),
+            profile_banner: None,
             created_at: self.created_at(target),
             server_role,
             joined_server_at,

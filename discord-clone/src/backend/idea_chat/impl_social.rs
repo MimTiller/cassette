@@ -189,8 +189,8 @@ mod tests {
         // Outgoing, one Friend, one Blocked, and check each list sees exactly
         // its state.
         let mut world = State::default();
-        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None});
-        world.users.insert(uid(10), User { id: uid(10), handle: "di".to_string(), display_name: "di".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None});
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None, profile_banner: None});
+        world.users.insert(uid(10), User { id: uid(10), handle: "di".to_string(), display_name: "di".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None, profile_banner: None});
         world.relations.insert(uid(7), Relation::Incoming);
         world.relations.insert(uid(10), Relation::Blocked);
         let lists = friend_list_of(world);
@@ -214,9 +214,9 @@ mod tests {
     #[test]
     fn friend_user_row_reads_the_users_decoration() {
         // The row shows what the user holds; no row or no decoration gives None.
-        let decorated = User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None };
+        let decorated = User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None, profile_banner: None };
         assert_eq!(friend_user_row(uid(7), Some(decorated.clone())).avatar_decoration, Some("halo".to_string()));
-        let plain = User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None };
+        let plain = User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None };
         assert_eq!(friend_user_row(uid(8), Some(plain)).avatar_decoration, None);
         assert_eq!(friend_user_row(uid(9), None).avatar_decoration, None);
     }

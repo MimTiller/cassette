@@ -12,10 +12,13 @@ use std::collections::HashMap;
 use discord_server::server_settings::StickerCopy;
 use runtime_core::{ui, Element, ObjectFit, StyleRules, Tokenized};
 
+use crate::picture::{NameTile, Picture};
 use crate::style_helpers::px;
 
 /// How big a sticker shows in a message.
 pub(crate) const SIZE: f32 = 160.0;
+/// How big the tile is that names one without a picture.
+const NAME_SIZE: f32 = 96.0;
 
 /// Starts every marker body. U+2063 (invisible separator) keeps it from
 /// looking like anything a person would type.
@@ -66,13 +69,15 @@ pub(crate) fn snippet(body: &str) -> Option<String> {
     from_body(body).map(|s| format!("Sticker: {}", s.name))
 }
 
-/// A sticker as a message shows it: the image at [`SIZE`], no bubble.
+/// A sticker as a message shows it: the image at [`SIZE`], no bubble, or a
+/// tile with its name when the image cannot be shown.
 pub(crate) fn view(s: &StickerCopy) -> Element {
+    let name = s.name.clone();
     ui! {
-        image(
-            src = crate::auth::media_url(s.image.clone()),
-            alt = s.name.clone(),
+        Picture(
             test_id = "sticker-image",
+            src = s.image.clone(),
+            alt = s.name.clone(),
             style = StyleRules {
                 width: Some(px(SIZE)),
                 height: Some(px(SIZE)),
@@ -80,6 +85,11 @@ pub(crate) fn view(s: &StickerCopy) -> Element {
                 object_fit: Some(ObjectFit::Contain),
                 margin_top: Some(px(2.0)),
                 ..Default::default()
+            },
+            instead = move || ui! {
+                view(style = StyleRules { margin_top: Some(px(2.0)), ..Default::default() }, test_id = "sticker-image") {
+                    NameTile(name = name.clone(), size = NAME_SIZE)
+                }
             },
         )
     }

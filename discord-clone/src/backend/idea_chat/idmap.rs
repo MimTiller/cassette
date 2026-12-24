@@ -177,6 +177,15 @@ pub(crate) fn uuid_of(account: String, id: i64) -> Option<String> {
     table.i_to_uuid.get(&id).cloned()
 }
 
+/// The account `from` is called `to` now: its table goes along, so every id keeps its meaning.
+pub(crate) fn username_changed(from: &str, to: &str) {
+    let mut tables = TABLES.lock().unwrap();
+    let table = tables.remove(from).unwrap_or_else(|| load(from));
+    persist(to, &table);
+    tables.insert(to.to_string(), table);
+    let _ = store().remove_now(&key(from.to_string()));
+}
+
 #[cfg(test)]
 /// Drop `account`'s in-memory table so the next lookup re-reads storage — the
 /// test's stand for "a reload's fresh process".
@@ -221,5 +230,27 @@ mod tests {
         TABLES.lock().unwrap().remove("acct_reload");
         assert_eq!(see("acct_reload".into(), "uuid-ghi".into()), first);
         assert_eq!(uuid_of("acct_reload".into(), second).as_deref(), Some("uuid-jkl"));
+    }
+
+    #[test]
+    fn ids_keep_their_meaning_under_a_new_username() {
+        let first = see("acct_before".into(), "uuid-mno".into());
+        let second = see("acct_before".into(), "uuid-pqr".into());
+        username_changed("acct_before", "acct_after");
+        assert_eq!(uuid_of("acct_after".into(), first).as_deref(), Some("uuid-mno"));
+        assert_eq!(see("acct_after".into(), "uuid-pqr".into()), second);
+        // And after a reload.
+        TABLES.lock().unwrap().remove("acct_after");
+        assert_eq!(uuid_of("acct_after".into(), second).as_deref(), Some("uuid-pqr"));
+        // Whoever takes the old name starts anew.
+        assert_eq!(uuid_of("acct_before".into(), first), None);
+    }
+
+    #[test]
+    fn a_table_that_was_not_read_yet_goes_along_too() {
+        let id = see("acct_stored".into(), "uuid-stu".into());
+        TABLES.lock().unwrap().remove("acct_stored");
+        username_changed("acct_stored", "acct_read");
+        assert_eq!(uuid_of("acct_read".into(), id).as_deref(), Some("uuid-stu"));
     }
 }

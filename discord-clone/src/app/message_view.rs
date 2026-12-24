@@ -2,9 +2,16 @@
 //! Split out of `app.rs`; `use super::*` keeps app.rs's imports and shared
 //! colors/helpers in scope.
 
-use crate::avatar_chip::AvatarFrame;
+use crate::icon_button::Press;
+use crate::menu::MenuItem;
+use crate::message_action_bar::MessageActionBar;
+use crate::picture::Picture;
+use crate::file_card::FileCard;
+use crate::spoiler_tag::SpoilerTag;
 use crate::theme;
 use super::*;
+use runtime_core::primitives::portal::ViewportRect;
+use runtime_core::{rx, IconData};
 
 /// Discord's message-grouping window: consecutive messages from the same
 /// author closer together than this (seconds) collapse into one group —
@@ -36,8 +43,8 @@ const ATTACHMENT_MAX_H: f32 = 360.0;
 const ATTACHMENT_GRID_MAX: f32 = 256.0;
 
 /// The on-screen size of an image of `size` pixels inside a `max_w` x `max_h`
-/// box: scaled down to fit, never up. An unknown size (a legacy attachment or
-/// an older server) gets the whole box, and the image is letterboxed in it.
+/// box: scaled down to fit, never up. An unknown size gets the whole box, and
+/// the image is letterboxed in it.
 pub(super) fn attachment_box(size: Option<(u32, u32)>, max_w: f32, max_h: f32) -> (f32, f32) {
     match size {
         Some((w, h)) if w > 0 && h > 0 => {
@@ -49,53 +56,55 @@ pub(super) fn attachment_box(size: Option<(u32, u32)>, max_w: f32, max_h: f32) -
     }
 }
 
-/// The images attached to one live message, rendered as a row UNDER the
-/// body and lined up with its text (the same 66px inset as the reaction
-/// strip). Each image gets a definite box from the pixel size the server
-/// reports (`attachment_box`), with `object_fit` Contain as a guard. The
-/// size comes from the server because a reactive style fed from the image's
-/// `on_load` natural size never took effect in the live app (the node
-/// rendered 0x0).
-/// One attachment cell: the image sized from the server's pixel size.
+/// One attached file: an image as itself, any other file (and an image that
+/// does not load) as a card with its name and type, which opens the file. An
+/// image gets a definite box from the pixel size stored with it
+/// (`attachment_box`), so the row has its height before the image has loaded. An image stored without a size takes its own once it has loaded in a
+/// browser, and the whole box on the other platforms, which lay an image out
+/// only by the size they are given.
 pub(super) fn attachment_cell(a: &discord_server::server_settings::MessageAttachment, max_w: f32, max_h: f32) -> Element {
-    let data = crate::auth::media_url(a.url.clone());
     let name = a.filename.clone();
-    if !a.mime.starts_with("image/") {
-        // Any other file: a card with its name and type; a tap opens (downloads) it.
+    let card = {
+        let name = name.clone();
         // "PDF file", "TXT file": the extension says more than the mime's tail ("plain", "octet-stream").
         let kind = match name.rsplit('.').next().filter(|e| *e != name.as_str() && e.len() <= 5) {
             Some(ext) => format!("{} file", ext.to_ascii_uppercase()),
             None => "File".to_string(),
         };
-        let href = data.clone();
-        return ui! {
-            view(style = StyleRules { flex_shrink: Some(grow(0.0)), ..Default::default() })
-                { { crate::profile_settings::file_chip(&name, &kind, 260.0, 52.0) } }
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Ended {
-                        crate::open_url::open(&href);
-                    }
-                    TouchResponse::CONSUMED
-                })
-        };
+        let href = crate::auth::media_url(a.url.clone());
+        move || {
+            let href = href.clone();
+            ui! { FileCard(name = name.clone(), kind = kind.clone(), on_press = move || { crate::open_url::open(&href); }) }
+        }
+    };
+    if !a.mime.starts_with("image/") {
+        return card();
     }
-    let (w, h) = attachment_box(a.width.zip(a.height), mobile::media_max_width(max_w), max_h);
+    let size = a.width.zip(a.height);
+    let (w, h) = attachment_box(size, mobile::media_max_width(max_w), max_h);
+    let fixed = size.is_some() || cfg!(not(target_arch = "wasm32"));
     ui! {
-        image(
-            src = data,
+        Picture(
+            test_id = "attached-picture",
+            src = super::outbox::picture_address(a),
             alt = name,
             style = StyleRules {
-                width: Some(px(w)),
-                height: Some(px(h)),
+                width: fixed.then(|| px(w)),
+                height: fixed.then(|| px(h)),
+                max_width: Some(px(w)),
+                max_height: Some(px(h)),
                 flex_shrink: Some(grow(0.0)),
                 object_fit: Some(ObjectFit::Contain),
                 ..rounded(8.0)
             },
+            instead = card,
         )
     }
 }
 
-pub(super) fn attachment_row(atts: &[discord_server::server_settings::MessageAttachment], col_w: f32) -> Element {
+/// The files attached to one live message, in a row under its text and lined up
+/// with it (the same 66px inset as the reaction strip).
+pub(crate) fn attachment_row(atts: &[discord_server::server_settings::MessageAttachment], col_w: f32) -> Element {
     // `col_w` (the live chat column) replaces the fixed 520px single-image cap
     // so a lone image ends on the text column's right edge instead of leaving
     // a dead strip beside it; a pair keeps the smaller grid square so two can
@@ -278,16 +287,19 @@ mod attachment_size_tests {
 }
 
 /// One buffered live (gateway-fed) message: the server's wire `message_id`,
-/// then `author_id` + `author_label`, `content`, `created_at_secs`, and
-/// `edited_at` (the `MessageEdited` timestamp in seconds, `None` until edited).
+/// then `author_id` + `author_label`, `content`, `created_at` in milliseconds,
+/// and `edited_at` (the `MessageEdited` timestamp in seconds, `None` until edited).
 /// The leading fields are the mock display tuple; `message_id` + `edited_at` are
 /// what the per-row edit/delete affordance and the "(edited)" marker need on
 /// top of them (the mock path carries no wire id, so it renders `None`).
 pub(super) type LiveMsg = (i64, i64, String, String, i64, Option<i64>, Option<i64>);
 
-/// Insert a `LiveMsg` into a channel's buffer in (created_at_secs, message_id)
+/// Insert a `LiveMsg` into a channel's buffer in (created_at, message_id)
 /// ascending order, skipping a duplicate `message_id` if one is already present
 /// (dedup on absorption). Returns `true` if the message was added.
+///
+/// The time has to be the exact one: a `message_id` says when this device first
+/// saw a message, not when it was sent, so it cannot order those of one second.
 ///
 /// This keeps the buffer sorted oldest-first no matter which way a frame arrives:
 /// a live `new: true` frame (the newest message) sorts to the end, and a
@@ -305,9 +317,8 @@ pub(super) fn insert_live_msg(
     if buf.iter().any(|(e, ..)| *e == id) {
         return false;
     }
-    // Binary-search the position by (created_at_secs, message_id), the same key
-    // the server's `ORDER BY created_at ASC, id ASC` uses for a page. Each buffer
-    // element's (created_at_secs, message_id) is compared as an owned tuple so the
+    // Binary-search the position by (created_at, message_id). Each buffer
+    // element's (created_at, message_id) is compared as an owned tuple so the
     // closure's two sides have the same type.
     let pos = buf
         .partition_point(|e| (e.4, e.0) < (msg.4, msg.0))
@@ -316,100 +327,6 @@ pub(super) fn insert_live_msg(
     true
 }
 
-/// Discord's "Welcome to #name!" header block for an EMPTY channel: it pins
-/// to the top of the feed (not centered in a void) — a 56px `#` in a soft
-/// circle, the heading, and a muted line. The composer stays bottom-pinned
-/// below it, so the pane reads as a channel with nothing posted yet.
-#[allow(non_snake_case)]
-pub(super) fn welcome_block(channel_name: &str) -> Element {
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Column),
-            align_items: Some(AlignItems::Center),
-            padding_top: Some(px(24.0)),
-            padding_bottom: Some(px(16.0)),
-            ..Default::default()
-        }) {
-            view(style = StyleRules {
-                width: Some(px(56.0)),
-                height: Some(px(56.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                background: Some(col(BG_SIDEBAR)),
-                ..rounded(28.0)
-            }) {
-                icon(HASH).color(move || theme::live(theme::ACCENT)).size(28.0)
-            }
-            text(style = StyleRules {
-                margin_top: Some(px(16.0)),
-                font_size: Some(px(20.0)),
-                font_weight: Some(FontWeight::Bold),
-                color: Some(col(TEXT)),
-                text_align: Some(TextAlign::Center),
-                ..Default::default()
-            }) { format!("Welcome to #{}!", channel_name) }
-            text(style = StyleRules {
-                margin_top: Some(px(8.0)),
-                font_size: Some(px(13.0)),
-                color: Some(col(TEXT_MUTED)),
-                text_align: Some(TextAlign::Center),
-                ..Default::default()
-            }) { format!("This is the start of the #{} conversation.", channel_name) }
-        }
-    }
-}
-
-/// The "start of conversation" anchor for a live channel — a centered, muted
-/// line (e.g. "Jump to the start of the #general conversation") shown ABOVE the
-/// earliest loaded message. It is the empty-state's sibling for channels that
-/// have content: where a zero-message channel shows a centered "No messages
-/// yet -- say hi!", a one-message channel (or any freshly opened one) shows this
-/// anchor as the first row so the pane reads as "you're at the top of a real
-/// conversation" rather than a single orphaned message floating in a void.
-///
-/// It is a plain `fn -> Element` (not `#[component]`) like `live_edit_row` — it
-/// takes only a channel name and a static style, so there is no props struct to
-/// generate. `channel_name` is looked up by the caller from `live_channels`.
-#[allow(non_snake_case)]
-pub(super) fn channel_anchor(channel_name: &str) -> Element {
-    ui! {
-        view(style = StyleRules {
-            align_items: Some(AlignItems::Center),
-            padding_top: Some(px(16.0)),
-            padding_bottom: Some(px(8.0)),
-            ..Default::default()
-        }) {
-            view(style = StyleRules {
-                width: Some(px(16.0)),
-                height: Some(px(16.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                background: Some(col(BG_ELEVATED)),
-                ..rounded(8.0)
-            }) {
-                text(style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    color: Some(col(TEXT_MUTED)),
-                    ..Default::default()
-                }) { "#".to_string() }
-            }
-            text(style = StyleRules {
-                margin_left: Some(px(8.0)),
-                font_size: Some(px(13.0)),
-                font_weight: Some(FontWeight::SemiBold),
-                color: Some(col(TEXT_MUTED)),
-                ..Default::default()
-            }) { format!("You're looking at the beginning of the #{} conversation.", channel_name) }
-        }
-    }
-}
-
-/// Discord's date divider: a 1px line in the border color across the message
-/// column with the calendar day ("October 20, 2026") centered ON the line —
-/// muted ~12px semibold label sitting above the rule, 16px/8px vertical
-/// margins, and the same 16px side padding as the message rows so the rule
-/// spans exactly the message area. Pushed before the first message of each
-/// local calendar day (see the live loop in `messages.rs`).
 /// A "joined the server" entry, as Discord draws it: a green arrow, the person's name in bold, and the time. No avatar and no
 /// message body (the server records the join as a message without one).
 pub(super) fn joined_row(author: &str, when: &str) -> Element {
@@ -434,16 +351,6 @@ pub(super) fn joined_row(author: &str, when: &str) -> Element {
         }
     }
 }
-
-pub(super) fn date_divider(label: String) -> Element {
-    ui! {
-        view(style = crate::styles::DateDivider()) {
-            text(style = crate::styles::DateDividerLabel()) { label }
-            view(style = crate::styles::DateDividerRule())
-        }
-    }
-}
-
 
 /// The inline content of a message body, split on Discord spoiler markers.
 /// Discord marks spoiler text with `||…||`; everything between a pair of
@@ -508,20 +415,19 @@ fn mention_pill(seg: discord_server::server_roles::MentionSeg) -> Element {
         MentionSeg::Everyone(w) => (format!("@{w}"), col(theme::MENTION_TEXT), col(theme::MENTION_BG), None),
         MentionSeg::Text(t) => (t, col(TEXT), col("transparent"), None),
     };
-    let style = crate::styles::MentionPill().background(bg);
-    let text_style = crate::styles::MentionPillText().color(fg);
     match user {
-        Some(id) => ui! {
-            view(style = style, test_id = "mention-pill") { text(style = text_style) { label } }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    let p = ev.window_position;
-                    crate::mentions::open_user(id, p.x, p.y);
-                }
-                TouchResponse::CONSUMED
-            })
+        Some(id) => {
+            let press = crate::mentions::author_press(id);
+            ui! {
+                view(test_id = "mention-pill") { text(style = crate::styles::MentionLink()) { label } }
+                    .on_touch(move |ev| press(ev))
+            }
+        }
+        None => ui! {
+            view(style = crate::styles::MentionPill().background(bg), test_id = "mention-pill") {
+                text(style = crate::styles::MentionPillText().color(fg)) { label }
+            }
         },
-        None => ui! { view(style = style, test_id = "mention-pill") { text(style = text_style) { label } } },
     }
 }
 
@@ -540,7 +446,12 @@ pub enum BodyPiece {
     CustomEmoji(i64, String),
     Text(bool, String),
     Mention(discord_server::server_roles::MentionSeg),
+    /// The space between two of the others.
+    Gap,
 }
+
+/// How wide a space is in body text.
+const BODY_GAP_PX: f32 = 4.0;
 
 /// One inline piece rendered inside the body's flow view.
 pub(super) fn message_body_piece(piece: &BodyPiece, emoji_size: crate::styles::BodyTextSize, custom_px: f32) -> Element {
@@ -551,7 +462,7 @@ pub(super) fn message_body_piece(piece: &BodyPiece, emoji_size: crate::styles::B
                 margin_right: Some(px(2.0)),
                 ..Default::default()
             }) {
-                { crate::spoiler_tag::SpoilerTag(inner.to_string().into()) }
+                SpoilerTag(text = inner.clone())
             }
         },
         BodyPiece::CustomEmoji(id, name) => crate::custom_emoji::emoji_view(*id, name.as_str(), custom_px),
@@ -559,7 +470,38 @@ pub(super) fn message_body_piece(piece: &BodyPiece, emoji_size: crate::styles::B
             text(style = crate::styles::BodyText().size(if *is_emoji { emoji_size } else { crate::styles::BodyTextSize::Text })) { t.clone() }
         },
         BodyPiece::Mention(seg) => mention_pill(seg.clone()),
+        BodyPiece::Gap => ui! { view(style = StyleRules { width: Some(px(BODY_GAP_PX)), ..Default::default() }) },
     }
+}
+
+/// Every piece is laid out by itself, which drops the spaces at its ends.
+/// Those between two pieces become pieces of their own.
+fn keep_gaps(pieces: Vec<BodyPiece>) -> Vec<BodyPiece> {
+    fn gap(out: &mut Vec<BodyPiece>) {
+        if !matches!(out.last(), None | Some(BodyPiece::Gap)) {
+            out.push(BodyPiece::Gap);
+        }
+    }
+    let count = pieces.len();
+    let mut out = Vec::new();
+    for (i, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            BodyPiece::Text(is_emoji, text) if count > 1 => {
+                if text.starts_with(char::is_whitespace) {
+                    gap(&mut out);
+                }
+                let words = text.trim();
+                if !words.is_empty() {
+                    out.push(BodyPiece::Text(is_emoji, words.to_string()));
+                }
+                if text.ends_with(char::is_whitespace) && i + 1 < count {
+                    gap(&mut out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Splits a plain (non-Markdown) body into the lines it renders as: every
@@ -638,7 +580,7 @@ fn plain_body_pieces(text: &str) -> Vec<BodyPiece> {
         // Empty body: render an empty string (keeps the row shape stable).
         runs.push((false, String::new()));
     }
-    runs
+    let pieces = runs
         .iter()
         .flat_map(|(is_spoiler, text)| -> Vec<BodyPiece> {
             if *is_spoiler {
@@ -672,7 +614,8 @@ fn plain_body_pieces(text: &str) -> Vec<BodyPiece> {
                     .collect()
             }
         })
-        .collect()
+        .collect();
+    keep_gaps(pieces)
 }
 
 /// One line of body text measures 17px as rendered — font-size 15 with the
@@ -805,6 +748,35 @@ pub(super) fn message_body(body: &str) -> Element {
 #[cfg(test)]
 mod plain_line_tests {
     include!("plain_line_tests.rs");
+}
+
+#[cfg(test)]
+mod body_piece_tests {
+    use super::{plain_body_pieces, BodyPiece};
+
+    fn pieces(text: &str) -> Vec<String> {
+        let shown = |piece: &BodyPiece| match piece {
+            BodyPiece::Text(_, text) => text.clone(),
+            BodyPiece::Spoiler(text) => format!("||{text}||"),
+            BodyPiece::Gap => " ".to_string(),
+            BodyPiece::CustomEmoji(..) | BodyPiece::Mention(_) => "?".to_string(),
+        };
+        plain_body_pieces(text).iter().map(shown).collect()
+    }
+
+    #[test]
+    fn a_space_between_two_pieces_stays() {
+        assert_eq!(pieces("hi 👋 there"), ["hi", " ", "👋", " ", "there"]);
+        assert_eq!(pieces("see ||this|| now"), ["see", " ", "||this||", " ", "now"]);
+        assert_eq!(pieces("👋  👋"), ["👋", " ", "👋"]);
+    }
+
+    #[test]
+    fn no_space_appears_where_there_was_none() {
+        assert_eq!(pieces("(👋)"), ["(", "👋", ")"]);
+        assert_eq!(pieces(" 👋"), ["👋"]);
+        assert_eq!(pieces("one two"), ["one two"]);
+    }
 }
 
 #[cfg(test)]
@@ -994,8 +966,8 @@ pub(super) fn md_chat_styles() -> markdown::MarkdownSlotStyles {
         })
         .heading(StyleRules { color: Some(col(TEXT)), ..Default::default() })
         .list_marker(StyleRules { color: Some(col(TEXT_MUTED)), ..Default::default() })
-        .code_block(StyleRules { background: Some(col(theme::BG_TERTIARY)), color: Some(col(TEXT)), ..Default::default() })
-        .code_inline(StyleRules { background: Some(col(theme::BG_TERTIARY)), color: Some(col(TEXT)), ..Default::default() })
+        .code_block(StyleRules { background: Some(theme::well()), color: Some(col(TEXT)), ..Default::default() })
+        .code_inline(StyleRules { background: Some(theme::well()), color: Some(col(TEXT)), ..Default::default() })
         .quote(StyleRules { color: Some(col(TEXT_CHANNEL)), ..Default::default() })
         .link(StyleRules { color: Some(col(BUTTON)), ..Default::default() })
 }
@@ -1131,28 +1103,27 @@ pub(super) fn link_preview_props(body: &str) -> Option<(String, String)> {
     Some((host, title))
 }
 
-/// One message row: avatar chip, then author + "Today at …" line, then body.
-/// Takes `&str`s so it serves both the static seed data and runtime-authored
-/// messages (the strings are copied into the node, so the returned `Element`
-/// is self-contained). `edited` gates the "(edited)" marker: live rows pass
-/// the message's real `edited_at.is_some()`; the mock path passes `true` to
-/// preserve its previous (always-on placeholder) rendering. `grouped` is the
-/// Discord message-grouping form: the row continues the previous message's
-/// group (same author within `GROUP_WINDOW_SECS`), so it renders no avatar
-/// and no author/time header — just the body, tightly spaced (3px instead of
-/// 8px above) and left-aligned under where the name starts (66px = 16px pad
-/// + 40px avatar + 10px gap), with no right margin (a body that wide is
-/// full-width by construction). `same_group` computes the flag at each call
-/// site.
 /// A press handler for a message author's avatar and name (the live channel
 /// passes one that opens the profile card / user menu; DM and demo rows pass
 /// `None`).
 pub(crate) type AuthorPress = Rc<dyn Fn(&TouchEvent) -> TouchResponse>;
 
+/// The key of a row in a keyed message list: a hash of everything the row
+/// shows, so any change to it rebuilds that row and only that row. Rows must
+/// be unique (messages by id, days by date, hidden runs by their ids).
+pub(crate) fn row_key(row: &impl std::fmt::Debug) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{row:?}").hash(&mut h);
+    h.finish()
+}
+
 /// Vertical gap between two consecutive messages inside one author group
 /// (P3-10): the grouped box's own padding alone leaves the bodies touching.
 pub(crate) const GROUPED_ROW_GAP_PX: f32 = 3.0;
 
+/// One message: who wrote it and when, and what it says. `edited` adds the
+/// "(edited)" marker. See [`message_frame`] for the rest.
 pub(crate) fn message_row(
     author: &str,
     color: &str,
@@ -1163,33 +1134,44 @@ pub(crate) fn message_row(
     grouped: bool,
     on_author: Option<AuthorPress>,
 ) -> Element {
+    let mut says = vec![message_body(body)];
+    if edited {
+        says.push(ui! { EditedLabel() });
+    }
+    // The link preview card, only when the body carries a URL that is not a
+    // GIF's. `site_name` + `title` are parsed from the URL.
+    let link = if grouped || discord_server::gifs::gif_body(body).is_some() { None } else { link_preview_props(body) };
+    if let Some((host, title)) = link {
+        says.push(ui! {
+            crate::link_embed_preview::LinkEmbedPreview(
+                host.into(),
+                title.into(),
+                "Shared a link — preview shown automatically.".to_string().into(),
+            )
+        });
+    }
+    message_frame(author, color, when, full, grouped, on_author, says)
+}
+
+/// The avatar, the author and the time of a message around what stands in it:
+/// its text, or the field that changes it. A `grouped` one goes on with the
+/// message above (same author within `GROUP_WINDOW_SECS`, see `same_group`), so
+/// it has no avatar and no header, and stands close under it, in line with
+/// where the name starts.
+pub(super) fn message_frame(
+    author: &str,
+    color: &str,
+    when: String,
+    full: String,
+    grouped: bool,
+    on_author: Option<AuthorPress>,
+    says: Vec<Element>,
+) -> Element {
     let name_color = match crate::mentions::name_color(author) {
         Some(c) => theme::fixed(&c),
         None => col(TEXT),
     };
-    let initial = author.chars().next().unwrap_or(' ').to_string();
-    // The author's avatar chip: the uploaded image (round-cropped, cover-fit)
-    // when the shared client avatar registry (`crate::auth::avatar_for`, fed
-    // by login / `list_members` / gateway frames) knows a URL for this author,
-    // else the pre-existing colored initial circle. Mock identities are never
-    // registered, so guest/demo rows render exactly as before.
-    let chip = if let Some(url) = crate::auth::avatar_for(author) {
-        let url = crate::auth::media_url(url.clone());
-        ui! {
-            image(
-                src = url,
-                alt = format!("{} avatar", author),
-                style = crate::styles::Avatar40(),
-            )
-        }
-    } else {
-        ui! {
-            view(style = crate::styles::Avatar40().background(col(color))) {
-                text(style = crate::styles::AvatarInitial()) { initial }
-            }
-        }
-    };
-    let avatar_chip = ui! { AvatarFrame(name = author, size = 40.0_f32) { chip } };
+    let avatar_chip = crate::avatar_chip::avatar_chip(author, color, 40.0);
     if grouped {
         // Grouped form (Discord convention): no avatar, no author/time
         // header. Just the body, tightly spaced above the row it follows
@@ -1200,8 +1182,8 @@ pub(crate) fn message_row(
         // read as one author's block without losing their timestamps. Consecutive
         // grouped rows are separated by `GROUPED_ROW_GAP_PX` so the bodies do
         // not touch. The `hovered` signal is driven by this box's own `on_hover`; the
-        // gutter time anchors to the row's `Position::Relative` wrapper
-        // (`message_row_with_actions`), 16px inside its left edge.
+        // gutter time anchors to the view around it, 16px inside its left edge
+        // and level with the first line of the body.
         let hovered = signal(false);
         // Only the clock ("5:49 PM") fits the gutter.
         let mut parts = when.rsplitn(3, ' ');
@@ -1210,15 +1192,14 @@ pub(crate) fn message_row(
             _ => when.clone(),
         };
         return ui! {
-            view(style = StyleRules { margin_top: Some(px(GROUPED_ROW_GAP_PX)), ..Default::default() }) {
+            view(style = StyleRules { position: Some(Position::Relative), margin_top: Some(px(GROUPED_ROW_GAP_PX)), ..Default::default() }) {
                 view(style = crate::styles::MessageGroupedBox(), on_hover = move |on: bool| hovered.set(on)) {
-                    { message_body(body) }
-                    if edited { EditedLabel() }
+                    says
                     if hovered.get() {
                         text(style = StyleRules {
                             position: Some(Position::Absolute),
                             left: Some(px(16.0)),
-                            top: Some(px(4.0)),
+                            top: Some(px(5.0)),
                             font_size: Some(px(11.0)),
                             color: Some(col(crate::theme::TEXT_FAINT)),
                             ..Default::default()
@@ -1228,22 +1209,14 @@ pub(crate) fn message_row(
             }
         };
     }
-    // Content-dependent link preview: only a body that actually contains a
-    // `http(s)://…` string gets a `LinkEmbedPreview` card rendered below it.
-    // `link_preview_props` returns `None` for a URL-less body, so no card is
-    // rendered for the other rows — this is a deliberate single instance on
-    // the one link-bearing seed message, NOT a per-row widget (the graveyard
-    // anti-pattern). `site_name` + `title` are parsed from the URL; the
-    // description is a small mock line.
-    let link = if discord_server::gifs::gif_body(body).is_some() { None } else { link_preview_props(body) };
     // With a press handler the avatar and the name open the author's
     // profile card (click) or user menu (right-click).
     let (avatar_el, name_el): (Element, Element) = match on_author {
         Some(press) => {
             let press2 = press.clone();
             (
-                ui! { view { { avatar_chip } }.on_touch(move |ev| (press)(ev)) },
-                ui! { view(test_id = "msg-author-name") { text(style = crate::styles::AuthorName().color(name_color)) { crate::auth::shown_name(author) } }.on_touch(move |ev| (press2)(ev)) },
+                ui! { view(style = crate::styles::AuthorFace()) { { avatar_chip } }.on_touch(move |ev| (press)(ev)) },
+                ui! { view(test_id = "msg-author-name") { text(style = crate::styles::AuthorLink().color(name_color)) { crate::auth::shown_name(author) } }.on_touch(move |ev| (press2)(ev)) },
             )
         }
         None => (avatar_chip, ui! { view(test_id = "msg-author-name") { text(style = crate::styles::AuthorName().color(name_color)) { crate::auth::shown_name(author) } } }),
@@ -1260,181 +1233,125 @@ pub(crate) fn message_row(
                     // and the full absolute date/time (`full`) while hovered.
                     crate::message_timestamp_tooltip::message_timestamp_tooltip(when, full)
                 }
-                // The body, split on `||…||` spoiler markers: plain runs render
-                // as text and each spoiler run as a `SpoilerTag` (blurred,
-                // click-to-reveal). Content-dependent — a marker-less body is a
-                // single plain run (the previous rendering).
-                { message_body(body) }
-                if edited { EditedLabel() }
-                // The link preview card, only when the body carries a URL.
-                if let Some((host, title)) = &link {
-                    crate::link_embed_preview::LinkEmbedPreview(
-                        host.clone().into(),
-                        title.clone().into(),
-                        "Shared a link — preview shown automatically.".to_string().into(),
-                    )
-                }
+                says
             }
         }
     }
 }
 
 // --- per-row hover action bar + overflow menu (channel message list) --------
-// These wrap `message_row` for the CHANNEL message list only (the mock rows
-// that also carry a `reaction_area` + the shared reaction `picker`). The wrapper
-// adds a `Position::Relative` box around the base row, drives a per-row `hovered`
+// These wrap a message of the CHANNEL message list only, with all that belongs
+// to it (its files, its cards, its `reaction_area`). The wrapper
+// adds a `Position::Relative` box around it, drives a per-row `hovered`
 // signal from the box's `on_hover` (the voice-channel-row idiom), and floats the
-// `MessageActionBar` over the row's top-right. DM rows and the live/edit rows
-// call `message_row` directly and never reach this, so they keep rendering
-// exactly as before (no per-row controls added to a loop that shouldn't have them).
+// `MessageActionBar` over the row's top-right. DM rows and a message that is
+// being changed have no such controls.
 
-/// The small overflow menu that the action bar's "more" button opens. Rendered
-/// only while `open` is true (the `switch` primitive, same show/hide idiom as
-/// `MessageActionBar`); it drops just below the bar. `on_pin` shows the pin
-/// toast; every entry closes the menu on tap.
-pub(super) fn message_overflow_menu(
-    open: super::popups::MenuHandle,
-    on_copy: Rc<dyn Fn()>,
-    on_pin: Rc<dyn Fn()>,
-    // Optional owner-only entries (Edit / Delete) — the caller passes them only
-    // for the current user's own messages (live rows, `is_mine`); mock rows
-    // pass `None` and the menu keeps its two shared entries. When present they
-    // render as the menu's last two rows, so the whole message-action set
-    // (react / reply / copy / pin / edit / delete) lives in this one
-    // hover-gated surface instead of a separate always-visible inline bar.
-    on_edit: Option<Rc<dyn Fn()>>,
-    on_delete: Option<Rc<dyn Fn()>>,
-) -> Element {
-    switch(
-        move || open.get(),
-        move |show: &bool| {
-            if !show {
-                return ui! {
-                    view(style = StyleRules {
-                        width: Some(px(0.0)),
-                        height: Some(px(0.0)),
-                        ..Default::default()
-                    }) {}
-                };
+/// What "Copy Text" takes from a message: its text as the edit box has it. A
+/// sticker and a file without a word have none.
+fn text_to_copy(body: &str) -> Option<String> {
+    let has_text = !body.trim().is_empty() && crate::sticker_msgs::from_body(body).is_none();
+    has_text.then(|| crate::custom_emoji::plain(body))
+}
+
+/// What the rows of a message's menu do; a row whose action is `None` is left
+/// out.
+struct MessageMenuActions {
+    react: Option<Rc<dyn Fn()>>,
+    edit: Option<Rc<dyn Fn()>>,
+    reply: Option<Rc<dyn Fn()>>,
+    copy: Option<Rc<dyn Fn()>>,
+    pin: Option<Rc<dyn Fn()>>,
+    delete: Option<Rc<dyn Fn()>>,
+}
+
+/// A message's menu, while `open`: everything that can be done with the
+/// message. It opens under the message bar (`bar`), or where a press asked for
+/// it, in the overlay layer, so the end of the message list cannot cut it off.
+/// Every row closes it.
+fn message_overflow_menu(open: super::popups::MenuHandle, bar: Ref<ViewHandle>, actions: MessageMenuActions) -> Element {
+    ui! {
+        if open.get() {{
+            // (label, test id, icon, takes something away, action); `None` is
+            // a line between groups.
+            type Row = (&'static str, &'static str, IconData, bool, Rc<dyn Fn()>);
+            let mut rows: Vec<Option<Row>> = Vec::new();
+            if let Some(react) = actions.react.clone() {
+                rows.push(Some(("Add Reaction", "menu-react", SMILE_PLUS, false, react)));
             }
-            let pin = on_pin.clone();
-            let edit = on_edit.clone();
-            let delete = on_delete.clone();
-            // A generic tap row: one `Rc<dyn Fn()>` per entry, fired on touch
-            // end, then the menu closes. (The earlier `MoreMenuAction` enum
-            // hard-coded the two shared actions; Edit/Delete arrived after, so
-            // the row now takes its handler directly.)
-            let menu_row = |label: &'static str, test_id: &'static str, action: Rc<dyn Fn()>, open: super::popups::MenuHandle| -> Element {
-                let row_style = StyleRules {
-                    padding_top: Some(px(8.0)),
-                    padding_bottom: Some(px(8.0)),
-                    padding_left: Some(px(12.0)),
-                    padding_right: Some(px(12.0)),
-                    flex_direction: Some(FlexDirection::Row),
-                    align_items: Some(AlignItems::Center),
-                    ..Default::default()
-                };
-                let label_style = StyleRules {
-                    font_size: Some(px(14.0)),
-                    color: Some(col(TEXT)),
-                    ..Default::default()
-                };
-                let open_c = open;
-                let touch = move |ev: &runtime_shared::TouchEvent| {
-                    if ev.phase == TouchPhase::Ended {
-                        action();
-                        open_c.set(false);
-                    }
-                    TouchResponse::CONSUMED
-                };
-                ui! {
-                    view(style = row_style, test_id = test_id) {
-                        text(style = label_style) { label.to_string() }
-                    }
-                    .on_touch(touch)
+            if let Some(edit) = actions.edit.clone() {
+                rows.push(Some(("Edit Message", "menu-edit-message", icons_lucide::PENCIL, false, edit)));
+            }
+            if let Some(reply) = actions.reply.clone() {
+                rows.push(Some(("Reply", "menu-reply", icons_lucide::REPLY, false, reply)));
+            }
+            if !rows.is_empty() && (actions.copy.is_some() || actions.pin.is_some()) {
+                rows.push(None);
+            }
+            if let Some(copy) = actions.copy.clone() {
+                rows.push(Some(("Copy Text", "menu-copy-text", icons_lucide::COPY, false, copy)));
+            }
+            if let Some(pin) = actions.pin.clone() {
+                rows.push(Some(("Pin Message", "menu-pin-message", PIN, false, pin)));
+            }
+            if let Some(delete) = actions.delete.clone() {
+                rows.push(None);
+                rows.push(Some(("Delete Message", "menu-delete-message", icons_lucide::TRASH_2, true, delete)));
+            }
+            let rows: Vec<Element> = rows
+                .into_iter()
+                .map(|row| match row {
+                    None => ui! { view(style = crate::styles::MenuDivider()) {} },
+                    Some((label, test_id, glyph, danger, action)) => ui! {
+                        MenuItem(
+                            test_id = test_id,
+                            label = label,
+                            glyph = Some(glyph),
+                            danger = danger,
+                            on_press = move || {
+                                action();
+                                open.close();
+                            },
+                        )
+                    },
+                })
+                .collect();
+            let (target, align) = match open.opened_at() {
+                Some((x, y)) => {
+                    // Clear of the finger that asked for it, which is still there.
+                    let finger = if super::mobile::by_touch() { super::mobile::FINGER_PX } else { 0.0 };
+                    let at = ViewportRect { x, y: y - finger, width: 1.0, height: 1.0 + 2.0 * finger };
+                    (AnchorTarget::from_fn(move || Some(at)), ElementAlign::Start)
                 }
+                None => (AnchorTarget::from(bar), ElementAlign::End),
             };
             ui! {
-                view(style = StyleRules {
-                    position: Some(Position::Absolute),
-                    top: Some(px(40.0)),
-                    right: Some(px(12.0)),
-                    width: Some(px(190.0)),
-                    z_index: Some(super::popups::POPUP_Z),
-                    // Clip, don't scroll: this is a short fixed list (3–5 rows)
-                    // that must never scroll; `hidden` keeps the surface from
-                    // showing a scrollbar if a row ever wraps past the box.
-                    overflow: Some(Overflow::Hidden),
-                    ..crate::style_helpers::popover_panel()
-                }) {
-                    { menu_row("Copy text", "menu-copy-text", on_copy.clone(), open) }
-                    {
-                        if pin_entry_shown(
-                            crate::mentions::can_here(discord_server::permissions::Permissions::MANAGE_MESSAGES),
-                            crate::backend::capabilities().pins,
-                        ) {
-                            menu_row("Pin message", "menu-pin-message", pin.clone(), open)
-                        } else {
-                            ui! {
-                                view(style = StyleRules {
-                                    width: Some(px(0.0)),
-                                    height: Some(px(0.0)),
-                                    ..Default::default()
-                                }) {}
-                            }
-                        }
-                    }
-                    // Owner-only entries: present only when the caller supplied
-                    // handlers (live rows the current user owns). Each renders a
-                    // zero-size placeholder otherwise so the branch still yields
-                    // an `Element` for the `ui!` child slot.
-                    {
-                        if let Some(edit) = edit {
-                            menu_row("Edit", "menu-edit-message", edit, open)
-                        } else {
-                            ui! {
-                                view(style = StyleRules {
-                                    width: Some(px(0.0)),
-                                    height: Some(px(0.0)),
-                                    ..Default::default()
-                                }) {}
-                            }
-                        }
-                    }
-                    {
-                        if let Some(delete) = delete {
-                            menu_row("Delete", "menu-delete-message", delete, open)
-                        } else {
-                            ui! {
-                                view(style = StyleRules {
-                                    width: Some(px(0.0)),
-                                    height: Some(px(0.0)),
-                                    ..Default::default()
-                                }) {}
-                            }
-                        }
-                    }
+                anchored_overlay(
+                    target = target,
+                    side = ElementSide::Below,
+                    align = align,
+                    offset = 4.0,
+                    backdrop = BackdropMode::None,
+                ) {
+                    view(style = StyleRules { width: Some(px(200.0)), ..crate::style_helpers::menu_panel() }, test_id = "message-menu") { rows }
+                    .on_touch(|_| TouchResponse::CONSUMED)
                 }
             }
-        },
-    )
+        }}
+    }
 }
 
 /// A channel message row with the hover `MessageActionBar` + overflow menu.
-/// Wraps `message_row` (the base content) in a `Position::Relative` box and
+/// Wraps `message` (all that shows of it) in a `Position::Relative` box and
 /// floats the action bar over the row's top-right while hovered. React points
 /// the SHARED reaction `picker` at this row (the same picker `reaction_area`'s
 /// add button opens — no second reaction UI); Reply populates the composer's
 /// `reply_ctx` (read by `ReplyPreviewBar`); More opens `message_overflow_menu`
-/// whose "Pin message" shows `PinConfirmToast`.
+/// whose "Pin message" runs `on_pin`.
 pub(super) fn message_row_with_actions(
+    message: Element,
     author: &str,
-    color: &str,
     body: &str,
-    when: String,
-    full: String,
-    edited: bool,
-    grouped: bool,
     key: MessageKey,
     picker: Signal<Option<MessageKey>>,
     reply_ctx: Signal<Option<(String, String)>>,
@@ -1444,39 +1361,22 @@ pub(super) fn message_row_with_actions(
     // display half (author + snippet) lives in `reply_ctx`, read by the
     // preview bar; this carries only the id the server needs.
     reply_target: Signal<Option<i64>>,
-    _pin_visible: Signal<bool>,
     on_pin: Rc<dyn Fn()>,
-    // Optional owner-only menu entries (Edit / Delete). The caller passes them
-    // only for the current user's own messages (live rows, `is_mine`); mock
-    // rows pass `None` and the menu keeps its two shared entries. When
-    // present they render as the menu's last two rows, so the whole
-    // message-action set lives in this one hover-gated surface.
+    // Left out of the bar and the menu where the user may not do it.
     on_edit: Option<Rc<dyn Fn()>>,
     on_delete: Option<Rc<dyn Fn()>>,
-    on_author: Option<AuthorPress>,
 ) -> Element {
+    use discord_server::permissions::Permissions;
     // A sticker has no text to edit.
     let on_edit = if crate::sticker_msgs::from_body(body).is_some() { None } else { on_edit };
     let hovered = signal(false);
     let menu_open = super::popups::MenuHandle { key };
-    let base = message_row(author, color, body, when, full, edited, grouped, on_author);
 
     // Reply context: author name + a short snippet of the body. `Signal` is
     // `Copy`, so each `move` handler captures its own copy; the `String`s are
     // cloned per press so the handlers stay `Fn`.
     let author_owned = author.to_string();
-    let snippet: String = if discord_server::gifs::gif_body(body).is_some() {
-        "GIF".to_string()
-    } else if let Some(s) = crate::sticker_msgs::snippet(body) {
-        s
-    } else {
-        let s: String = body.chars().take(48).collect();
-        if body.chars().count() > 48 {
-            format!("{s}…")
-        } else {
-            s
-        }
-    };
+    let snippet = crate::reply_reference_strip::reply_snippet(body);
     let reply_c = reply_ctx;
     let author_r = author_owned.clone();
     let snippet_r = snippet.clone();
@@ -1486,401 +1386,124 @@ pub(super) fn message_row_with_actions(
     // captures its own copy.
     let reply_t = reply_target;
     let key_r = key;
-    let on_reply = Rc::new(move || {
-        reply_c.set(Some((author_r.clone(), snippet_r.clone())));
-        let id = match key_r {
-            MessageKey::Live { id } => id,
-        };
-        reply_t.set(Some(id));
+    // Nobody answers where they may not write.
+    let on_reply = (!crate::mentions::denied_here(Permissions::SEND_MESSAGES)).then(|| -> Rc<dyn Fn()> {
+        Rc::new(move || {
+            reply_c.set(Some((author_r.clone(), snippet_r.clone())));
+            let id = match key_r {
+                MessageKey::Live { id } => id,
+            };
+            reply_t.set(Some(id));
+        })
     });
+
+    // Bound to the message bar while it is mounted: the menu and the reaction
+    // picker open beside it.
+    let bar_ref: Ref<ViewHandle> = Ref::new();
 
     // React: point the shared picker at this row's `MessageKey` — the exact
     // entry point `reaction_area`'s add button uses. No second UI.
-    let picker_c = picker;
     let on_react = Rc::new(move || {
-        picker_c.set(Some(key));
+        // Without a pointer over the message there is no bar, only its menu.
+        let bar = AnchorTarget::from(bar_ref).rect().map(|bar| (bar.x, bar.y + bar.height));
+        if let Some((x, y)) = bar.or(menu_open.opened_at()) {
+            crate::emoji_picker::set_anchor(x, y);
+        }
+        picker.set(Some(key));
     });
 
     // More: toggle the overflow menu. The reaction picker's full-window
     // backdrop paints over the row area, so opening the menu while the picker
     // is up would bury the menu's rows (the Edit row intercepted by the
     // picker in the last test) — close the picker as the menu opens.
-    let menu_c = menu_open;
-    let on_more = Rc::new(move || {
-        let opening = !menu_c.get();
-        menu_c.set(opening);
-        if opening {
-            picker_c.set(None);
+    let on_more = move || {
+        if menu_open.get() {
+            menu_open.close();
+        } else {
+            picker.set(None);
+            menu_open.open(None);
         }
-    });
+    };
 
-    // "Pin message" (from the overflow menu): the caller supplies `on_pin`. The
-    // MOCK rows flash the "Message pinned!" toast (and auto-dismiss it); the
-    // LIVE rows call the backend's real `pin_message` RPC (see the live row
-    // builder, which also updates the header pin count). The toast's own "x" is
-    // the manual dismiss on the mock path.
+    // "Pin message" (from the overflow menu): the caller supplies `on_pin`,
+    // which calls the backend's `pin_message` RPC and updates the header's pin
+    // count (see the live row builder).
 
-    // "Copy text" (from the overflow menu): write this row's message body to
-    // the system clipboard. The clipboard SDK (`clipboard::set_text`) is async
-    // and per-backend (navigator.clipboard on web, UIPasteboard on Apple,
-    // ClipboardManager on Android, arboard on Linux) — the same idiom the
-    // `InviteLinkDisplay` Copy button uses — so the work is spawned via
-    // `runtime_core::driver::spawn_detached` and the menu closes regardless
-    // (a failed write is silent, matching the invite-card's no-lie behavior).
-    // `body` is an owned clone so the handler is `Fn` across presses.
-    let body_owned = body.to_string();
-    let on_copy = Rc::new(move || {
-        let text = body_owned.clone();
-        // Detached: the clipboard write's result is not read by the screen,
-        // and the overflow menu closes regardless of it.
-        runtime_core::driver::spawn_detached(async move {
-            let _ = clipboard::set_text(&text).await;
-        });
-    });
+    let on_copy = text_to_copy(body)
+        .map(|text| Rc::new(move || crate::toast::copy(text.clone(), "Message copied")) as Rc<dyn Fn()>);
 
-    let bar = crate::message_action_bar::message_action_bar(hovered, on_react, on_reply, on_more);
-    let menu = message_overflow_menu(menu_open, on_copy, on_pin, on_edit, on_delete);
+    let menu = message_overflow_menu(
+        menu_open,
+        bar_ref,
+        MessageMenuActions {
+            react: crate::mentions::can_here(Permissions::ADD_REACTIONS).then(|| on_react.clone() as Rc<dyn Fn()>),
+            edit: on_edit.clone(),
+            reply: on_reply.clone(),
+            copy: on_copy,
+            pin: pin_entry_shown(crate::mentions::can_here(Permissions::MANAGE_MESSAGES), crate::backend::capabilities().pins)
+                .then_some(on_pin),
+            delete: on_delete,
+        },
+    );
 
-    let MessageKey::Live { id: row_id } = key;
-    let jumped_to = super::jump::target() == Some(row_id);
-
-    let row = ui! {
-        view(style = StyleRules {
+    ui! {
+        view(style = move || StyleRules {
             position: Some(Position::Relative),
             flex_direction: Some(FlexDirection::Column),
+            // The row stays marked while its menu is open and has the pointer.
+            background: Some(col(if hovered.get() || menu_open.get() { BG_HOVER } else { "transparent" })),
             ..Default::default()
         }, test_id = "msg-row") {
-            { base }
-            { bar }
-            { menu }
+            message
+            MessageActionBar(
+                shown = hovered,
+                menu_open = rx!(menu_open.get()),
+                at = bar_ref,
+                on_react = move || on_react(),
+                on_edit = on_edit.map(|edit| Press::from(move || edit())),
+                on_reply = on_reply.map(|reply| Press::from(move || reply())),
+                on_more = on_more,
+            )
+            menu
         }
         .on_hover(move |on| hovered.set(on))
-        // Right-click anywhere on the message opens its menu (the same one
-        // the hover bar's "more" button opens). Other presses pass through.
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Began
-                && runtime_shared::touch::pointer_button().opens_context_menu()
-            {
-                hovered.set(true);
-                menu_open.set(true);
-                return TouchResponse::CONSUMED;
-            }
-            TouchResponse::IGNORED
-        })
-    };
-    // The message a search result jumped to: highlighted, and measured so
-    // the list can scroll to it.
-    if jumped_to {
-        ui! {
-            view(style = StyleRules { background: Some(col(theme::MENTION_ROW)), ..Default::default() }) {
-                row
-            }
-            .bind(super::jump::row_ref())
-        }
-    } else {
-        row
+        // Anywhere on the message, not only at the bar's "more" button. Every
+        // other press passes through to what the message holds.
+        .on_touch(crate::controls::on_menu_press(move |x, y| {
+            picker.set(None);
+            menu_open.open(Some((x, y)));
+        }))
     }
 }
 
-/// The composer's "Replying to …" strip: wraps `reply_preview_bar` and backs
-/// its "×" cancel with a callback that clears BOTH the shared `reply_ctx`
-/// signal (the display author + snippet) and the `reply_target` signal (the
-/// wire id). Each is `Copy`, so the `on_cancel` closure captures its own
-/// handle; the bar itself reads a separate copy of `reply_ctx` (same signal).
-pub(super) fn reply_preview(
-    reply_ctx: Signal<Option<(String, String)>>,
-    reply_target: Signal<Option<i64>>,
-) -> Element {
-    let clear = reply_ctx;
-    let clear_t = reply_target;
-    let on_cancel = Rc::new(move || {
-        clear.set(None);
-        clear_t.set(None);
-    });
-    crate::reply_preview_bar::reply_preview_bar(reply_ctx, on_cancel)
-}
-
-/// One LIVE (gateway-fed) message row: the `message_row_with_actions` content
-/// (the hover `MessageActionBar` + react / reply / pin, exactly
-/// like a mock row), plus — for the signed-in user's own messages — the
-/// Edit / Delete affordance (inside the overflow menu, hover-gated with the
-/// rest) and the inline edit input. Once Edit mode or delete-confirm is
-/// actually triggered their Save/Cancel/Delete and Confirm/No rows stay
-/// always-visible. The hover bar handles the shared react/reply/pin actions.
-///
-/// `live_editing` / `live_delete_confirm` / `live_edit_text` are
-/// `app_shell`-scope signals that drive per-row edit/delete mode; `gateway` is
-/// a `Copy` `UseSocket` handle for sending `EditMessage` / `DeleteMessage`.
-/// `key` is the row's `MessageKey` (the real wire `message_id` under `Live`),
-/// plus the shared `picker` / `reply_ctx` / `pin_visible`
-/// handles threaded from `app_shell`. The row rebuilds when its state changes
-/// because the message-list `switch`'s key folds these signals in (see
-/// `sent_messages`).
-pub(super) fn live_edit_row(
-    message_id: i64,
-    author: &str,
-    color: &str,
-    body: &str,
-    when: String,
-    full: String,
-    edited: bool,
-    is_mine: bool,
-    grouped: bool,
-    live_editing: Signal<Option<i64>>,
-    live_edit_text: Signal<String>,
-    live_delete_confirm: Signal<Option<i64>>,
-    gateway: crate::backend::Gateway,
-    // Interaction parity with the mock path: the row's identity key (the real
-    // wire `message_id` under the `Live` variant) plus the shared picker /
-    // reply / pin handles, so the hover action bar and the
-    // overflow-menu actions behave identically to a mock row.
-    key: MessageKey,
-    picker: Signal<Option<MessageKey>>,
-    reply_ctx: Signal<Option<(String, String)>>,
-    reply_target: Signal<Option<i64>>,
-    pin_visible: Signal<bool>,
-    on_pin: Rc<dyn Fn()>,
-    on_author: Option<AuthorPress>,
-) -> Element {
-    // Owner-only overflow-menu entries (Edit / Delete) — the same actions the
-    // old always-visible inline Edit/Delete buttons did, now living inside the
-    // one hover-gated overflow menu (`message_overflow_menu` renders them as
-    // its last two rows when present). Built before the base row so the menu
-    // can carry them; `None` for other authors' rows, whose menu keeps only
-    // the shared entries. The backend enforces the same ownership — this is
-    // the affordance gate (the previous inline buttons used the identical
-    // `is_mine` check).
-    let (menu_edit, menu_delete): (Option<Rc<dyn Fn()>>, Option<Rc<dyn Fn()>>) = if is_mine {
-        let seed = body.to_string();
-        let editing_sig = live_editing;
-        let edit_text = live_edit_text;
-        let confirm_sig = live_delete_confirm;
-        let mid = message_id;
-        (
-            Some(Rc::new(move || {
-                // Enter edit mode: seed the draft with the current content and
-                // flag this message id; the list rebuild (keyed on
-                // `live_editing`) mounts the input for this row.
-                editing_sig.set(Some(mid));
-                edit_text.set(crate::custom_emoji::plain(&seed));
-            })),
-            Some(Rc::new(move || {
-                confirm_sig.set(Some(mid));
-            })),
-        )
-    } else {
-        (None, None)
-    };
-    // The base row carries the hover `MessageActionBar` + overflow menu
-    // (react / reply / pin — plus Edit / Delete above when
-    // `is_mine`) exactly like the mock path. The only differences are the
-    // real `(edited)` marker (gated on the message's `edited_at` state) and
-    // the live `MessageKey`; when `grouped` it is the headerless condensed
-    // form (see `message_row`).
-    let base = message_row_with_actions(
-        author,
-        color,
-        body,
-        when,
-        full,
-        edited,
-        grouped,
-        key,
-        picker,
-        reply_ctx,
-        reply_target,
-        pin_visible,
-        on_pin,
-        menu_edit,
-        menu_delete,
-        on_author,
-    );
-    if !is_mine {
-        return base;
+/// The row of the message a search result jumped to is highlighted, and
+/// measured so that the list can scroll to it.
+pub(super) fn marked_if_sought(message_id: i64, row: Element) -> Element {
+    if super::jump::target() != Some(message_id) {
+        return row;
     }
-    let mid = message_id;
-    let editing_sig = live_editing;
-    let edit_text = live_edit_text;
-    let confirm_sig = live_delete_confirm;
-    // --- inline edit input (reuses the composer's `text_input` idiom) -------
-    // `text_input` takes a reactive `Signal<String>` for `value`, so the draft
-    // binds straight to `live_edit_text`. `value` only drives the NATIVE field
-    // from the signal; keystrokes report back through `on_change`, which must
-    // write the typed text into `live_edit_text` or Save would read the seed
-    // instead (the "edit doesn't stick" bug). Cyclic but stable, same idiom as
-    // the composer's `on_change = update_on_type`. `autofocus = true` focuses
-    // the field at MOUNT — the input mounts when `live_editing` flips to this
-    // row (the list `switch` keys on it), so clicking Edit puts the caret in
-    // the seeded text with no extra click. Confirmation is the explicit Save
-    // button, plus Enter on the input (Enter already submits in the composer
-    // and the password fields, so it submits here too); the input is seeded
-    // with the current content on Save-cancel paths by the list rebuild.
-    let on_edit_type = move |s: String| { edit_text.set(s); };
-    // --- Save (shared by the Save pill and Enter on the edit input) --------
-    // Reads the DRAFT signal, which the input's `on_change` keeps in sync with
-    // the native field.
-    let do_save = move || {
-        let content = edit_text.get();
-        if !content.trim().is_empty() {
-            gateway.edit_message(mid, crate::emoji_shortcode::encode_draft(&content));
-        }
-        editing_sig.set(None);
-        edit_text.set(String::new());
-    };
-    let save_fn: Rc<dyn Fn()> = Rc::new(do_save);
-    // `Rc` is not `Copy`: the `small_btn` handlers are `Fn` closures that
-    // move-capture and can't call it on every press, so the Save pill arm
-    // keeps its own Copy-only inline body; this `Rc` serves the Enter handler.
-    let save_for_enter = save_fn.clone();
-    let on_enter = move |ev: &KeyEvent| {
-        if ev.key == "Enter" && !ev.shift && !ev.ctrl && !ev.alt && !ev.meta {
-            (save_for_enter)();
-            KeyOutcome::PreventDefault
-        } else {
-            KeyOutcome::Default
-        }
-    };
-    let edit_input = {
-        let input_style = StyleRules {
-            font_size: Some(px(15.0)),
-            color: Some(col(TEXT)),
-            padding_top: Some(px(6.0)),
-            padding_bottom: Some(px(6.0)),
-            flex_grow: Some(grow(1.0)),
-            ..crate::style_helpers::text_field_style()
-        };
-        ui! {
-            text_input(value = live_edit_text, autofocus = true, on_change = on_edit_type, placeholder = "Edit message", style = input_style, test_id = "edit-input")
-                .on_key_down(on_enter)
-        }
-    };
-    // --- per-row control buttons ------------------------------------------
-    // Compact text pills for the inline edit/confirm controls. Each button
-    // carries a `MsgAction` the shared `on_touch` handler matches on — the
-    // action is owned per-button so the closure captures nothing borrowed
-    // (avoids the `&str`-lifetime trap of a label-matching closure). Edit and
-    // Delete live in the '...' overflow menu, not here.
-    #[derive(Clone, Copy, PartialEq)]
-    enum MsgAction {
-        Delete,
-        Save,
-        Cancel,
-        Confirm,
-        No,
-    }
-    let small_btn: Rc<dyn Fn(MsgAction, &str, &'static str, &'static str) -> Element> =
-        Rc::new(move |action: MsgAction, label: &str, bg: &'static str, test_id: &'static str| -> Element {
-        let s = StyleRules {
-            padding_top: Some(px(4.0)),
-            padding_bottom: Some(px(4.0)),
-            padding_left: Some(px(10.0)),
-            padding_right: Some(px(10.0)),
-            background: Some(col(bg)),
-            flex_shrink: Some(grow(0.0)),
-            font_size: Some(px(12.0)),
-            font_weight: Some(FontWeight::SemiBold),
-            color: Some(col(TEXT)),
-            ..rounded(8.0)
-        };
-        let label_style = StyleRules {
-            font_size: Some(px(12.0)),
-            font_weight: Some(FontWeight::SemiBold),
-            color: Some(col(TEXT)),
-            ..Default::default()
-        };
-        let touch = move |ev: &runtime_shared::TouchEvent| {
-            if ev.phase != TouchPhase::Ended {
-                return TouchResponse::CONSUMED;
-            }
-            match action {
-                MsgAction::Delete => confirm_sig.set(Some(mid)),
-                // Same action as Save-from-Enter (`save_for_enter` below); kept
-                // inline here because `save_fn` is a non-`Copy` `Rc` that an
-                // `Fn` touch handler can't move out of on every press, while
-                // every handle this arm touches is `Copy`.
-                MsgAction::Save => {
-                    let content = edit_text.get();
-                    if !content.trim().is_empty() {
-                        gateway.edit_message(mid, crate::emoji_shortcode::encode_draft(&content));
-                    }
-                    editing_sig.set(None);
-                    edit_text.set(String::new());
-                },
-                MsgAction::Cancel => {
-                    editing_sig.set(None);
-                    edit_text.set(String::new());
-                }
-                MsgAction::Confirm => {
-                    gateway.delete_message(mid);
-                    confirm_sig.set(None);
-                }
-                MsgAction::No => confirm_sig.set(None),
-            }
-            TouchResponse::CONSUMED
-        };
-        ui! {
-            view(style = s) {
-                text(style = label_style) { label }
-            }
-            .on_touch(touch)
-            .test_id(test_id)
-        }
-    });
-    // Two mutually-exclusive per-row control states, each rendered beneath the
-    // base row in place of nothing else: the edit input (Save / Cancel / Delete)
-    // and the delete-confirm strip (Delete this message? / Confirm / No). Edit
-    // and Delete are entered from the '...' overflow menu, not inline — see
-    // `message_overflow_menu`. The idle row has no inline controls.
-    let edit_mode = editing_sig.get() == Some(mid);
-    let delete_mode = confirm_sig.get() == Some(mid);
-    let save_btn = small_btn(MsgAction::Save, "Save", BUTTON, "save-edit");
-    let cancel_btn = small_btn(MsgAction::Cancel, "Cancel", COMPOSER, "cancel-edit");
-    let edit_delete_btn = small_btn(MsgAction::Delete, "Delete", BADGE, "row-delete");
-    let confirm_btn = small_btn(MsgAction::Confirm, "Confirm", BADGE, "confirm-delete");
-    let no_btn = small_btn(MsgAction::No, "No", COMPOSER, "cancel-delete");
     ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Column),
-            gap: Some(px(6.0)),
-            ..Default::default()
-        }) {
-            { base }
-            if edit_mode {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Column),
-                    gap: Some(px(4.0)),
-                    ..Default::default()
-                }) {
-                    { edit_input }
-                    view(style = StyleRules {
-                        flex_direction: Some(FlexDirection::Row),
-                        gap: Some(px(6.0)),
-                        ..Default::default()
-                    }) {
-                        { save_btn }
-                        { cancel_btn }
-                        { edit_delete_btn }
-                    }
-                }
-            } else if delete_mode {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Row),
-                    align_items: Some(AlignItems::Center),
-                    gap: Some(px(6.0)),
-                    ..Default::default()
-                }) {
-                    text(style = StyleRules {
-                        font_size: Some(px(12.0)),
-                        color: Some(col(TEXT_MUTED)),
-                        flex_grow: Some(grow(1.0)),
-                        ..Default::default()
-                    }) { "Delete this message?".to_string() }
-                    { confirm_btn }
-                    { no_btn }
-                }
-            }
+        view(style = StyleRules { background: Some(col(theme::MENTION_ROW)), ..Default::default() }) {
+            row
         }
+        .bind(super::jump::row_ref())
     }
+}
+
+/// Asks before a message of the open channel is deleted.
+pub(super) fn ask_delete(gateway: crate::backend::Gateway, message_id: i64) {
+    let channel = crate::mentions::here();
+    let question = crate::confirm::Question::new(
+        "Delete Message",
+        "Deleting…",
+        "Are you sure you want to delete this message?".to_string(),
+        move || crate::backend::delete_message(message_id),
+    );
+    crate::confirm::ask(question.then(move || {
+        if let Some(channel) = channel {
+            gateway.message_deleted(channel, message_id);
+        }
+    }));
 }
 
 #[cfg(test)]
@@ -1917,6 +1540,20 @@ mod grouping_tests {
     #[test]
     fn grouped_rows_gap_is_small_and_fixed() {
         assert!(GROUPED_ROW_GAP_PX >= 2.0 && GROUPED_ROW_GAP_PX <= 4.0);
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::text_to_copy;
+    use discord_server::server_settings::StickerCopy;
+
+    #[test]
+    fn only_words_are_copied_and_an_emoji_by_its_name() {
+        assert_eq!(text_to_copy("hi <:wave:4000>").as_deref(), Some("hi :wave:"));
+        assert_eq!(text_to_copy(" "), None);
+        let sticker = StickerCopy { id: 1, name: "wave".to_string(), image: String::new() };
+        assert_eq!(text_to_copy(&crate::sticker_msgs::channel_body(9, Some(&sticker), "")), None);
     }
 }
 
@@ -1967,7 +1604,7 @@ mod buffer_tests {
     use super::insert_live_msg;
 
     /// A buffer element: (message_id, author_id, author_label, content,
-    /// created_at_secs, edited_at, reply_to).
+    /// created_at, edited_at, reply_to).
     fn msg(id: i64, ts: i64) -> (i64, i64, String, String, i64, Option<i64>, Option<i64>) {
         (id, 1, "alice".into(), format!("msg {id}"), ts, None, None)
     }
@@ -1996,9 +1633,15 @@ mod buffer_tests {
     }
 
     #[test]
+    fn messages_of_one_second_keep_the_order_they_were_sent_in() {
+        // The older of the two came with a later page, so its id is higher.
+        let mut buf = vec![msg(5, 61_900)];
+        assert!(insert_live_msg(&mut buf, msg(9, 61_200)));
+        assert_eq!(buf.iter().map(|m| m.0).collect::<Vec<_>>(), [9, 5]);
+    }
+
+    #[test]
     fn the_same_timestamp_orders_by_id() {
-        // The server's ORDER BY is (created_at, id), so a same-second batch
-        // keeps id order whatever way the frames arrive.
         let mut buf = vec![msg(2, 100), msg(4, 100)];
         assert!(insert_live_msg(&mut buf, msg(3, 100)));
         assert_eq!(buf.iter().map(|m| m.0).collect::<Vec<_>>(), [2, 3, 4]);

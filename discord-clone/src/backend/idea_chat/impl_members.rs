@@ -1,9 +1,9 @@
-//! Members: the roster rides the reducer state (no roster RPC), kicking is
-//! the `remove_member` call, and bans/timeouts have no counterpart on this
-//! server, so they answer the shared refusal.
+//! Members: the roster rides the reducer state (no roster RPC); a kick, a ban
+//! and a time-out are a call each. Nobody can be added by name: people join
+//! with an invite.
 
 use crate::backend::*;
-use crate::backend::idea_chat::{client, live, model};
+use crate::backend::idea_chat::{client, live};
 
 impl MembersApi for IdeaChatBackend {
     // No roster RPC: members ride the snapshot's `Space.members` with the
@@ -40,13 +40,6 @@ impl MembersApi for IdeaChatBackend {
                 Ok(out)
             },
         }
-    }
-
-    // Adding an arbitrary member has no counterpart: joining on this server
-    // is redeeming an invite, which joins the redeeming caller, not a named
-    // person. The refusal is honest — the feature needs the invite flow.
-    async fn add_member(_server_id: i64, _user_id: i64) -> Result<MemberResult, ServerError> {
-        Err(model::not_supported())
     }
 
     // `remove_member(space, member)` answers unit; the `MemberLeft` event
@@ -123,7 +116,7 @@ mod tests {
             display_name: "Al".to_string(),
             avatar: None,
             bio: "".to_string(),
-            avatar_decoration: None, profile_effect: None,
+            avatar_decoration: None, profile_effect: None, profile_banner: None,
         });
         s.users.insert(uid(8), User {
             id: uid(8),
@@ -131,7 +124,7 @@ mod tests {
             display_name: "bo".to_string(),
             avatar: None,
             bio: "".to_string(),
-            avatar_decoration: None, profile_effect: None,
+            avatar_decoration: None, profile_effect: None, profile_banner: None,
         });
         let mut members: std::collections::BTreeMap<Id, Member> = std::collections::BTreeMap::new();
         members.insert(uid(7), Member { roles: Vec::new(), joined_at: 1_000 });

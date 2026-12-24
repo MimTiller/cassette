@@ -1,30 +1,24 @@
-//! Small shared controls: a text button, a text field and an on/off switch.
+//! Small shared controls, and what a press or a key does on them.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use runtime_core::{
-    ui, AlignItems, Element, FlexDirection, JustifyContent, Position, PointerEvents, Signal, StyleRules, Tokenized, TouchPhase,
-    TouchResponse,
+    after_ms_detached, component, long_press, pressable, rx, signal, ui, Element, IntoElement, KeyEvent, KeyOutcome,
+    LongPressRecognizer, Position, Signal, StyleRules, TouchEvent, TouchPhase, TouchResponse,
 };
 
-use crate::style_helpers::{col, px, rounded};
-use crate::theme;
+use crate::app::mobile::by_touch;
+use crate::icon_button::{IconButton, IconButtonSize, Press};
+use crate::style_helpers::{pct, px};
+use crate::text_button::TextButton;
 
-pub use crate::styles::ButtonBoxKind as ButtonKind;
+pub use crate::text_button::ButtonKind;
 
-/// A text button in one of the theme's button colours. `on_press` runs on
-/// release.
+/// A [`TextButton`] for call sites that build their buttons outside `ui!`.
 pub fn button_view(label: &str, kind: ButtonKind, on_press: impl Fn() + 'static) -> Element {
     let label = label.to_string();
-    ui! {
-        view(style = crate::styles::ButtonBox().kind(kind)) {
-            text(style = crate::styles::ButtonLabel().kind(button_label_kind(kind))) { label }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_press();
-            }
-            TouchResponse::CONSUMED
-        })
-    }
+    ui! { TextButton(label = label, kind = kind, on_press = on_press) }
 }
 
 /// The same button with a label that reads its state on every render — for
@@ -36,106 +30,189 @@ pub fn button_view_live(
     label: impl Fn() -> String + 'static,
     on_press: impl Fn() + 'static,
 ) -> Element {
-    ui! {
-        view(style = crate::styles::ButtonBox().kind(kind), test_id = test_id) {
-            text(style = crate::styles::ButtonLabel().kind(button_label_kind(kind))) { move || label() }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_press();
-            }
-            TouchResponse::CONSUMED
-        })
-    }
+    ui! { TextButton(test_id = test_id, label = rx!(label()), kind = kind, on_press = on_press) }
 }
 
-/// A modal's header close glyph: ✕ in a ring, top-right of the card, tap
-/// closes. The ✕ text carries no hit testing so the ring's `on_touch` sees
-/// taps on the glyph itself (a Text child would swallow them).
+/// A dialog's close button, in the top right corner of its card.
 pub fn modal_close_button(on_press: impl Fn() + 'static) -> Element {
     ui! {
         view(style = StyleRules {
             position: Some(Position::Absolute),
             right: Some(px(12.0)),
             top: Some(px(12.0)),
-            width: Some(px(32.0)),
-            height: Some(px(32.0)),
-            background: Some(col(theme::BUTTON_SECONDARY)),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(JustifyContent::Center),
-            ..rounded(16.0)
+            ..Default::default()
         }) {
-            text(style = StyleRules {
-                pointer_events: Some(PointerEvents::None),
-                font_size: Some(px(16.0)),
-                color: Some(col(theme::TEXT_MUTED)),
-                ..Default::default()
-            }) { "✕".to_string() }
+            IconButton(label = "Close", glyph = icons_lucide::X, size = IconButtonSize::Large, on_press = on_press)
         }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                on_press();
-            }
-            TouchResponse::CONSUMED
-        })
     }
 }
 
-/// The `ButtonLabel` colour for a box kind, so the text always matches its
-/// pill (the framework's `text` nodes do not inherit their parent's colour).
-pub fn button_label_kind(kind: ButtonKind) -> crate::styles::ButtonLabelKind {
-    match kind {
-        ButtonKind::Primary => crate::styles::ButtonLabelKind::Primary,
-        ButtonKind::Secondary => crate::styles::ButtonLabelKind::Secondary,
-        ButtonKind::Destructive => crate::styles::ButtonLabelKind::Destructive,
-        ButtonKind::DestructiveConfirm => crate::styles::ButtonLabelKind::DestructiveConfirm,
-        ButtonKind::Link => crate::styles::ButtonLabelKind::Link,
+/// A layer that fills its parent.
+fn fill() -> StyleRules {
+    StyleRules {
+        position: Some(Position::Absolute),
+        left: Some(px(0.0)),
+        top: Some(px(0.0)),
+        width: Some(pct(100.0)),
+        height: Some(pct(100.0)),
+        ..Default::default()
     }
 }
 
-/// A text input bound to `value` both ways: it shows `value`, and every
-/// keystroke writes back into it (`value =` alone only fills the box).
-pub fn text_field(value: Signal<String>, placeholder: &str, style: StyleRules) -> Element {
-    let placeholder = placeholder.to_string();
-    ui! {
-        text_input(
-            value = value,
-            on_change = move |v: String| value.set(v),
-            placeholder = placeholder,
-            style = style,
-        )
-    }
-}
-
-/// An on/off switch showing `on`. When `enabled` is false it is greyed out
-/// and ignores taps; otherwise a tap runs `on_tap`.
-pub fn toggle(on: bool, enabled: bool, on_tap: impl Fn() + 'static) -> Element {
-    ui! {
-        view(style = StyleRules {
-            width: Some(px(40.0)),
-            height: Some(px(24.0)),
-            padding_left: Some(px(3.0)),
-            padding_right: Some(px(3.0)),
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            justify_content: Some(if on { JustifyContent::FlexEnd } else { JustifyContent::FlexStart }),
-            flex_shrink: Some(Tokenized::Literal(0.0)),
-            background: Some(col(if on { theme::SUCCESS } else { theme::BUTTON_SECONDARY })),
-            opacity: Some(Tokenized::Literal(if enabled { 1.0 } else { 0.5 })),
-            ..rounded(12.0)
-        }) {
-            view(style = StyleRules {
-                width: Some(px(18.0)),
-                height: Some(px(18.0)),
-                background: Some(col(theme::TEXT_ON_ACCENT)),
-                ..rounded(9.0)
-            }) {}
+/// The layer around an open popup or dialog, which fills its parent: a press on
+/// it, with any button, runs `on_press`, which closes them.
+///
+/// It answers to the click, as buttons do. A browser makes the click of a
+/// finger's press only after the finger is up, for whatever is there then: with
+/// the layer gone by that time, that is the button under it. So the click of the
+/// press that opened a popup can come to the layer, which leaves it alone.
+#[component]
+pub fn CloseLayer(#[prop(static)] on_press: Press) -> Element {
+    // The press began on the layer, or the keyboard is on it.
+    let meant = Rc::new(Cell::new(false));
+    let (began, focused, other_button) = (meant.clone(), meant.clone(), on_press.clone());
+    let presses = ui! {
+        view(style = fill()) {}
+            .on_touch(move |ev| {
+                if ev.phase != TouchPhase::Began {
+                    return TouchResponse::IGNORED;
+                }
+                // Only the main button makes a click.
+                if !runtime_shared::touch::pointer_button().is_primary() {
+                    other_button.run();
+                    return TouchResponse::CONSUMED;
+                }
+                began.set(true);
+                TouchResponse::IGNORED
+            })
+    };
+    let click = move || {
+        if meant.get() {
+            on_press.run();
         }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended && enabled {
-                on_tap();
+    };
+    pressable(vec![presses], click)
+        .with_style(fill())
+        .a11y_label("Dismiss")
+        .on_focus(move |on| focused.set(on))
+        .into_element()
+}
+
+/// The longest that a browser takes from the end of a finger's press to its click.
+const CLICK_TAKES_MS: i32 = 400;
+
+thread_local! {
+    /// Whether the [`ClickLayer`] of the app on the screen is up.
+    static CLICK_DUE: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
+}
+
+/// The app's topmost layer. It is up only from the end of a finger's press that
+/// was answered to the click of that press, and takes the click.
+///
+/// The browser aims the click at what is under the finger after the press was
+/// answered. On the card that the press had opened that was a button, so a press
+/// on a name could ask that person to be friends.
+#[component]
+pub fn ClickLayer() -> Element {
+    let due = signal(false);
+    CLICK_DUE.set(Some(due));
+    ui! {
+        if due.get() {
+            {
+                pressable(Vec::new(), move || due.set(false))
+                    .with_style(fill())
+                    .preserves_focus(true)
+                    .a11y_hidden(true)
+                    .into_element()
             }
-            TouchResponse::CONSUMED
+        }
+    }
+}
+
+/// A press has been answered. If it was a finger's in a browser, its click is
+/// still to come.
+fn expect_click() {
+    let Some(due) = CLICK_DUE.get().filter(|due| due.is_alive()) else { return };
+    if !cfg!(target_arch = "wasm32") || !by_touch() {
+        return;
+    }
+    due.set(true);
+    after_ms_detached(CLICK_TAKES_MS, move || {
+        if due.is_alive() {
+            due.set(false);
+        }
+    });
+}
+
+/// For a one-line field's `on_key_down`: Enter on its own runs `act`. An Enter
+/// that takes a word from an input method belongs to that word.
+pub fn on_enter(act: impl Fn() + 'static) -> impl Fn(&KeyEvent) -> KeyOutcome + 'static {
+    move |ev| {
+        if ev.key == "Enter" && !(ev.shift || ev.ctrl || ev.alt || ev.meta || ev.composing) {
+            act();
+            KeyOutcome::PreventDefault
+        } else {
+            KeyOutcome::Default
+        }
+    }
+}
+
+/// For the `on_key_down` of a focusable view that acts like a button: Enter
+/// and Space run `act`.
+pub fn on_press_key(act: impl Fn() + 'static) -> impl Fn(&KeyEvent) -> KeyOutcome + 'static {
+    move |ev| {
+        if matches!(ev.key.as_str(), "Enter" | " ") && !(ev.shift || ev.ctrl || ev.alt || ev.meta) {
+            act();
+            KeyOutcome::PreventDefault
+        } else {
+            KeyOutcome::Default
+        }
+    }
+}
+
+/// For the `on_touch` of something that has a menu: `menu` opens it, at the
+/// place in the window where it is asked for. A mouse asks with its right
+/// button, a finger by resting in its place for half a second. Every other
+/// press is left to whatever else hears of it.
+pub(crate) fn on_menu_press(menu: impl Fn(f32, f32) + 'static) -> impl Fn(&TouchEvent) -> TouchResponse + 'static {
+    let menu = Rc::new(menu);
+    let finger = Rc::new(Cell::new((0.0, 0.0)));
+    let rest = {
+        let (menu, finger) = (menu.clone(), finger.clone());
+        long_press(LongPressRecognizer::default(), move || {
+            let (x, y) = finger.get();
+            menu(x, y);
         })
+    };
+    move |ev| {
+        let (x, y) = (ev.window_position.x, ev.window_position.y);
+        // A right press only ever delivers `Began`.
+        if ev.phase == TouchPhase::Began && runtime_shared::touch::pointer_button().opens_context_menu() {
+            menu(x, y);
+            return TouchResponse::CONSUMED;
+        }
+        if !by_touch() {
+            return TouchResponse::IGNORED;
+        }
+        finger.set((x, y));
+        rest(ev)
+    }
+}
+
+/// The same for something that also answers to an ordinary press: `act` runs
+/// when it ends, and is told where.
+pub(crate) fn on_press_or_menu(
+    act: impl Fn(f32, f32) + 'static,
+    menu: impl Fn(f32, f32) + 'static,
+) -> impl Fn(&TouchEvent) -> TouchResponse + 'static {
+    let menu = on_menu_press(menu);
+    move |ev| {
+        // Once the menu is open, the rest of the press belongs to it.
+        let opened = menu(ev).consumed;
+        if !opened && ev.phase == TouchPhase::Ended {
+            expect_click();
+            act(ev.window_position.x, ev.window_position.y);
+        }
+        TouchResponse::CONSUMED
     }
 }

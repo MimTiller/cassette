@@ -1,14 +1,13 @@
-//! Client side of user blocking: the signed-in user's blocked list (fetched
-//! once per session and after every change), block / unblock, and the
+//! Client side of user blocking: the signed-in user's blocked list (read with
+//! every fresh connection and after every change), block / unblock, and the
 //! "blocked message" placeholder the channel list shows instead of a blocked
 //! user's messages. The server side is `discord_server::blocks`.
 
 use crate::theme;
-use runtime_core::{
-    ui, AlignItems, Element, FlexDirection, FontWeight, Signal, StyleRules, TouchPhase, TouchResponse,
-};
+use runtime_core::{ui, AlignItems, Element, FlexDirection, Signal, StyleRules};
 
 use crate::style_helpers::{col, px};
+use crate::text_button::{ButtonKind, TextButton};
 
 pub use crate::backend::BlockedUser;
 
@@ -17,19 +16,19 @@ pub fn is_blocked(list: &[BlockedUser], user_id: i64) -> bool {
     list.iter().any(|b| b.user_id == user_id)
 }
 
-/// Fetch the blocked list into `blocked`, then bump `rev` so the message list
-/// re-filters.
+/// Fetch the blocked list into `blocked`. `rev` is bumped when it changed, so
+/// the message list re-filters.
 pub fn load(blocked: Signal<Vec<BlockedUser>>, rev: Signal<u32>) {
     runtime_core::spawn_then_in(&crate::app::shell_alive(), crate::backend::list_blocked(), move |result| {
-        if let Ok(list) = result {
+        if let Some(list) = result.ok().filter(|list| *list != blocked.peek()) {
             blocked.set(list);
-            rev.set(rev.get() + 1);
+            rev.update(|n| n + 1);
         }
     });
 }
 
-/// Block (or, with `block` false, unblock) `user_id`, then reload the list.
-/// `done` runs after the server answered, whatever it said.
+/// Block (or, with `block` false, unblock) `user_id`, then reload the list. A
+/// refusal is said in a toast. `done` runs once it is done.
 pub fn set_blocked(
     user_id: i64,
     block: bool,
@@ -38,18 +37,21 @@ pub fn set_blocked(
     done: impl FnOnce() + 'static,
 ) {
     runtime_core::spawn_then_in(&crate::app::shell_alive(), crate::backend::set_blocked(user_id, block), move |result| {
-        if let Ok(list) = result {
-            blocked.set(list);
-            rev.set(rev.get() + 1);
+        match result {
+            Ok(list) => {
+                blocked.set(list);
+                rev.update(|n| n + 1);
+                done();
+            }
+            Err(why) => crate::toast::failed(why),
         }
-        done();
     });
 }
 
 /// The row that stands in for a run of consecutive messages from blocked
 /// users: "N Blocked Message(s) — Show". Show reveals exactly those messages
-/// (their ids join `revealed`) and bumps `rev` so the list rebuilds.
-pub fn hidden_run_row(ids: Vec<i64>, revealed: Signal<Vec<i64>>, rev: Signal<u32>) -> Element {
+/// (their ids join `revealed`).
+pub fn hidden_run_row(ids: Vec<i64>, revealed: Signal<Vec<i64>>) -> Element {
     let label = if ids.len() == 1 {
         "1 Blocked Message".to_string()
     } else {
@@ -67,23 +69,12 @@ pub fn hidden_run_row(ids: Vec<i64>, revealed: Signal<Vec<i64>>, rev: Signal<u32
         }) {
             text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { label }
             text(style = StyleRules { font_size: Some(px(14.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) { "—".to_string() }
-            view {
-                text(style = StyleRules {
-                    font_size: Some(px(14.0)),
-                    font_weight: Some(FontWeight::SemiBold),
-                    color: Some(col(theme::TEXT_LINK)),
-                    ..Default::default()
-                }) { "Show".to_string() }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    let mut shown = revealed.get();
-                    shown.extend(ids.iter().copied());
-                    revealed.set(shown);
-                    rev.set(rev.get() + 1);
-                }
-                TouchResponse::CONSUMED
-            })
+            TextButton(
+                test_id = "blocked-show",
+                label = "Show",
+                kind = ButtonKind::Link,
+                on_press = move || revealed.update(|shown| [shown.as_slice(), &ids].concat()),
+            )
         }
     }
 }

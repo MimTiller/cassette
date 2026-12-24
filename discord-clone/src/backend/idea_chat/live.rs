@@ -11,9 +11,9 @@
 
 use server::{ServerError, Socket, SocketStatus, SocketSender};
 use runtime_core::{Signal, signal, driver, ScopeAlive};
-use serde_json::{Value, to_string};
+use serde_json::to_string;
 
-use discord_server::server_settings::{WsServerMsg, AttachmentInput, MessageAttachment, next_frame_seq};
+use discord_server::server_settings::{WsServerMsg, MessageAttachment, next_frame_seq};
 use discord_server::voice::VoiceUser;
 
 use chat_model::{Id, User, Channel, Me, Message, Presence, Relation, Millis, Status};
@@ -25,6 +25,8 @@ use crate::backend::idea_chat::model::{Down, Up, Window};
 use crate::backend::idea_chat::idmap;
 use crate::backend::idea_chat::client;
 use crate::backend::idea_chat::emoji;
+use crate::backend::idea_chat::impl_dms::dm_message_of;
+use crate::app::pages;
 
 // --- the reducer's world ---------------------------------------------------
 
@@ -67,9 +69,12 @@ pub(crate) fn file_url(upload: Id) -> String {
 /// drops the pill), but idea-chat's `ReactionChanged` event names one user and carries no total. So the sets are seeded from
 /// every message row that crosses (history and live rows carry the full lists) and moved by each event, and the frame says
 /// how many people now hold the reaction.
-static REACTORS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(Id, String), std::collections::BTreeSet<Id>>>> = std::sync::OnceLock::new();
+static REACTORS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Id, Reactors>>> = std::sync::OnceLock::new();
 
-fn reactors() -> &'static std::sync::Mutex<std::collections::HashMap<(Id, String), std::collections::BTreeSet<Id>>> {
+/// The people behind each emoji under one message.
+type Reactors = std::collections::HashMap<String, std::collections::BTreeSet<Id>>;
+
+fn reactors() -> &'static std::sync::Mutex<std::collections::HashMap<Id, Reactors>> {
     REACTORS.get_or_init(Default::default)
 }
 
@@ -92,8 +97,8 @@ pub(crate) fn fold(event: Event, seq: u64) -> bool {
     };
     match step {
         Step::Apply => {
-            let mut world = state().lock().unwrap_or_else(move |p| p.into_inner());
-            world.apply(&event);
+            state().lock().unwrap_or_else(move |p| p.into_inner()).apply(&event);
+            told(people_in(&event));
             true
         },
         Step::Duplicate => false,
@@ -117,8 +122,70 @@ pub(crate) fn take_gap() -> bool {
 
 /// Replace the state wholesale and set the cursor to the snapshot's sequence.
 pub(crate) fn take_snapshot(world: State, seq: u64) {
+    told(world.users.values());
     *state().lock().unwrap_or_else(move |p| p.into_inner()) = world;
     *cursor().lock().unwrap_or_else(move |p| p.into_inner()) = Cursor::at(seq);
+}
+
+/// Everyone `event` describes. The ones it only names by id are in the state already.
+fn people_in(event: &Event) -> &[User] {
+    match event {
+        Event::UserUpdated { user } | Event::MemberJoined { user, .. } | Event::RelationChanged { user, .. } => std::slice::from_ref(user),
+        Event::MeUpdated { me } => std::slice::from_ref(&me.user),
+        Event::SpaceUpserted { users, .. } => users,
+        _ => &[],
+    }
+}
+
+/// Take in what the server says about `users`, in an event or in the answer to a call.
+pub(crate) fn told<'a>(users: impl IntoIterator<Item = &'a User> + Clone) {
+    follow_account(users.clone());
+    remember(users);
+}
+
+/// The viewer, if among `users`, may have a new username or picture, chosen here or on another device. What this browser keeps
+/// for the account is kept under its username, so that goes along: an empty id table would make every id on the screen mean
+/// nothing. The picture is kept for the next start, which draws it before the server has said anything.
+fn follow_account<'a>(users: impl IntoIterator<Item = &'a User>) {
+    let known_as = account();
+    let me = wire_of(crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst));
+    let Some(user) = users.into_iter().find(|user| user.id == me) else { return };
+    if user.handle != known_as {
+        idmap::username_changed(&known_as, &user.handle);
+        crate::backend::idea_chat::device::username_changed(&known_as, &user.handle);
+        crate::backend::idea_chat::themes::username_changed(&known_as, &user.handle);
+        crate::cassette_pair::username_changed(&known_as, &user.handle);
+        crate::auth::set_username(&user.handle);
+    }
+    crate::auth::refresh_saved_avatar(user.avatar.clone());
+}
+
+/// Put `users` in the client's people registry, which every avatar and name on screen is drawn from. Done here, as the state
+/// takes them in, so a person looks right wherever they show and whichever screen asked first.
+fn remember<'a>(users: impl IntoIterator<Item = &'a User>) {
+    crate::auth::remember_people(users.into_iter().map(|user| {
+        (user.handle.clone(), crate::auth::Person {
+            avatar: user.avatar.clone(),
+            display_name: display_of(user.clone()),
+            decoration: user.avatar_decoration.clone(),
+        })
+    }));
+}
+
+/// What somebody is called whom the state does not know.
+const FORMER_MEMBER: &str = "Former member";
+
+/// The handle of `user`. The state knows everybody the viewer shares a server or a conversation with. Whoever left since they
+/// wrote something is only an id in it, and the server has no way to ask who that is: the id stands in for the handle, which it
+/// can never be, and shows as [`FORMER_MEMBER`].
+pub(crate) fn handle_of(world: &State, user: Id) -> String {
+    if let Some(known) = world.users.get(&user) {
+        return known.handle.clone();
+    }
+    let stand_in = uuid_to_string(user);
+    let person = crate::auth::Person { display_name: Some(FORMER_MEMBER.to_string()), ..Default::default() };
+    crate::auth::remember_people([(stand_in.clone(), person)]);
+    stand_in
 }
 
 pub(crate) fn drop_state() {
@@ -147,6 +214,46 @@ pub(crate) fn handle_id_of(handle: &str) -> i64 {
         Some((uuid, _)) => see(*uuid),
         None => 0,
     }
+}
+
+/// A channel's name, from the live snapshot the app is reading.
+pub(crate) fn channel_name(channel_id: i64) -> Option<String> {
+    snapshot().channels.get(&wire_of(channel_id)).map(|c| c.name.clone()).filter(|n| !n.is_empty())
+}
+
+/// Whether `channel` is gone from `world`: it was deleted, or the viewer is out of its server. A world without a viewer is
+/// empty, and says nothing.
+pub(crate) fn is_gone(world: &State, channel: Id) -> bool {
+    world.me.is_some() && !world.channels.contains_key(&channel)
+}
+
+/// What is unread in a channel or a direct conversation, from the live snapshot (see `impl_messages::unread_in`).
+pub(crate) fn unread_in(channel_id: i64) -> (i64, i64) {
+    let wire = wire_of(channel_id);
+    let world = state().lock().unwrap_or_else(move |p| p.into_inner());
+    world.channels.get(&wire).map_or((0, 0), |channel| crate::backend::idea_chat::impl_messages::unread_in(&world, channel))
+}
+
+/// The unread messages of a channel, from the live snapshot.
+pub(crate) fn unread_span(channel_id: i64) -> Option<crate::backend::UnreadSpan> {
+    let wire = wire_of(channel_id);
+    let world = state().lock().unwrap_or_else(move |p| p.into_inner());
+    world.channels.get(&wire).and_then(|channel| crate::backend::UnreadSpan::of(&world, channel))
+}
+
+/// What you may do with the messages of a channel, from the live snapshot (see `perms::message_rights`).
+pub(crate) fn message_rights(channel_id: i64) -> crate::backend::MessageRights {
+    let wire = wire_of(channel_id);
+    let world = state().lock().unwrap_or_else(move |p| p.into_inner());
+    crate::backend::idea_chat::perms::message_rights(&world, wire)
+}
+
+/// How many members of a server are around, from the live snapshot.
+pub(crate) fn online_in(server_id: i64) -> usize {
+    let wire = wire_of(server_id);
+    let world = state().lock().unwrap_or_else(move |p| p.into_inner());
+    let Some(space) = world.spaces.get(&wire) else { return 0 };
+    space.members.keys().filter(|member| world.presence_of(**member) != Presence::Offline).count()
 }
 
 /// The wire UUID behind an i64 the UI holds.
@@ -226,28 +333,24 @@ pub(crate) fn millis_at(at: Millis) -> i64 {
 
 // --- events → the UI's frame vocabulary ----------------------------------
 
-/// Translate one applied live event into the frames the UI listens to.
+/// Translate one applied live event into the frames the UI listens to. One
+/// frame at most: they are all handed over in the same instant, and the screens
+/// read only the last one of those (see [`deliver_spaced`]).
 pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
     let mut out: Vec<WsServerMsg> = Vec::new();
     match event {
         Event::UserUpdated { user } => out.push(profile_frame(user.clone())),
         Event::MeUpdated { me } => out.push(status_choice(me.clone())),
         Event::PresenceChanged { user, status } => out.push(presence(user, status.presence)),
-        Event::SpaceUpserted { space, channels, users } => {
-            out.push(settings_changed(space.id));
-            for channel in channels.iter() {
-                out.push(channel_arrived(channel.clone()));
-            }
-            for user in users.iter() {
-                out.push(profile_frame(user.clone()));
-            }
-        },
+        // The space restated whole (a category was deleted): the screens read its channels again from the state.
+        Event::SpaceUpserted { space, .. } => out.push(settings_changed(space.id)),
         Event::SpaceRenamed { space, .. } => out.push(settings_changed(space)),
         Event::SpaceRemoved { space } => out.push(settings_changed(space)),
         Event::MemberJoined { space, user, .. } => out.push(member_changed(space, user.id, true)),
         Event::MemberRoles { space, .. } => out.push(roles_changed(space)),
-        // Ownership moved: the space's settings row (its owner) re-reads.
-        Event::OwnerChanged { space, owner: _ } => out.push(settings_changed(space)),
+        // Ownership moved, and with it what people may do: the members (the roster names the owner) are read again
+        // with the roles.
+        Event::OwnerChanged { space, owner: _ } => out.push(roles_changed(space)),
         // The space's role set restated: the roles screen and the channel list
         // (roles and their masks decide which channels a person sees) re-read.
         Event::RolesChanged { space, .. } => out.push(roles_changed(space)),
@@ -257,8 +360,8 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         Event::MemberLeft { space, user } => out.push(member_changed(space, user, false)),
         Event::CategoriesChanged { space, .. } => out.push(settings_changed(space)),
         Event::SpaceOrder { spaces } => out.push(settings_changed(space_order_first(spaces.clone()))),
-        Event::ChannelUpserted { channel } => out.push(channel_arrived(channel.clone())),
-        Event::MessageCreated { message } => out.push(message_row(message.clone(), true)),
+        Event::ChannelUpserted { channel } => out.push(channel_changed(channel.clone())),
+        Event::MessageCreated { message } => out.push(message_arrived(message.clone(), &snapshot())),
         Event::MessageEdited { message } => out.push(edited(message.clone())),
         Event::MessageDeleted { channel, message } => out.push(deleted(channel, message)),
         Event::ReactionChanged { channel, message, emoji, user, added } => out.push(
@@ -270,11 +373,10 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         // (state.apply already folded them into the snapshot).
         Event::EmojiChanged { space, emoji: _ } => out.push(emoji_changed(space)),
         Event::StickersChanged { space, stickers: _ } => out.push(stickers_changed(space)),
-        // Read, rings, call keys, mutes and devices have no RWND screen
-        // behind this backend yet; the state still folds them, the frames stay
-        // out. A server-internal restate: this client waits for a fresh
-        // snapshot.
-        Event::Read { .. } => {},
+        Event::Read { channel, last_read: _ } => out.push(channel_read(channel)),
+        // Rings, call keys, mutes and devices have no RWND screen behind this
+        // backend yet; the state still folds them, the frames stay out. A
+        // server-internal restate: this client waits for a fresh snapshot.
         // Voice: the sidebar draws each channel's connected names from the
         // whole-list roster frame, so each voice event answers with one
         // roster for its channel, built from the folded snapshot.
@@ -286,14 +388,8 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
         Event::KeyRequested { .. } => {},
         Event::KeyDelivered { .. } => {},
         Event::MutedChanged { .. } => {},
-        // The person's whole notification setting set restated (one of their other sessions changed a row). The folded state
-        // already holds it; RWND re-reads its preferences when a `RolesChanged` frame reaches the server on screen, so each
-        // space the person is in gets that frame.
-        Event::NotificationSettingsChanged { .. } => {
-            for space in snapshot().spaces.keys() {
-                out.push(roles_changed(*space));
-            }
-        },
+        // The person's whole notification setting set restated (one of their other sessions changed a row).
+        Event::NotificationSettingsChanged { .. } => out.push(notification_settings_changed()),
         Event::DevicesChanged { .. } => {},
         Event::Resync => drop_state(),
         Event::ChannelRemoved { .. } => {},
@@ -307,9 +403,9 @@ pub(crate) fn frames_for(event: Event) -> Vec<WsServerMsg> {
 /// a fresh snapshot rather than a space event). The screens re-read the state only
 /// when a frame tells them to, so each space and each direct conversation in the
 /// new world gets the frame its event would have produced: the server list
-/// re-reads on a settings frame, and the open server's channels on a roles frame
-/// (roles and overwrites decide which channels a person sees, which is exactly
-/// what a restated world may have changed).
+/// re-reads on a settings frame, and the open server's members and channels on a
+/// roles frame (roles and overwrites decide which channels a person sees, which is
+/// exactly what a restated world may have changed).
 pub(crate) fn frames_for_world(world: &State) -> Vec<WsServerMsg> {
     let mut out: Vec<WsServerMsg> = Vec::new();
     for space in world.space_order.iter() {
@@ -318,24 +414,28 @@ pub(crate) fn frames_for_world(world: &State) -> Vec<WsServerMsg> {
     }
     for channel in world.channels.values() {
         if channel.space.is_none() {
-            out.push(channel_arrived(channel.clone()));
+            out.push(channel_changed(channel.clone()));
         }
-    }
-    // A page that connects (or reconnects) while people are in a call sees
-    // them at once: each channel the snapshot holds callers in gets its
-    // roster frame.
-    for channel in world.voice.keys() {
-        out.push(voice_roster_of(world, *channel));
     }
     out
 }
 
-/// The whole-list roster frame for one channel's current call: names and
+/// The whole-list roster frame for one channel's current call.
+pub(crate) fn voice_roster_of(world: &State, channel: Id) -> WsServerMsg {
+    WsServerMsg::VoiceRoster { channel_id: see(channel), entries: callers(world, channel), seq: 0 }
+}
+
+/// Everybody who is in a call, by its channel.
+pub(crate) fn rosters_of(world: &State) -> std::collections::HashMap<i64, Vec<VoiceUser>> {
+    world.voice.keys().map(|channel| (see(*channel), callers(world, *channel))).collect()
+}
+
+/// The people in one channel's current call: names and
 /// avatars resolved from the state's users, flags copied, join order kept. A
 /// user the state has no record for (they left the space, so the reducer has
 /// no row to draw a handle from) is named by their id, the way
 /// `friend_user_row` names a missing user.
-pub(crate) fn voice_roster_of(world: &State, channel: Id) -> WsServerMsg {
+fn callers(world: &State, channel: Id) -> Vec<VoiceUser> {
     let mut entries: Vec<VoiceUser> = Vec::new();
     for person in world.in_call(channel).into_iter() {
         let user = match world.users.get(&person.user) {
@@ -360,7 +460,7 @@ pub(crate) fn voice_roster_of(world: &State, channel: Id) -> WsServerMsg {
         };
         entries.push(user);
     }
-    WsServerMsg::VoiceRoster { channel_id: see(channel), entries, seq: 0 }
+    entries
 }
 
 fn space_order_first(spaces: Vec<Id>) -> Id {
@@ -385,6 +485,17 @@ pub(crate) fn status_choice(me: Me) -> WsServerMsg {
     WsServerMsg::StatusChoice { status: presence_word(me.status.presence), seq: next_frame_seq() }
 }
 
+pub(crate) fn who_is_online(world: &State) -> WsServerMsg {
+    let people = world
+        .users
+        .keys()
+        .map(|user| (*user, world.presence_of(*user)))
+        .filter(|(_, presence)| *presence != Presence::Offline)
+        .map(|(user, presence)| (see(user), presence_word(presence)))
+        .collect();
+    WsServerMsg::WhoIsOnline { people, seq: next_frame_seq() }
+}
+
 pub(crate) fn presence(user: Id, status: Presence) -> WsServerMsg {
     WsServerMsg::Presence { user_id: see(user), status: presence_word(status), seq: next_frame_seq() }
 }
@@ -397,7 +508,8 @@ pub(crate) fn roles_changed(space: Id) -> WsServerMsg {
     WsServerMsg::RolesChanged { server_id: see(space), seq: next_frame_seq() }
 }
 
-pub(crate) fn channel_arrived(channel: Channel) -> WsServerMsg {
+/// `channel` came, changed or went: the list it is in is to be read again.
+pub(crate) fn channel_changed(channel: Channel) -> WsServerMsg {
     match channel.space {
         None => WsServerMsg::DmChanged { dm_id: see(channel.id), seq: next_frame_seq() },
         Some(space) => WsServerMsg::ServerSettingsChanged { server_id: see(space), seq: next_frame_seq() },
@@ -406,6 +518,14 @@ pub(crate) fn channel_arrived(channel: Channel) -> WsServerMsg {
 
 pub(crate) fn member_changed(space: Id, user: Id, joined: bool) -> WsServerMsg {
     WsServerMsg::MemberChanged { server_id: see(space), user_id: see(user), joined, seq: next_frame_seq() }
+}
+
+pub(crate) fn channel_read(channel: Id) -> WsServerMsg {
+    WsServerMsg::ChannelRead { channel_id: see(channel), seq: next_frame_seq() }
+}
+
+pub(crate) fn notification_settings_changed() -> WsServerMsg {
+    WsServerMsg::NotificationSettingsChanged { seq: next_frame_seq() }
 }
 
 pub(crate) fn typing(channel: Id, user: Id) -> WsServerMsg {
@@ -444,12 +564,15 @@ pub(crate) fn display_of(user: User) -> Option<String> {
     }
 }
 
-/// An edited-message frame: replace the stored content for the id.
 /// Hand the screens a run of frames one at a time. They watch ONE signal, and setting it several times in the same instant leaves
-/// only the last value to be read, so frames sent in a burst (a snapshot's refresh frames, a page of history) have to be spaced.
+/// only the last value to be read, so frames sent in a burst (a snapshot's refresh frames) have to be spaced.
 fn deliver_spaced(incoming: Signal<Option<WsServerMsg>>, frames: Vec<WsServerMsg>) {
     for (index, frame) in frames.into_iter().enumerate() {
-        runtime_core::after_ms_detached((index as i32) * 25, move || incoming.set_always(Some(frame)));
+        runtime_core::after_ms_detached((index as i32) * 25, move || {
+            if incoming.is_alive() {
+                incoming.set_always(Some(frame));
+            }
+        });
     }
 }
 
@@ -556,7 +679,7 @@ pub(crate) fn reaction(added: bool, channel: Id, message: Id, user: Id, emoji: S
     let seq = next_frame_seq();
     let total = {
         let mut held = reactors().lock().unwrap_or_else(|p| p.into_inner());
-        let who = held.entry((message, emoji.clone())).or_default();
+        let who = held.entry(message).or_default().entry(emoji.clone()).or_default();
         if added { who.insert(user); } else { who.remove(&user); }
         who.len() as _
     };
@@ -567,18 +690,35 @@ pub(crate) fn reaction(added: bool, channel: Id, message: Id, user: Id, emoji: S
     }
 }
 
-/// A full message frame from a live `MessageCreated` event or a history page
-/// (`new: false` for history). Author name and reactions cross through the
-/// reducer state and the id table.
-///
-/// Who wrote a message, as the client's registries want to hear it: the handle, the avatar and the decoration, read from
-/// the reducer's users. An author the state does not know yet is named by id and has neither. The avatar and the
-/// decoration must ride the frame: the client registers whatever a message frame says about its author, and a frame that
-/// says "none" erases the picture the roster had already given (the chat rows then fall back to the initial circle).
+/// Who wrote a message, as its frame names them: the handle, the avatar and the decoration, read from the reducer's
+/// users. An author the state does not know has neither of the last two.
 pub(crate) fn author_of(world: &State, author: Id) -> (String, Option<String>, Option<String>) {
     match world.users.get(&author) {
         Some(user) => (user.handle.clone(), user.avatar.clone(), user.avatar_decoration.clone()),
-        None => (uuid_to_string(author), None, None),
+        None => (handle_of(world, author), None, None),
+    }
+}
+
+/// A new message as the frame its screen listens for: a channel without a
+/// space is a direct conversation, which the DM screen draws.
+pub(crate) fn message_arrived(message: Message, world: &State) -> WsServerMsg {
+    match world.channels.get(&message.channel) {
+        Some(channel) if channel.space.is_none() => {
+            let row = dm_message_of(message, world);
+            WsServerMsg::DmMessage {
+                message_id: row.message_id,
+                dm_id: row.channel_id,
+                author_id: row.author_id,
+                author_username: row.author_username,
+                author_avatar: row.author_avatar,
+                author_decoration: row.author_decoration,
+                content: row.content,
+                created_at: row.created_at,
+                sticker: row.sticker,
+                seq: next_frame_seq(),
+            }
+        }
+        _ => message_row(message, true),
     }
 }
 
@@ -592,11 +732,12 @@ pub(crate) fn message_row(message: Message, new: bool) -> WsServerMsg {
     };
     let (author_username, author_avatar, author_decoration) = author_of(&world, message.author);
     let mut reactions: Vec<(String, u32, bool)> = Vec::new();
+    let mut who = Reactors::new();
     for entry in message.reactions.iter() {
         reactions.push((entry.emoji.clone(), entry.users.len() as u32, entry.users.iter().any(move |u| *u == viewer)));
-        reactors().lock().unwrap_or_else(|p| p.into_inner())
-            .insert((message.id, entry.emoji.clone()), entry.users.iter().copied().collect());
+        who.insert(entry.emoji.clone(), entry.users.iter().copied().collect());
     }
+    reactors().lock().unwrap_or_else(|p| p.into_inner()).insert(message.id, who);
     let mut attachments: Vec<MessageAttachment> = Vec::new();
     for file in message.attachments.iter() {
         attachments.push(MessageAttachment {
@@ -671,69 +812,61 @@ impl GatewayHandle {
         }
     }
 
-    /// send / edit / delete are RPCs (the wire study's §3.5): the calls fire
-    /// detached and the facts they cause arrive back as live events, so
-    /// nothing is injected here — only the socket's typing is an Action.
-    pub fn send_message(self: GatewayHandle, channel_id: i64, content: String, reply_to_message_id: Option<i64>, attachments: Vec<AttachmentInput>, sticker_id: Option<i64>) {
-        // The call is awaited: a future that is only created does nothing, so a send
-        // written without `.await` never reaches the server. A refusal shows as an
-        // error frame, the way a failed history page does.
+    /// An edit is an RPC (the wire study's §3.5). Its answer is the message as
+    /// it is now, and goes the way of the live event that the edit causes, so
+    /// the text changes also while the live connection is lost.
+    pub fn edit_message(self: GatewayHandle, message_id: i64, content: String, done: impl FnOnce(Result<(), String>) + 'static) {
         let incoming = self.incoming;
-        driver::spawn_detached(async move {
-            if let Err(e) = client_send(channel_id, content, reply_to_message_id, attachments, sticker_id).await {
-                incoming.set_always(Some(error_frame(reason(e))));
-            }
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), client_edit(message_id, content), move |answer| {
+            done(match answer {
+                Ok(message) => {
+                    incoming.set_always(Some(edited(message)));
+                    Ok(())
+                }
+                Err(e) => Err(reason(e)),
+            });
         });
     }
 
-    pub fn edit_message(self: GatewayHandle, message_id: i64, content: String) {
-        let incoming = self.incoming;
-        driver::spawn_detached(async move {
-            if let Err(e) = client_edit(message_id, content).await {
-                incoming.set_always(Some(error_frame(reason(e))));
-            }
-        });
-    }
-
-    pub fn delete_message(self: GatewayHandle, message_id: i64) {
-        let incoming = self.incoming;
-        driver::spawn_detached(async move {
-            if let Err(e) = client_delete(message_id).await {
-                incoming.set_always(Some(error_frame(reason(e))));
-            }
-        });
+    /// `message_id` was deleted from here. What the live event does is done now,
+    /// so the message goes also while the live connection is lost.
+    pub fn message_deleted(self: GatewayHandle, channel_id: i64, message_id: i64) {
+        self.incoming.set_always(Some(deleted(wire_of(channel_id), wire_of(message_id))));
     }
 
     pub fn set_status(self: GatewayHandle, status: String) {
         let incoming = self.incoming;
-        driver::spawn_detached(async move {
-            if let Err(e) = client_set_status(status).await {
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), client_set_status(status), move |answer| {
+            if let Err(e) = answer {
                 incoming.set_always(Some(error_frame(reason(e))));
             }
         });
     }
 
-    /// History is a page RPC whose rows arrive as the same `Message { new:
-    /// false }` frames the Cassette socket injects, so the UI's scroll path is
-    /// shared. Anchored on the handle's scope so a closed screen drops it.
+    /// History is a page RPC. Its rows are the same `Message { new: false }`
+    /// frames the Cassette socket injects, so the UI's scroll path is shared,
+    /// and they travel inside the page's one `History` frame, so the list draws
+    /// them together. Anchored on the app shell: the control that asks (a channel row,
+    /// the "Load earlier" button) is rebuilt by its own press, so a reply tied to
+    /// it would be dropped.
     pub fn request_history(self: GatewayHandle, channel_id: i64, before_id: Option<i64>) {
-        let incoming = self.incoming;
+        let (incoming, earlier) = (self.incoming, before_id.is_some());
+        pages::asked(channel_id, earlier);
         runtime_core::spawn_then_in(
-            &ScopeAlive::current(),
+            &crate::app::shell_alive(),
             history(channel_id, before_id),
             move |page| {
                 match page {
-                    Ok(rows) => {
-                        // Every row, then the marker that says whether more lies behind them, each seen on its own.
-                        let mut frames: Vec<WsServerMsg> = rows.messages.iter().map(move |m| message_row(m.clone(), false)).collect();
-                        frames.push(WsServerMsg::History {
-                            channel_id,
-                            has_more: rows.older,
-                            seq: next_frame_seq(),
-                        });
-                        deliver_spaced(incoming, frames);
+                    Ok(page) => incoming.set_always(Some(WsServerMsg::History {
+                        channel_id,
+                        has_more: page.older,
+                        messages: page.messages.into_iter().map(|m| message_row(m, false)).collect(),
+                        seq: next_frame_seq(),
+                    })),
+                    Err(e) => {
+                        pages::lost(channel_id, earlier);
+                        incoming.set_always(Some(error_frame(reason(e))));
                     }
-                    Err(e) => incoming.set_always(Some(error_frame(reason(e)))),
                 }
             },
         );
@@ -742,45 +875,11 @@ impl GatewayHandle {
 
 // --- the RPC verbs the handle runs --------------------------------------
 
-async fn client_send(channel_id: i64, content: String, reply_to_message_id: Option<i64>, attachments: Vec<AttachmentInput>, sticker_id: Option<i64>) -> Result<Message, ServerError> {
-    let mut uploads: Vec<Id> = Vec::new();
-    for input in attachments.iter() {
-        match upload_data_url(input.filename.clone(), input.data.clone(), model::Purpose::Message).await {
-            Err(e) => return Err(e),
-            Ok(id) => uploads.push(id),
-        }
-    }
-    let mut args = Vec::new();
-    args.push(client::arg(wire_of(channel_id)));
-    args.push(client::arg(emoji::to_wire(&content)));
-    args.push(match reply_to_message_id {
-        Some(id) => client::arg(wire_of(id)),
-        None => Value::Null,
-    });
-    args.push(client::arg(uploads));
-    // The sticker rides as its id; a sticker-only message is allowed here,
-    // and the server checks it is one of the space's.
-    args.push(match sticker_id {
-        Some(id) => client::arg(wire_of(id)),
-        None => Value::Null,
-    });
-    client::call_as::<Message>("send", args).await
-}
-
 async fn client_edit(message_id: i64, content: String) -> Result<Message, ServerError> {
     let mut args = Vec::new();
     args.push(client::arg(wire_of(message_id)));
     args.push(client::arg(emoji::to_wire(&content)));
     client::call_as::<Message>("edit", args).await
-}
-
-async fn client_delete(message_id: i64) -> Result<(), ServerError> {
-    let mut args = Vec::new();
-    args.push(client::arg(wire_of(message_id)));
-    match client::post("delete", args).await {
-        Err(e) => Err(e),
-        Ok(_) => Ok(()),
-    }
 }
 
 async fn client_set_status(status: String) -> Result<Me, ServerError> {
@@ -815,8 +914,8 @@ pub(crate) fn reason(e: ServerError) -> String {
 /// The upload triplet (`docs/idea-chat-wire.md` §3): `begin_upload` → PUT the
 /// bytes → `finish_upload`. `data_url` is RWND's inline `data:<mime>;base64,`
 /// attachment form; on this server the bytes go through the presigned slot
-/// instead. Answers the upload id the `send` / `set_avatar` / `set_space_icon`
-/// calls take.
+/// instead. Answers the upload id the `send` / `set_avatar` /
+/// `set_banner_picture` / `set_space_icon` calls take.
 pub(crate) async fn upload_data_url(name: String, data_url: String, purpose: model::Purpose) -> Result<Id, ServerError> {
     if !data_url.starts_with("data:") {
         return Err(ServerError::failed("only inline image data uploads on this server"));
@@ -849,6 +948,8 @@ pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, pur
         Err(e) => return Err(e),
         Ok(slot) => slot,
     };
+    // Only the client looks into the file, so it tells a picture's size.
+    let size = crate::picture_size::picture_size(&bytes);
     match client::put(slot.put_url, slot.content_type, bytes).await {
         Err(e) => return Err(e),
         Ok(_) => {},
@@ -856,8 +957,8 @@ pub(crate) async fn upload_bytes(name: String, bytes: Vec<u8>, mime: String, pur
     let upload_id = slot.id;
     let mut finish = Vec::new();
     finish.push(client::arg(upload_id));
-    finish.push(Value::Null);
-    finish.push(Value::Null);
+    finish.push(client::arg(size.map(|(width, _)| width)));
+    finish.push(client::arg(size.map(|(_, height)| height)));
     // `finish_upload` answers the `Attachment` whose `url` (`/f/<key>`) is the
     // upload's capability — the only place a fetchable url for the bytes ever
     // appears, so it is remembered against the id: an emoji's or sticker's
@@ -907,6 +1008,7 @@ fn keepalive_tick(tx: SocketSender<Up>, status: Signal<SocketStatus>, alive: Sco
 /// `WsServerMsg` the Cassette socket carries. The session bearer/cookie
 /// authenticates `live_ticket` itself; the ticket rides the URL because a
 /// native WebSocket open carries no headers.
+/// The connection ends with the scope that opens it (see [`end`]).
 // The socket authenticates itself with `live_ticket`, so the caller's bearer
 // is not carried here.
 pub(crate) fn connect(_token: String) -> GatewayHandle {
@@ -914,6 +1016,7 @@ pub(crate) fn connect(_token: String) -> GatewayHandle {
     let status: Signal<SocketStatus> = signal(SocketStatus::Connecting);
     let sender: Signal<Option<SocketSender<Up>>> = signal(None);
     let alive = ScopeAlive::current();
+    runtime_core::on_scope_drop(end);
     driver::spawn_detached(async move {
         match run_once(0, incoming, status, sender, alive.clone()).await {
             Why::Stopped => {}
@@ -921,6 +1024,15 @@ pub(crate) fn connect(_token: String) -> GatewayHandle {
         }
     });
     GatewayHandle { incoming, status, sender }
+}
+
+/// The account has signed out. Without its connection the server takes it out of
+/// its call and shows it offline. What it could see is forgotten here.
+fn end() {
+    close_line();
+    crate::backend::idea_chat::device::forget();
+    drop_state();
+    reactors().lock().unwrap_or_else(|p| p.into_inner()).clear();
 }
 
 /// Delay before the next attempt, given `failures` failed attempts so far:
@@ -958,9 +1070,29 @@ fn retry(incoming: Signal<Option<WsServerMsg>>, status: Signal<SocketStatus>, se
     });
 }
 
+thread_local! {
+    /// The connection that was opened last, for [`close_line`].
+    static LINE: std::cell::RefCell<Option<SocketSender<Up>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn close_line() {
+    if let Some(line) = LINE.take() {
+        line.close();
+    }
+}
+
+/// Close the live connection, so that the next one asks for a new ticket. The
+/// server lets an open connection be after its session has ended, so a call that
+/// was turned away is the first to know; a refused ticket leads to the login
+/// screen. A call that was only sent with the old session while a new password
+/// brought a new one gets a ticket, and the app goes on.
+pub(super) fn ask_again() {
+    close_line();
+}
+
 /// Whether the server refused with "signed out": the answer arrives as a refusal at HTTP 200 (decoded to its message) or, from the
 /// session guard in front of the verbs, as a bare 401.
-fn is_signed_out(e: &ServerError) -> bool {
+pub(super) fn is_signed_out(e: &ServerError) -> bool {
     match e {
         ServerError::Server { status: 401, .. } => true,
         ServerError::Failed(message) => message == crate::backend::idea_chat::model::SIGNED_OUT_MESSAGE,
@@ -994,6 +1126,7 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
     }
     status.set_always(SocketStatus::Connecting);
     let ticket = match ticket().await {
+        _ if !alive.get() => return Why::Stopped,
         Err(e) => {
             status.set_always(SocketStatus::Error);
             // A ticket the server refuses with 401 means this browser's session is over (ended, or its password changed
@@ -1010,6 +1143,7 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
     ticket_args.push(client::arg(ticket));
     let url = ws_url(&client::origin()) + "/_srv/_ws/live?args=" + &client::args_hex(to_string(&ticket_args).unwrap_or_default());
     let mut sock = match Socket::<Down, Up>::connect(&url).await {
+        Err(_) if !alive.get() => return Why::Stopped,
         Err(_) => {
             status.set_always(SocketStatus::Error);
             return Why::Retry(failures);
@@ -1022,6 +1156,7 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
         return Why::Stopped;
     }
     sender.set_always(Some(tx.clone()));
+    LINE.set(Some(tx.clone()));
     status.set_always(SocketStatus::Open);
     let opened = runtime_shared::time::epoch_millis() as u64;
     // Scheduled, not called inline: the status write is staged by this
@@ -1045,6 +1180,8 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
                 match frame {
                     Down::Snapshot { seq, state } => {
                         take_snapshot(state.clone(), seq);
+                        // At once, so that a change of status right after the snapshot lands on top of it.
+                        incoming.set_always(Some(who_is_online(&state)));
                         // The screens watch ONE signal, and setting it twice in the same instant leaves only the
                         // last value for them to read: a new server's settings frame (which puts its tile in the
                         // rail and its name in the header) was overwritten by its roles frame. Spread the frames
@@ -1053,24 +1190,20 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
                     }
                     Down::Event { seq, event } => {
                         // A channel removed: the fold drops its row from the
-                        // state, so the space it belonged to has to be read
-                        // BEFORE the fold — the channel event itself names only
-                        // the channel.
-                        let removed_space = match &event {
-                            Event::ChannelRemoved { channel } => state()
-                                .lock()
-                                .unwrap_or_else(move |p| p.into_inner())
-                                .channels
-                                .get(channel)
-                                .and_then(|c| c.space),
+                        // state, so what it was has to be read BEFORE the fold
+                        // — the channel event itself names only the channel.
+                        let removed = match &event {
+                            Event::ChannelRemoved { channel } => {
+                                state().lock().unwrap_or_else(move |p| p.into_inner()).channels.get(channel).cloned()
+                            }
                             _ => None,
                         };
                         if fold(event.clone(), seq) {
                             for frame in frames_for(event.clone()).iter() {
                                 incoming.set_always(Some(frame.clone()));
                             }
-                            if let Some(space) = removed_space {
-                                incoming.set_always(Some(settings_changed(space)));
+                            if let Some(channel) = removed {
+                                incoming.set_always(Some(channel_changed(channel)));
                             }
                         }
                         // A gap dropped the world, and the server only sends a
@@ -1080,7 +1213,9 @@ async fn run_once(failures: u32, incoming: Signal<Option<WsServerMsg>>, status: 
                             return Why::Retry(0);
                         }
                     }
-                    Down::Refused { reason } => incoming.set_always(Some(error_frame(reason))),
+                    // The server closes the connection after this. The next one
+                    // asks for a ticket, which says so if the session is over.
+                    Down::Refused { .. } => {}
                     Down::Pong => {}
                 }
             }
@@ -1170,6 +1305,22 @@ mod tests {
         }
         assert_eq!(settings, vec![see(uid(1)), see(uid(2))]);
         assert_eq!(roles, vec![see(uid(1)), see(uid(2))]);
+    }
+
+    #[test]
+    fn a_new_connection_learns_who_is_around() {
+        let mut world = State::default();
+        for (n, handle) in [(1, "me"), (2, "busy_bo"), (3, "away_al")] {
+            world.users.insert(uid(n), person(n, handle));
+        }
+        world.me = Some(Me { user: person(1, "me"), email: String::new(), status: Status { presence: Presence::Online, text: None } });
+        world.presence.insert(uid(2), Status { presence: Presence::Busy, text: None });
+        match who_is_online(&world) {
+            WsServerMsg::WhoIsOnline { people, .. } => {
+                assert_eq!(people, vec![(see(uid(1)), "online".to_string()), (see(uid(2)), "dnd".to_string())]);
+            }
+            other => panic!("wrong frame for who is around: {:?}", other),
+        }
     }
 
     #[test]
@@ -1360,7 +1511,7 @@ mod tests {
     #[test]
     fn relation_events_word_themselves_in_the_rwnd_vocab() {
         let changed = Event::RelationChanged {
-            user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None},
+            user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None, profile_banner: None},
             relation: Some(Relation::Friend),
         };
         let frames = frames_for(changed);
@@ -1379,12 +1530,12 @@ mod tests {
     fn profile_frame_carries_the_users_decoration() {
         // The decoration the server holds on the user lands in the frame
         // everyone else's client reads; a user without one answers None.
-        let decorated = User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None };
+        let decorated = User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None, profile_banner: None };
         match profile_frame(decorated) {
             WsServerMsg::ProfileChanged { avatar_decoration, .. } => assert_eq!(avatar_decoration, Some("halo".to_string())),
             other => panic!("wrong frame from profile_frame: {:?}", other),
         }
-        let plain = User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None };
+        let plain = User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None };
         match profile_frame(plain) {
             WsServerMsg::ProfileChanged { avatar_decoration, .. } => assert_eq!(avatar_decoration, None),
             other => panic!("wrong frame from profile_frame: {:?}", other),
@@ -1392,25 +1543,123 @@ mod tests {
     }
 
     #[test]
-    fn read_events_fold_but_answer_no_frame() {
-        // `mark_read`'s fact lands in the reducer (unread counts read it)
-        // without a frame: RWND's own unread badge comes from the state.
-        assert_eq!(frames_for(Event::Read { channel: uid(10), last_read: uid(100) }).len(), 0);
+    fn a_read_event_names_its_channel() {
+        // `mark_read`'s fact lands in the reducer (unread counts read it); the
+        // frame tells the marks to look again.
+        let frames = frames_for(Event::Read { channel: uid(10), last_read: uid(100) });
+        assert_eq!(frames.len(), 1);
+        match &frames[0] {
+            WsServerMsg::ChannelRead { channel_id, .. } => assert_eq!(*channel_id, see(uid(10))),
+            other => panic!("wrong frame from a read event: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_restated_space_answers_one_frame() {
+        let space = Space {
+            id: uid(20),
+            name: "space".to_string(),
+            icon: None,
+            owner: uid(1),
+            members: std::collections::BTreeMap::new(),
+            roles: std::collections::BTreeMap::new(),
+            everyone: 0,
+            categories: Vec::new(),
+            created_at: 0,
+            emoji: std::collections::BTreeMap::new(),
+            stickers: std::collections::BTreeMap::new(),
+        };
+        let users = vec![person(1, "nova"), person(2, "pixel")];
+        let frames = frames_for(Event::SpaceUpserted { space, channels: Vec::new(), users });
+        assert_eq!(frames.len(), 1);
+        match &frames[0] {
+            WsServerMsg::ServerSettingsChanged { server_id, .. } => assert_eq!(*server_id, see(uid(20))),
+            other => panic!("wrong frame from a restated space: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn another_owner_answers_one_roles_frame() {
+        let frames = frames_for(Event::OwnerChanged { space: uid(20), owner: uid(2) });
+        assert_eq!(frames.len(), 1);
+        match &frames[0] {
+            WsServerMsg::RolesChanged { server_id, .. } => assert_eq!(*server_id, see(uid(20))),
+            other => panic!("wrong frame from another owner: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn changed_notification_settings_answer_one_frame() {
+        let frames = frames_for(Event::NotificationSettingsChanged { settings: Vec::new() });
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(frames[0], WsServerMsg::NotificationSettingsChanged { .. }), "{:?}", frames[0]);
+    }
+
+    /// Someone the way the server describes them: a picture, a display name and a decoration.
+    fn person(n: u128, handle: &str) -> User {
+        User {
+            id: uid(n),
+            handle: handle.to_string(),
+            display_name: format!("The {handle}"),
+            avatar: Some(format!("/f/{handle}/one")),
+            bio: String::new(),
+            avatar_decoration: Some("halo".to_string()),
+            profile_effect: None,
+            profile_banner: None,
+        }
+    }
+
+    #[test]
+    fn everyone_in_a_snapshot_is_known_by_picture_name_and_decoration() {
+        let _one_at_a_time = fold_tests();
+        let mut world = State::default();
+        for (n, handle) in [(71, "snap_ann"), (72, "snap_ben")] {
+            world.users.insert(uid(n), person(n, handle));
+        }
+        take_snapshot(world, 0);
+        for handle in ["snap_ann", "snap_ben"] {
+            assert_eq!(crate::auth::avatar_for(handle), Some(format!("/f/{handle}/one")));
+            assert_eq!(crate::auth::avatar_decoration_for(handle), Some("halo".to_string()));
+            assert_eq!(crate::auth::shown_name(handle), format!("The {handle}"));
+        }
+        drop_state();
+    }
+
+    #[test]
+    fn a_profile_change_is_known_as_soon_as_it_folds() {
+        let _one_at_a_time = fold_tests();
+        take_snapshot(State::default(), 0);
+        let mut changed = person(73, "fold_cat");
+        assert!(fold(Event::UserUpdated { user: changed.clone() }, 1));
+        assert_eq!(crate::auth::avatar_for("fold_cat"), Some("/f/fold_cat/one".to_string()));
+        // A new picture replaces the old one; taking the decoration off and going by the handle again clear theirs.
+        changed.avatar = Some("/f/fold_cat/two".to_string());
+        changed.avatar_decoration = None;
+        changed.display_name = "fold_cat".to_string();
+        assert!(fold(Event::UserUpdated { user: changed }, 2));
+        assert_eq!(crate::auth::avatar_for("fold_cat"), Some("/f/fold_cat/two".to_string()));
+        assert_eq!(crate::auth::avatar_decoration_for("fold_cat"), None);
+        assert_eq!(crate::auth::shown_name("fold_cat"), "fold_cat");
+        // Someone who arrives with a friend request, or by joining, is known too.
+        assert!(fold(Event::RelationChanged { user: person(74, "fold_dee"), relation: Some(Relation::Incoming) }, 3));
+        assert_eq!(crate::auth::avatar_for("fold_dee"), Some("/f/fold_dee/one".to_string()));
+        assert!(fold(Event::MemberJoined { space: uid(3), user: person(75, "fold_eli"), member: Member { roles: Vec::new(), joined_at: 0 } }, 4));
+        assert_eq!(crate::auth::avatar_for("fold_eli"), Some("/f/fold_eli/one".to_string()));
+        drop_state();
     }
 
     #[test]
     fn a_message_author_carries_their_avatar_and_decoration() {
-        // A message frame is registered by the client as the truth about its author: with no avatar on it the picture the
-        // roster gave would be erased and the chat rows would draw the initial circle.
         let mut world = State::default();
-        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: Some("/media/al.png".to_string()), bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None });
-        world.users.insert(uid(8), User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: Some("/media/al.png".to_string()), bio: "".to_string(), avatar_decoration: Some("halo".to_string()), profile_effect: None, profile_banner: None });
+        world.users.insert(uid(8), User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None });
         assert_eq!(author_of(&world, uid(7)), ("al".to_string(), Some("/media/al.png".to_string()), Some("halo".to_string())));
         // Someone with no picture and no decoration stays without.
         assert_eq!(author_of(&world, uid(8)), ("bo".to_string(), None, None));
-        // An author the state does not know is named by id, with nothing to show.
+        // An author the state does not know goes by their id, and shows as somebody who left.
         let (name, avatar, decoration) = author_of(&world, uid(9));
         assert_eq!(name, uuid_to_string(uid(9)));
+        assert_eq!(crate::auth::shown_name(&name), FORMER_MEMBER);
         assert_eq!((avatar, decoration), (None, None));
     }
 
@@ -1421,8 +1670,8 @@ mod tests {
         // the state's users. A channel nobody is in answers an empty list,
         // and a caller the state has no user record for is named by their id.
         let mut world = State::default();
-        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None });
-        world.users.insert(uid(8), User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: Some("/media/bo.png".to_string()), bio: "".to_string(), avatar_decoration: None, profile_effect: None });
+        world.users.insert(uid(7), User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None });
+        world.users.insert(uid(8), User { id: uid(8), handle: "bo".to_string(), display_name: "Bo".to_string(), avatar: Some("/media/bo.png".to_string()), bio: "".to_string(), avatar_decoration: None, profile_effect: None, profile_banner: None });
         world.voice.insert(uid(10), std::collections::BTreeMap::from([
             (uid(8), chat_model::VoiceState { user: uid(8), channel: uid(10), muted: false, deafened: true, camera: false, screen: true, joined_at: 2000 }),
             (uid(7), chat_model::VoiceState { user: uid(7), channel: uid(10), muted: true, deafened: false, camera: true, screen: false, joined_at: 1000 }),
@@ -1445,6 +1694,8 @@ mod tests {
             },
             other => panic!("wrong frame from voice_roster_of: {:?}", other),
         }
+        let all = rosters_of(&world);
+        assert_eq!((all.len(), all[&see(uid(10))].len()), (1, 2));
 
         let empty = State::default();
         match voice_roster_of(&empty, uid(10)) {
@@ -1519,6 +1770,16 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_that_a_known_world_lacks_is_gone() {
+        let mut world = State::default();
+        assert_eq!(is_gone(&world, uid(10)), false, "nothing is known yet");
+        world.me = Some(Me { user: person(1, "me"), email: String::new(), status: Status { presence: Presence::Online, text: None } });
+        assert_eq!(is_gone(&world, uid(10)), true);
+        world.channels.insert(uid(10), channel(10, ChannelKind::Voice, Some(uid(1))));
+        assert_eq!(is_gone(&world, uid(10)), false);
+    }
+
+    #[test]
     fn history_paging_tags_the_window_with_the_wire_id() {
         // `history(channel, Window::Before{id})`: the selector serde'd the
         // chat-api way (tag `at`), the id as a UUID string.
@@ -1532,7 +1793,7 @@ mod tests {
     fn a_status_choice_lands_as_the_viewers_frame() {
         let updated = Event::MeUpdated {
             me: Me {
-                user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None},
+                user: User { id: uid(7), handle: "al".to_string(), display_name: "Al".to_string(), avatar: None, bio: "".to_string() , avatar_decoration: None, profile_effect: None, profile_banner: None},
                 email: "al@example.com".to_string(),
                 status: Status { presence: Presence::Idle, text: None },
             }
@@ -1587,6 +1848,51 @@ mod tests {
                 }
             },
         }
+    }
+
+    fn channel(id: u128, kind: ChannelKind, space: Option<Id>) -> Channel {
+        Channel {
+            id: uid(id),
+            kind,
+            space,
+            name: String::new(),
+            topic: String::new(),
+            category: None,
+            position: 0,
+            parent: None,
+            starter: None,
+            view: 0,
+            post: 0,
+            members: Vec::new(),
+            archived: false,
+            overwrites: std::collections::BTreeMap::new(),
+            last_message: None,
+            message_count: 0,
+            created_by: uid(7),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_message_in_a_direct_conversation_answers_the_dm_screens_frame() {
+        let message = |channel: u128| Message {
+            id: uid(100), channel: uid(channel), author: uid(7),
+            kind: MessageKind::Text, body: "hello there".to_string(),
+            attachments: Vec::new(), reply_to: None, reactions: Vec::new(),
+            thread: None, mentions: Vec::new(), mentions_everyone: false, sticker: None,
+            mention_roles: Vec::new(),
+            at: 1_700_000_000_000, edited_at: None,
+        };
+        let mut world = State::default();
+        world.channels.insert(uid(10), channel(10, ChannelKind::Text, Some(uid(1))));
+        world.channels.insert(uid(11), channel(11, ChannelKind::Direct, None));
+        match message_arrived(message(11), &world) {
+            WsServerMsg::DmMessage { dm_id, author_id, content, .. } => {
+                assert_eq!((dm_id, author_id, content.as_str()), (see(uid(11)), see(uid(7)), "hello there"));
+            }
+            _ => panic!("a direct message answered a channel's frame"),
+        }
+        assert!(matches!(message_arrived(message(10), &world), WsServerMsg::Message { new: true, .. }));
     }
 
     #[test]
@@ -1679,7 +1985,7 @@ mod tests {
     fn a_read_frame_folds_to_an_unread_count_of_zero() {
         // `mark_read`'s fact on the wire, folded into a small world that has
         // one channel sitting on one unread message: after the fold the badge
-        // is zero and the frame stays out (the state, not a frame, answers it).
+        // is zero, and one frame says where to look (the state holds the count).
         let mut world = State::default();
         world.channels.insert(uid(10), Channel {
             id: uid(10),
@@ -1709,7 +2015,7 @@ mod tests {
                 match frame {
                     Down::Event { seq, event } => {
                         assert_eq!(seq, 6);
-                        assert_eq!(frames_for(event.clone()).len(), 0);
+                        assert_eq!(frames_for(event.clone()).len(), 1);
                         world.apply(&event);
                         let counts = crate::backend::idea_chat::impl_messages::unread_of(world.clone(), uid(1));
                         assert_eq!(counts.len(), 1);
