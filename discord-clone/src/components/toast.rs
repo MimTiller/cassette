@@ -13,7 +13,7 @@ use runtime_core::accessibility::Role;
 use runtime_core::animation::{AnimProp, AnimatedValue, TweenTo};
 use runtime_core::primitives::portal::ElementSide;
 use runtime_core::{
-    after_ms_detached, component, icon, pressable, reduce_motion, rx, signal, ui, untrack, Element, IntoElement, Ref,
+    after_ms_detached, component, icon, reduce_motion, rx, signal, ui, untrack, Element, Ref,
     Signal, ViewHandle,
 };
 
@@ -176,9 +176,18 @@ fn ToastCard(#[prop(required)] toast: Toast) -> Element {
     let (kind, body) = match toast.note {
         Note::Message { author, place, text, open } => {
             let who = crate::auth::shown_name(&author);
-            let content = vec![
-                crate::avatar_chip::avatar_chip(author.as_str(), theme::ACCENT, AVATAR_PX),
-                ui! {
+            let face = crate::avatar_chip::avatar_chip(author.as_str(), theme::ACCENT, AVATAR_PX);
+            let shown = leave.clone();
+            let body = ui! {
+                pressable(
+                    on_click = move || {
+                        open.run();
+                        shown();
+                    },
+                    style = ToastBody(),
+                    test_id = "toast-open",
+                ) {
+                    face
                     view(style = ToastText()) {
                         view(style = ToastFrom()) {
                             text(style = ToastWho()) { who }
@@ -188,16 +197,8 @@ fn ToastCard(#[prop(required)] toast: Toast) -> Element {
                         }
                         text(style = ToastWords()) { text }
                     }
-                },
-            ];
-            let shown = leave.clone();
-            let body = pressable(content, move || {
-                open.run();
-                shown();
-            })
-            .with_style(ToastBody())
-            .test_id("toast-open")
-            .into_element();
+                }
+            };
             (ToastBoxKind::Message, body)
         }
         Note::Done(text) => (ToastBoxKind::Note, note(CHECK, theme::SUCCESS, text)),

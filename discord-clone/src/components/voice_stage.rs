@@ -17,7 +17,7 @@ use crate::theme;
 use discord_server::voice::VoiceUser;
 use icons_lucide::{MIC, MIC_OFF, PHONE_OFF, SCREEN_SHARE, VIDEO, VIDEO_OFF, VOLUME_2};
 use runtime_core::{
-    component, icon, memo, pressable, rx, switch, ui, AlignItems, Element, FlexDirection, FlexWrap, FontWeight, IntoElement,
+    component, icon, memo, rx, switch, ui, AlignItems, Element, FlexDirection, FlexWrap, FontWeight,
     JustifyContent, Memo, Overflow, Position, Signal, StyleRules,
 };
 
@@ -190,10 +190,11 @@ fn TileButton(
     #[prop(static)] label: &'static str,
     #[prop(static)] on_press: Press,
 ) -> Element {
-    pressable(vec![ui! { text(style = TileButtonText()) { label } }], move || on_press.run())
-        .with_style(TileButtonBox())
-        .test_id(test_id)
-        .into_element()
+    ui! {
+        pressable(on_click = move || on_press.run(), style = TileButtonBox(), test_id = test_id) {
+            text(style = TileButtonText()) { label }
+        }
+    }
 }
 
 #[component]

@@ -11,7 +11,7 @@ use crate::text_button::{ButtonKind, TextButton};
 use crate::theme;
 use super::*;
 use runtime_core::accessibility::{AccessibilityTraits, Role};
-use runtime_core::{component, pressable, rx, IntoElement, KeyboardKind};
+use runtime_core::{component, rx, KeyboardKind};
 
 /// Which form the login card shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,13 +91,18 @@ fn LoginTab(
     let hovered = signal(false);
     let is_open = move || open.get() == form;
     let tone = rx!(if is_open() || hovered.get() { LoginTabNameTone::Lit } else { LoginTabNameTone::Rest });
-    pressable(vec![ui! { text(style = LoginTabName().tone(tone)) { label } }], move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(LoginTabBox().open(rx!(if is_open() { LoginTabBoxOpen::Yes } else { LoginTabBoxOpen::No })))
-        .test_id(test_id)
-        .a11y_role(Role::Tab)
-        .a11y_state(move || if is_open() { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() })
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = LoginTabBox().open(rx!(if is_open() { LoginTabBoxOpen::Yes } else { LoginTabBoxOpen::No })),
+            test_id = test_id,
+            a11y_role = Role::Tab,
+            a11y_state = move || if is_open() { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() },
+        ) {
+            text(style = LoginTabName().tone(tone)) { label }
+        }
+    }
 }
 
 /// Decoration for the login canvas: a cassette-motif outline (a rounded

@@ -1,7 +1,7 @@
 //! `FileCard`: a file that came with a message, by name and kind. A press opens
 //! it.
 
-use runtime_core::{component, icon, pressable, ui, Element, FlexDirection, IntoElement, StyleRules, Tokenized};
+use runtime_core::{component, ui, Element, FlexDirection, StyleRules, Tokenized};
 
 use crate::icon_button::Press;
 use crate::style_helpers::px;
@@ -14,9 +14,9 @@ pub fn FileCard(
     #[prop(static)] kind: String,
     #[prop(static)] on_press: Press,
 ) -> Element {
-    let content = vec![
-        icon(icons_lucide::FILE).color(|| theme::live(theme::TEXT_LINK)).size(22.0).into_element(),
-        ui! {
+    ui! {
+        pressable(on_click = move || on_press.run(), style = styles::FileCard(), test_id = "file-chip") {
+            icon(data = icons_lucide::FILE, color = || theme::live(theme::TEXT_LINK), size = 22.0)
             view(style = StyleRules {
                 flex_direction: Some(FlexDirection::Column),
                 flex_shrink: Some(Tokenized::Literal(1.0)),
@@ -26,10 +26,6 @@ pub fn FileCard(
                 text(style = FileText()) { name }
                 text(style = FileText().part(FileTextPart::Note)) { kind }
             }
-        },
-    ];
-    pressable(content, move || on_press.run())
-        .with_style(styles::FileCard())
-        .test_id("file-chip")
-        .into_element()
+        }
+    }
 }

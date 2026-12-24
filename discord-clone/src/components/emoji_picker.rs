@@ -19,7 +19,7 @@ use icons_lucide::{
 use runtime_core::primitives::flat_list::{ItemSize, VirtualizerHandle};
 use runtime_core::primitives::portal::ElementSide;
 use runtime_core::{
-    component, memo, pressable, rx, signal, ui, Element, FlexDirection, IconData, IntoElement, Ref, Signal, StyleRules,
+    component, memo, rx, signal, ui, Element, FlexDirection, IconData, Ref, Signal, StyleRules,
 };
 use runtime_vocabulary::builders::virtualizer;
 
@@ -394,17 +394,22 @@ fn EmojiCell(
 ) -> Element {
     let test_id = if emoji.is_custom() { "custom-emoji-cell" } else { "emoji-cell" };
     let (face, name, under) = (emoji.face(FACE_PX), format!(":{}:", emoji.name()), emoji.clone());
-    pressable(vec![face], move || on_pick(&emoji))
-        .preserves_focus(true)
-        .on_hover(move |over| {
-            if over {
-                pointed.set(Some(under.clone()));
-            }
-        })
-        .with_style(EmojiCellBox().marked(if marked { EmojiCellBoxMarked::Yes } else { EmojiCellBoxMarked::No }))
-        .a11y_label(name)
-        .test_id(test_id)
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_pick(&emoji),
+            preserves_focus = true,
+            on_hover = move |over| {
+                if over {
+                    pointed.set(Some(under.clone()));
+                }
+            },
+            style = EmojiCellBox().marked(if marked { EmojiCellBoxMarked::Yes } else { EmojiCellBoxMarked::No }),
+            a11y_label = name,
+            test_id = test_id,
+        ) {
+            face
+        }
+    }
 }
 
 thread_local! {

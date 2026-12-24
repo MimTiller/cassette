@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::{
-    component, icon, memo, pressable, rx, signal, ui, Color, Element, IconData, IntoElement, Memo, Signal, StyleRules,
+    component, memo, rx, signal, ui, Color, Element, IconData, Memo, Signal, StyleRules,
     Tokenized,
 };
 
@@ -54,13 +54,18 @@ pub fn ChoiceChip(
     let hovered = signal(false);
     let fill = rx!(look(chosen, hovered, ChipBoxFill::Chosen, ChipBoxFill::Lit, ChipBoxFill::Rest));
     let tone = rx!(if chosen.get() { ChipLabelTone::Chosen } else { ChipLabelTone::Rest });
-    pressable(vec![ui! { text(style = ChipLabel().tone(tone)) { label } }], move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(ChipBox().fill(fill))
-        .test_id(test_id)
-        .a11y_role(role)
-        .a11y_state(move || checked(chosen.get()))
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = ChipBox().fill(fill),
+            test_id = test_id,
+            a11y_role = role,
+            a11y_state = move || checked(chosen.get()),
+        ) {
+            text(style = ChipLabel().tone(tone)) { label }
+        }
+    }
 }
 
 /// An option called `label`, with `about` under it.
@@ -78,22 +83,22 @@ pub fn ChoiceCard(
     let fill = rx!(look(chosen, hovered, ChoiceBoxFill::Chosen, ChoiceBoxFill::Lit, ChoiceBoxFill::Rest));
     let tone = rx!(if chosen.get() { ChoiceNameTone::Chosen } else { ChoiceNameTone::Rest });
     let tint = move || theme::live(if chosen.get() { theme::TEXT_STRONG } else { theme::TEXT_MUTED });
-    let content = vec![
-        icon(glyph).color(tint).size(GLYPH_PX).into_element(),
-        ui! {
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = ChoiceBox().fill(fill),
+            test_id = test_id,
+            a11y_role = Role::RadioButton,
+            a11y_state = move || checked(chosen.get()),
+        ) {
+            icon(data = glyph, color = tint, size = GLYPH_PX)
             view(style = ChoiceText()) {
                 text(style = ChoiceName().tone(tone)) { label }
                 text(style = ChoiceAbout()) { about }
             }
-        },
-    ];
-    pressable(content, move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(ChoiceBox().fill(fill))
-        .test_id(test_id)
-        .a11y_role(Role::RadioButton)
-        .a11y_state(move || checked(chosen.get()))
-        .into_element()
+        }
+    }
 }
 
 /// An option called `label` on a line of its own.
@@ -109,23 +114,23 @@ pub fn ChoiceLine(
     let fill = rx!(look(chosen, hovered, ChoiceLineBoxFill::Chosen, ChoiceLineBoxFill::Lit, ChoiceLineBoxFill::Rest));
     let ring = rx!(if chosen.get() { ChoiceRingPicked::Yes } else { ChoiceRingPicked::No });
     let tone = rx!(if chosen.get() { ChoiceLineNameTone::Chosen } else { ChoiceLineNameTone::Rest });
-    let content = vec![
-        ui! {
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = ChoiceLineBox().fill(fill),
+            test_id = test_id,
+            a11y_role = Role::RadioButton,
+            a11y_state = move || checked(chosen.get()),
+        ) {
             view(style = ChoiceRing().picked(ring)) {
                 if chosen.get() {
                     view(style = ChoiceDot(), test_id = "choice-dot") {}
                 }
             }
-        },
-        ui! { text(style = ChoiceLineName().tone(tone)) { label } },
-    ];
-    pressable(content, move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(ChoiceLineBox().fill(fill))
-        .test_id(test_id)
-        .a11y_role(Role::RadioButton)
-        .a11y_state(move || checked(chosen.get()))
-        .into_element()
+            text(style = ChoiceLineName().tone(tone)) { label }
+        }
+    }
 }
 
 /// One of `options` (what it is called, and its value), as lines under each
@@ -168,17 +173,19 @@ pub fn ChoicePicture(
     } else {
         ChoicePictureNameTone::Rest
     });
-    let content = vec![
-        ui! { view(style = ChoiceFrame().edge(edge)) { children } },
-        ui! { text(style = ChoicePictureName().tone(tone)) { label } },
-    ];
-    pressable(content, move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(ChoicePictureBox())
-        .test_id(test_id)
-        .a11y_role(Role::RadioButton)
-        .a11y_state(move || checked(chosen.get()))
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = ChoicePictureBox(),
+            test_id = test_id,
+            a11y_role = Role::RadioButton,
+            a11y_state = move || checked(chosen.get()),
+        ) {
+            view(style = ChoiceFrame().edge(edge)) { children }
+            text(style = ChoicePictureName().tone(tone)) { label }
+        }
+    }
 }
 
 /// A colour to pick; the pointer brings up what it is called.
@@ -193,16 +200,19 @@ pub fn ChoiceColor(
     let chosen = memo(move || chosen.get());
     let hovered = signal(false);
     let edge = rx!(look(chosen, hovered, ColorFrameEdge::Chosen, ColorFrameEdge::Lit, ColorFrameEdge::Rest));
-    let fill = ui! {
-        view(style = StyleRules { flex_grow: Some(grow(1.0)), background: Some(color), ..rounded(COLOR_RADIUS) }) {}
-    };
-    let button = pressable(vec![fill], move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(ColorFrame().edge(edge))
-        .test_id(test_id)
-        .a11y_label(label)
-        .a11y_role(Role::RadioButton)
-        .a11y_state(move || checked(chosen.get()))
-        .into_element();
-    ui! { Tooltip(label = label) { button } }
+    ui! {
+        Tooltip(label = label) {
+            pressable(
+                on_click = move || on_press.run(),
+                on_hover = move |over| hovered.set(over),
+                style = ColorFrame().edge(edge),
+                test_id = test_id,
+                a11y_label = label,
+                a11y_role = Role::RadioButton,
+                a11y_state = move || checked(chosen.get()),
+            ) {
+                view(style = StyleRules { flex_grow: Some(grow(1.0)), background: Some(color), ..rounded(COLOR_RADIUS) }) {}
+            }
+        }
+    }
 }

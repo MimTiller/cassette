@@ -9,7 +9,7 @@ use discord_server::server_roles::{CustomRole, RolesSnapshot};
 use icons_lucide::{ARROW_DOWN, ARROW_UP, CHEVRON_DOWN, CHEVRON_RIGHT, TRASH_2};
 use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::{
-    component, icon, memo, pressable, rx, signal, ui, untrack, Element, IntoElement, Memo, Signal, StyleRules,
+    component, memo, rx, signal, ui, untrack, Element, Memo, Signal, StyleRules,
 };
 
 use crate::backend::Permissions;
@@ -379,22 +379,19 @@ fn RoleLine(#[prop(required)] page: Page, #[prop(required)] which: Selected) -> 
         Selected::Everyone => "@everyone".to_string(),
         Selected::Role(_) => edit.stored.with(|role| role.name.clone()),
     };
-    let content = vec![
-        icon(CHEVRON_RIGHT)
-            .data(move || if chosen.get() { CHEVRON_DOWN } else { CHEVRON_RIGHT })
-            .color(|| theme::live(theme::TEXT_MUTED))
-            .size(ARROW_PX)
-            .into_element(),
-        ui! { view(style = dot) {} },
-        ui! { text(style = said) { name } },
-    ];
-    let opener = pressable(content, move || {
-        page.open.update(|open| if *open == Some(which) { None } else { Some(which) });
-    })
-    .with_style(RoleOpener())
-    .test_id("role-line")
-    .a11y_state(move || if chosen.get() { AccessibilityTraits::EXPANDED } else { AccessibilityTraits::COLLAPSED })
-    .into_element();
+    let opener = ui! {
+        pressable(
+            on_click = move || page.open.update(|open| if *open == Some(which) { None } else { Some(which) }),
+            style = RoleOpener(),
+            test_id = "role-line",
+            a11y_state = move || if chosen.get() { AccessibilityTraits::EXPANDED } else { AccessibilityTraits::COLLAPSED },
+        ) {
+            icon(data = CHEVRON_RIGHT, color = || theme::live(theme::TEXT_MUTED), size = ARROW_PX)
+                .data(move || if chosen.get() { CHEVRON_DOWN } else { CHEVRON_RIGHT })
+            view(style = dot) {}
+            text(style = said) { name }
+        }
+    };
     ui! {
         view(style = RoleBox()) {
             view(style = RoleHead().fill(fill)) {

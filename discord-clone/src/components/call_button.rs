@@ -3,7 +3,7 @@
 //! panel are made of these.
 
 use runtime_core::accessibility::AccessibilityTraits;
-use runtime_core::{component, icon, pressable, rx, signal, ui, Element, IconData, IntoElement};
+use runtime_core::{component, pressable, rx, signal, ui, Element, IconData};
 
 use crate::icon_button::Press;
 use crate::styles::{CallButtonBox, CallButtonBoxBody, CallButtonBoxFill};
@@ -67,11 +67,14 @@ pub fn CallButton(
     };
     let drawing = {
         let (on, lit) = (on.clone(), on.clone());
-        icon(glyph)
+        ui! {
+            icon(
+                data = glyph,
+                color = move || theme::live(tint(control, lit.get())),
+                size = if flat { FLAT_PX } else { ROUND_PX },
+            )
             .data(move || if on.get() { on_glyph } else { glyph })
-            .color(move || theme::live(tint(control, lit.get())))
-            .size(if flat { FLAT_PX } else { ROUND_PX })
-            .into_element()
+        }
     };
     let body = match (flat, control) {
         (true, _) => CallButtonBoxBody::Flat,

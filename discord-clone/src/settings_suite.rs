@@ -30,7 +30,7 @@ use std::rc::Rc;
 use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::primitives::portal::ElementSide;
 use runtime_core::{
-    component, icon, memo, pressable, rx, signal, ui, AlignItems, Element, FlexDirection, IntoElement,
+    component, memo, rx, signal, ui, AlignItems, Element, FlexDirection,
     JustifyContent, Ref, ScrollViewHandle, Signal, StyleRules,
 };
 
@@ -198,17 +198,17 @@ fn DevicePicker(
         open.set(false);
     };
     let arrow = move || if open.get() { icons_lucide::CHEVRON_UP } else { icons_lucide::CHEVRON_DOWN };
-    let shown = pressable(
-        vec![
-            ui! { text(style = SelectText()) { move || chosen.get().1 } },
-            icon(icons_lucide::CHEVRON_DOWN).data(arrow).color(|| theme::live(theme::TEXT_MUTED)).size(16.0).into_element(),
-        ],
-        move || open.update(|open| !open),
-    )
-    .with_style(SelectBox())
-    .test_id(test_id)
-    .a11y_state(move || if open.get() { AccessibilityTraits::EXPANDED } else { AccessibilityTraits::COLLAPSED })
-    .into_element();
+    let shown = ui! {
+        pressable(
+            on_click = move || open.update(|open| !open),
+            style = SelectBox(),
+            test_id = test_id,
+            a11y_state = move || if open.get() { AccessibilityTraits::EXPANDED } else { AccessibilityTraits::COLLAPSED },
+        ) {
+            text(style = SelectText()) { move || chosen.get().1 }
+            icon(data = icons_lucide::CHEVRON_DOWN, color = || theme::live(theme::TEXT_MUTED), size = 16.0).data(arrow)
+        }
+    };
     let choices = ui! {
         view(style = ChoiceLines()) {
             shown
@@ -570,12 +570,17 @@ pub(crate) fn settings_layout(nav: Vec<Element>, panel: Element, close: Option<R
 fn close_ring(on_press: impl Fn() + 'static) -> Element {
     let hovered = signal(false);
     let color = move || theme::live(if hovered.get() { theme::TEXT_STRONG } else { theme::TEXT_MUTED });
-    pressable(vec![icon(icons_lucide::X).color(color).size(18.0).into_element()], on_press)
-        .on_hover(move |on| hovered.set(on))
-        .with_style(crate::styles::CloseRing())
-        .test_id("settings-close")
-        .a11y_label("Close Settings")
-        .into_element()
+    ui! {
+        pressable(
+            on_click = on_press,
+            on_hover = move |on| hovered.set(on),
+            style = crate::styles::CloseRing(),
+            test_id = "settings-close",
+            a11y_label = "Close Settings",
+        ) {
+            icon(data = icons_lucide::X, color = color, size = 18.0)
+        }
+    }
 }
 
 /// Shows the section `index` of a settings screen; on a phone it takes the
@@ -622,16 +627,33 @@ pub(crate) fn NavRow(
         NavNameTone::Rest
     });
     let tall = rx!(if crate::app::mobile::is_phone() { NavLineTall::Yes } else { NavLineTall::No });
-    let line = pressable(vec![ui! { text(style = NavName().tone(tone)) { label } }], move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(NavLine().fill(fill).tall(tall))
-        .test_id(test_id);
+    let style = NavLine().fill(fill).tall(tall);
+    let name = ui! { text(style = NavName().tone(tone)) { label } };
+    // The way out opens no section, so it is a plain button and not a tab.
     if danger {
-        return line.into_element();
+        return ui! {
+            pressable(
+                on_click = move || on_press.run(),
+                on_hover = move |over| hovered.set(over),
+                style = style,
+                test_id = test_id,
+            ) {
+                name
+            }
+        };
     }
-    line.a11y_role(Role::Tab)
-        .a11y_state(move || if chosen.get() { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() })
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = style,
+            test_id = test_id,
+            a11y_role = Role::Tab,
+            a11y_state = move || if chosen.get() { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() },
+        ) {
+            name
+        }
+    }
 }
 
 #[cfg(test)]

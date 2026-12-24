@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use runtime_core::{component, memo, pressable, signal, ui, Element, IntoElement, ObjectFit, Signal, StyleRules};
+use runtime_core::{component, memo, signal, ui, Element, ObjectFit, Signal, StyleRules};
 
 use crate::avatar_chip::grow;
 use crate::backend::Sticker;
@@ -174,16 +174,21 @@ fn StickerTile(
         StickerTileBoxMarked::No
     });
     let under = sticker.clone();
-    pressable(vec![picture], move || on_pick(sticker.clone()))
-        .preserves_focus(true)
-        .on_hover(move |over| {
-            if over {
-                pointed.set(Some(under.clone()));
-            }
-        })
-        .with_style(StickerTileBox().marked(marked))
-        .test_id("sticker-tile")
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_pick(sticker.clone()),
+            preserves_focus = true,
+            on_hover = move |over| {
+                if over {
+                    pointed.set(Some(under.clone()));
+                }
+            },
+            style = StickerTileBox().marked(marked),
+            test_id = "sticker-tile",
+        ) {
+            picture
+        }
+    }
 }
 
 #[cfg(test)]

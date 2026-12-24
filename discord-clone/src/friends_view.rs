@@ -12,7 +12,7 @@ use std::rc::Rc;
 use icons_lucide::{CHECK, MESSAGE_SQUARE, USERS, X};
 use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::{
-    component, icon, memo, pressable, rx, signal, ui, Element, IntoElement, Memo, Signal, StyleRules,
+    component, icon, memo, rx, signal, ui, Element, Memo, Signal, StyleRules,
 };
 
 use crate::avatar_chip::avatar_chip;
@@ -173,20 +173,20 @@ pub fn FriendsEntry(open: bool, requests: i64, #[prop(static)] on_press: Press) 
         )
     };
     let tint = move || theme::live(if open.get() || hovered.get() { theme::TEXT_STRONG } else { theme::TEXT_MUTED });
-    let content = vec![
-        icon(USERS).color(tint).size(20.0).into_element(),
-        ui! {
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = HomeRow().fill(fill).tall(rx!(if crate::app::mobile::is_phone() { HomeRowTall::Yes } else { HomeRowTall::No })),
+            test_id = "friends-entry",
+        ) {
+            icon(data = USERS, color = tint, size = 20.0)
             view(style = HomeRowTexts()) {
                 text(style = HomeRowName().tone(tone)) { "Friends" }
             }
-        },
-        ui! { CountBadge(count = requests, test_id = "friends-entry-count") },
-    ];
-    pressable(content, move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(HomeRow().fill(fill).tall(rx!(if crate::app::mobile::is_phone() { HomeRowTall::Yes } else { HomeRowTall::No })))
-        .test_id("friends-entry")
-        .into_element()
+            CountBadge(count = requests, test_id = "friends-entry-count")
+        }
+    }
 }
 
 /// What the page needs of the shell.
@@ -260,17 +260,19 @@ fn TabButton(
         (false, false, false) => FriendsTabTextTone::Rest,
         _ => FriendsTabTextTone::Bright,
     });
-    let content = vec![
-        ui! { text(style = FriendsTabText().tone(tone)) { label } },
-        ui! { CountBadge(count = count, test_id = "friends-tab-count") },
-    ];
-    pressable(content, move || open.set(shows))
-        .on_hover(move |over| hovered.set(over))
-        .with_style(FriendsTabBox().fill(fill))
-        .test_id(test_id)
-        .a11y_role(Role::Tab)
-        .a11y_state(move || if open.get() == shows { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() })
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || open.set(shows),
+            on_hover = move |over| hovered.set(over),
+            style = FriendsTabBox().fill(fill),
+            test_id = test_id,
+            a11y_role = Role::Tab,
+            a11y_state = move || if open.get() == shows { AccessibilityTraits::SELECTED } else { AccessibilityTraits::empty() },
+        ) {
+            text(style = FriendsTabText().tone(tone)) { label }
+            CountBadge(count = count, test_id = "friends-tab-count")
+        }
+    }
 }
 
 /// The people of the open tab, with a field that finds one of them.

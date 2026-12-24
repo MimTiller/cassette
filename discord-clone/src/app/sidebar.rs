@@ -11,7 +11,7 @@ use crate::theme;
 use super::*;
 use super::channel_list::ChannelList;
 use icons_lucide::X;
-use runtime_core::{component, memo, pressable, rx, ui, IconData, IntoElement};
+use runtime_core::{component, memo, rx, ui, IconData};
 
 /// The phone drawer's width: the window less the fixed server rail. Pure so
 /// it is testable.
@@ -115,17 +115,17 @@ fn ServerHeader(
     #[prop(required)] open: Signal<bool>,
 ) -> Element {
     let name = memo(move || servers.with(|all| all.iter().find(|s| s.id == server).map(|s| s.name.clone())).unwrap_or_default());
-    let arrow = icon(CHEVRON_DOWN)
-        .data(move || if open.get() { X } else { CHEVRON_DOWN })
-        .color(|| theme::live(theme::INTERACTIVE))
-        .size(18.0);
-    pressable(
-        vec![ui! { text(style = ServerName()) { move || name.get() } }, arrow.into_element()],
-        move || open.set(!open.get()),
-    )
-    .with_style(ServerBar().open(rx!(if open.get() { ServerBarOpen::Yes } else { ServerBarOpen::No })))
-    .test_id("server-header")
-    .into_element()
+    ui! {
+        pressable(
+            on_click = move || open.set(!open.get()),
+            style = ServerBar().open(rx!(if open.get() { ServerBarOpen::Yes } else { ServerBarOpen::No })),
+            test_id = "server-header",
+        ) {
+            text(style = ServerName()) { move || name.get() }
+            icon(data = CHEVRON_DOWN, color = || theme::live(theme::INTERACTIVE), size = 18.0)
+                .data(move || if open.get() { X } else { CHEVRON_DOWN })
+        }
+    }
 }
 
 /// Phones: a search field under the server's name, as Discord has it. A press
@@ -133,12 +133,16 @@ fn ServerHeader(
 #[component]
 fn PhoneSearch() -> Element {
     ui! {
-        if mobile::is_phone() {{
-            let glass = icon(icons_lucide::SEARCH).color(|| theme::live(TEXT_MUTED)).size(16.0).into_element();
-            pressable(vec![glass, ui! { text(style = PhoneSearchText()) { "Search" } }], || mobile::set_search(true))
-                .with_style(PhoneSearchBox())
-                .test_id("phone-search-open")
-        }}
+        if mobile::is_phone() {
+            pressable(
+                on_click = || mobile::set_search(true),
+                style = PhoneSearchBox(),
+                test_id = "phone-search-open",
+            ) {
+                icon(data = icons_lucide::SEARCH, color = || theme::live(TEXT_MUTED), size = 16.0)
+                text(style = PhoneSearchText()) { "Search" }
+            }
+        }
     }
 }
 

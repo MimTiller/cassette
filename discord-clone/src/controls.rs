@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use runtime_core::{
-    after_ms_detached, component, long_press, pressable, rx, signal, ui, Element, IntoElement, KeyEvent, KeyOutcome,
+    after_ms_detached, component, long_press, rx, signal, ui, Element, KeyEvent, KeyOutcome,
     LongPressRecognizer, Position, Signal, StyleRules, TouchEvent, TouchPhase, TouchResponse,
 };
 
@@ -91,11 +91,16 @@ pub fn CloseLayer(#[prop(static)] on_press: Press) -> Element {
             on_press.run();
         }
     };
-    pressable(vec![presses], click)
-        .with_style(fill())
-        .a11y_label("Dismiss")
-        .on_focus(move |on| focused.set(on))
-        .into_element()
+    ui! {
+        pressable(
+            on_click = click,
+            style = fill(),
+            a11y_label = "Dismiss",
+            on_focus = move |on| focused.set(on),
+        ) {
+            presses
+        }
+    }
 }
 
 /// The longest that a browser takes from the end of a finger's press to its click.
@@ -118,13 +123,7 @@ pub fn ClickLayer() -> Element {
     CLICK_DUE.set(Some(due));
     ui! {
         if due.get() {
-            {
-                pressable(Vec::new(), move || due.set(false))
-                    .with_style(fill())
-                    .preserves_focus(true)
-                    .a11y_hidden(true)
-                    .into_element()
-            }
+            pressable(on_click = move || due.set(false), style = fill(), preserves_focus = true, a11y_hidden = true) {}
         }
     }
 }

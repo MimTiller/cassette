@@ -8,7 +8,7 @@
 
 use runtime_core::primitives::overlay::BackdropMode;
 use runtime_core::primitives::portal::{AnchorTarget, ElementAlign, ElementSide};
-use runtime_core::{component, fragment, signal, ui, view, Element, IntoElement, Ref, ViewHandle};
+use runtime_core::{component, fragment, signal, ui, Element, Ref, ViewHandle};
 
 use crate::styles::{TooltipArrow, TooltipArrowEdge, TooltipBubble, TooltipLabel};
 
@@ -28,7 +28,9 @@ pub fn Tooltip(
 ) -> Element {
     let hovered = signal(false);
     let trigger: Ref<ViewHandle> = Ref::new();
-    let anchor = view(children).bind(trigger).on_hover(move |over| hovered.set(over)).into_element();
+    let anchor = ui! {
+        view(bind = trigger, on_hover = move |over| hovered.set(over)) { children }
+    };
     let named = label.clone();
     let shown = move || hovered.get() && !named.get().is_empty();
     let bubble = ui! {

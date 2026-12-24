@@ -29,8 +29,8 @@ use discord_server::dms::DmParticipant;
 use runtime_core::accessibility::Role;
 use runtime_core::primitives::portal::ElementSide;
 use runtime_core::{
-    AlignItems, Element, FlexDirection, IntoElement, JustifyContent, Memo, Overflow, Position, Ref, Signal,
-    StyleRules, TextAreaHandle, Tokenized, ViewHandle, component, fragment, icon, memo, pressable, rx, signal, switch,
+    AlignItems, Element, FlexDirection, JustifyContent, Memo, Overflow, Position, Ref, Signal,
+    StyleRules, TextAreaHandle, Tokenized, ViewHandle, component, fragment, icon, memo, rx, signal, switch,
     ui,
 };
 
@@ -1021,16 +1021,20 @@ fn DmTitle(#[prop(required)] dm: Dm, #[prop(required)] people: People, #[prop(re
         }
     };
     if is_group {
-        let pencil = ui! {
-            if hovered.get() || crate::app::mobile::is_phone() {
-                icon(icons_lucide::PENCIL).color(|| theme::live(theme::TEXT_MUTED)).size(14.0)
+        return ui! {
+            pressable(
+                on_click = move || (rename)(id, &name),
+                style = DmNameButton(),
+                test_id = "group-rename",
+                on_hover = move |over| hovered.set(over),
+            ) {
+                face
+                title
+                if hovered.get() || crate::app::mobile::is_phone() {
+                    icon(data = icons_lucide::PENCIL, color = || theme::live(theme::TEXT_MUTED), size = 14.0)
+                }
             }
         };
-        return pressable(vec![face, title, pencil], move || (rename)(id, &name))
-            .with_style(DmNameButton())
-            .test_id("group-rename")
-            .on_hover(move |over| hovered.set(over))
-            .into_element();
     }
     let Some(user_id) = person else { return title };
     let name: Ref<ViewHandle> = Ref::new();

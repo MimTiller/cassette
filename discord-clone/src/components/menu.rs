@@ -6,7 +6,7 @@
 //! something away.
 
 use runtime_core::accessibility::Role;
-use runtime_core::{component, icon, memo, pressable, rx, signal, ui, Element, IconData, IntoElement};
+use runtime_core::{component, memo, rx, signal, ui, Element, IconData};
 
 use crate::icon_button::Press;
 use crate::styles::{MenuHint, MenuHintTone, MenuLabel, MenuLabelTone, MenuRow, MenuRowFill};
@@ -47,32 +47,34 @@ pub fn MenuItem(
     });
     let hint_tone = rx!(if hovered.get() { MenuHintTone::Lit } else { MenuHintTone::Rest });
 
-    let mut content = children;
-    content.push(ui! {
-        view(style = crate::styles::MenuText()) {
-            text(style = MenuLabel().tone(tone)) { label }
-            if let Some(hint) = hint {
-                text(style = MenuHint().tone(hint_tone)) { hint }
+    let color = move || {
+        theme::live(if hovered.get() {
+            theme::TEXT_ON_ACCENT
+        } else if danger {
+            theme::DANGER
+        } else {
+            theme::INTERACTIVE
+        })
+    };
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |on| over.set(on),
+            disabled = move || off.get(),
+            style = MenuRow().fill(fill),
+            test_id = test_id,
+            a11y_role = Role::MenuItem,
+        ) {
+            children
+            view(style = crate::styles::MenuText()) {
+                text(style = MenuLabel().tone(tone)) { label }
+                if let Some(hint) = hint {
+                    text(style = MenuHint().tone(hint_tone)) { hint }
+                }
+            }
+            if let Some(glyph) = glyph {
+                icon(data = glyph, color = color, size = GLYPH_PX)
             }
         }
-    });
-    if let Some(glyph) = glyph {
-        let color = move || {
-            theme::live(if hovered.get() {
-                theme::TEXT_ON_ACCENT
-            } else if danger {
-                theme::DANGER
-            } else {
-                theme::INTERACTIVE
-            })
-        };
-        content.push(icon(glyph).color(color).size(GLYPH_PX).into_element());
     }
-    pressable(content, move || on_press.run())
-        .on_hover(move |on| over.set(on))
-        .disabled(move || off.get())
-        .with_style(MenuRow().fill(fill))
-        .test_id(test_id)
-        .a11y_role(Role::MenuItem)
-        .into_element()
 }

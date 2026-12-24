@@ -8,7 +8,6 @@ use crate::styles::{SearchHit, SearchHitText, SearchHitTextPart};
 use crate::text_button::{ButtonKind, ButtonSize, TextButton};
 use crate::theme;
 use crate::backend::SearchPage;
-use runtime_core::{pressable, IntoElement};
 use super::*;
 
 // Only the filters idea-chat's search answers: `mentions:`, `has:`, `pinned:`
@@ -41,15 +40,20 @@ fn search_result_row(hit: &discord_server::search::SearchHit, on_jump: Rc<dyn Fn
         body = "(attachment)".to_string();
     }
     let meta = format!("#{}  ·  {}", hit.channel_name, super::time_fmt::format_full_when(hit.created_at / 1000));
-    let lines = [(SearchHitTextPart::Place, meta), (SearchHitTextPart::Author, author), (SearchHitTextPart::Body, body)];
-    let content = lines.into_iter().map(|(part, line)| ui! { text(style = SearchHitText().part(part)) { line } }).collect();
-    pressable(content, move || {
-        jump(cid, mid);
-        results.set(None);
-    })
-    .with_style(SearchHit())
-    .test_id("search-hit")
-    .into_element()
+    ui! {
+        pressable(
+            on_click = move || {
+                jump(cid, mid);
+                results.set(None);
+            },
+            style = SearchHit(),
+            test_id = "search-hit",
+        ) {
+            text(style = SearchHitText().part(SearchHitTextPart::Place)) { meta }
+            text(style = SearchHitText().part(SearchHitTextPart::Author)) { author }
+            text(style = SearchHitText().part(SearchHitTextPart::Body)) { body }
+        }
+    }
 }
 
 thread_local! {

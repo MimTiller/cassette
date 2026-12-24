@@ -16,7 +16,7 @@ use super::pinned::Pins;
 use super::*;
 use discord_server::permissions::Permissions;
 use icons_lucide::MESSAGES_SQUARE;
-use runtime_core::{component, pressable, IntoElement};
+use runtime_core::component;
 
 pub(super) struct MessagesParts {
     pub(super) header: Element,
@@ -475,27 +475,29 @@ pub(super) fn build(s: &ShellState) -> MessagesParts {
                 };
                 // The bar goes when the jump is there. Until then it counts on.
                 let jump = on_goal.clone();
-                let to_first = pressable(vec![ui! { text(style = UnreadBarText()) { label } }], move || {
-                    jump(cid, super::jump::Goal::FirstUnread(span));
-                })
-                .with_style(UnreadBarAction().reach(UnreadBarActionReach::Rest))
-                .test_id("unread-bar-jump")
-                .into_element();
-                let mark = pressable(vec![ui! { text(style = UnreadBarText()) { "Mark As Read" } }], move || {
-                    unread_bar_sig.set(None);
-                    // Detached: the mark-read's result isn't read by the
-                    // screen (the badge above already cleared), so the RPC
-                    // must outlive this row's handler.
-                    runtime_core::driver::spawn_detached(async move {
-                        let _ = crate::backend::mark_read(cid, last_id).await;
-                    });
-                })
-                .with_style(UnreadBarAction())
-                .into_element();
                 ui! {
                     view(style = UnreadBar()) {
-                        to_first
-                        mark
+                        pressable(
+                            on_click = move || jump(cid, super::jump::Goal::FirstUnread(span)),
+                            style = UnreadBarAction().reach(UnreadBarActionReach::Rest),
+                            test_id = "unread-bar-jump",
+                        ) {
+                            text(style = UnreadBarText()) { label }
+                        }
+                        pressable(
+                            on_click = move || {
+                                unread_bar_sig.set(None);
+                                // Detached: the mark-read's result isn't read by the
+                                // screen (the badge above already cleared), so the RPC
+                                // must outlive this row's handler.
+                                runtime_core::driver::spawn_detached(async move {
+                                    let _ = crate::backend::mark_read(cid, last_id).await;
+                                });
+                            },
+                            style = UnreadBarAction(),
+                        ) {
+                            text(style = UnreadBarText()) { "Mark As Read" }
+                        }
                     }
                 }
             },

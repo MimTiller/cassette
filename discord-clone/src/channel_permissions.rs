@@ -13,7 +13,7 @@ use discord_server::permissions::{Overwrite, Permissions, Rank, Target};
 use discord_server::server_roles::CustomRole;
 use icons_lucide::{CHECK, SLASH, X};
 use runtime_core::accessibility::{AccessibilityTraits, Role};
-use runtime_core::{component, icon, memo, pressable, rx, signal, ui, Element, IconData, IntoElement, Memo, Signal};
+use runtime_core::{component, memo, rx, signal, ui, Element, IconData, Memo, Signal};
 
 use crate::app::mobile;
 use crate::choice::ChoiceChip;
@@ -364,19 +364,25 @@ fn PermissionLine(
                     };
                     let fill = rx!(if chosen.get() { stands_for.fill() } else { RuleButtonFill::Rest });
                     let tall = rx!(if mobile::is_phone() { RuleButtonTall::Yes } else { RuleButtonTall::No });
-                    let face = pressable(vec![icon(glyph).color(tint).size(GLYPH_PX).into_element()], move || {
-                        if !chosen.get() {
-                            on_pick(stands_for);
+                    ui! {
+                        Tooltip(label = label) {
+                            pressable(
+                                on_click = move || {
+                                    if !chosen.get() {
+                                        on_pick(stands_for);
+                                    }
+                                },
+                                disabled = move || locked.get(),
+                                style = RuleButton().fill(fill).tall(tall),
+                                test_id = test_id,
+                                a11y_label = label,
+                                a11y_role = Role::RadioButton,
+                                a11y_state = move || if chosen.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() },
+                            ) {
+                                icon(data = glyph, color = tint, size = GLYPH_PX)
+                            }
                         }
-                    })
-                    .disabled(move || locked.get())
-                    .with_style(RuleButton().fill(fill).tall(tall))
-                    .test_id(test_id)
-                    .a11y_label(label)
-                    .a11y_role(Role::RadioButton)
-                    .a11y_state(move || if chosen.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() })
-                    .into_element();
-                    ui! { Tooltip(label = label) { face } }
+                    }
                 }}
             }
             .a11y_role(Role::RadioGroup)

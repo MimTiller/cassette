@@ -8,7 +8,6 @@ use crate::icon_button::{IconButton, IconButtonSize};
 use crate::picture::Picture;
 use super::*;
 use runtime_core::accessibility::AccessibilityTraits;
-use runtime_core::{pressable, IntoElement};
 
 // --- message reactions (mock session-local + live persisted/synced) --------
 // Per-message reaction state shared by BOTH the MOCK and the LIVE (gateway)
@@ -192,13 +191,18 @@ fn reaction_pill(emoji: &str, count: u32, reacted_by_me: bool, key: MessageKey, 
         )
     };
     let reacted = if reacted_by_me { crate::styles::ReactionPillReacted::On } else { crate::styles::ReactionPillReacted::Off };
-    let content = vec![face, ui! { text(style = crate::styles::ReactionCount()) { count.to_string() } }];
     // The pill follows from the server's echo, not from the press.
-    pressable(content, move || request_live_reaction(key, em.clone(), reacted_by_me, picker))
-        .with_style(crate::styles::ReactionPill().reacted(reacted))
-        .a11y_state(move || if reacted_by_me { AccessibilityTraits::PRESSED } else { AccessibilityTraits::UNPRESSED })
-        .test_id("reaction-pill")
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || request_live_reaction(key, em.clone(), reacted_by_me, picker),
+            style = crate::styles::ReactionPill().reacted(reacted),
+            a11y_state = move || if reacted_by_me { AccessibilityTraits::PRESSED } else { AccessibilityTraits::UNPRESSED },
+            test_id = "reaction-pill",
+        ) {
+            face
+            text(style = crate::styles::ReactionCount()) { count.to_string() }
+        }
+    }
 }
 
 /// The add-reaction picker: a full-window overlay (opaque backdrop + centered

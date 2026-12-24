@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use runtime_core::{component, memo, rx, signal, ui, Element, IntoElement, StyleRules};
+use runtime_core::{component, memo, rx, signal, ui, Element, StyleRules};
 
 use crate::app::mobile;
 use crate::backend::CustomTheme;
@@ -42,26 +42,23 @@ pub(crate) fn ThemeImport(
         let theme = CustomTheme { name: theme.name, base: theme.base, colors: theme.colors };
         form.send(store(theme, None), "Theme saved", move |theme| on_saved(theme));
     };
-    let field = runtime_vocabulary::builders::text_area()
-        .value(text)
-        .on_change(move |typed: String| text.set(typed))
-        .placeholder("Paste a copied theme…".to_string())
-        .min_rows(8)
-        .max_rows(12)
-        .style(StyleRules {
-            height: Some(px(BOX_PX)),
-            padding_top: Some(px(BOX_PAD)),
-            padding_bottom: Some(px(BOX_PAD)),
-            ..text_field_style()
-        })
-        .test_id("theme-import-input")
-        .on_handle(|field| {
-            if mobile::takes_caret() {
-                field.focus();
-            }
-        })
-        .build()
-        .into_element();
+    let field = ui! {
+        text_area(
+            value = text,
+            on_change = move |typed: String| text.set(typed),
+            placeholder = "Paste a copied theme…",
+            min_rows = 8,
+            max_rows = 12,
+            style = StyleRules {
+                height: Some(px(BOX_PX)),
+                padding_top: Some(px(BOX_PAD)),
+                padding_bottom: Some(px(BOX_PAD)),
+                ..text_field_style()
+            },
+            test_id = "theme-import-input",
+            autofocus = mobile::takes_caret(),
+        )
+    };
     let fine = memo(move || wrong.with(|why| why.is_empty()) && warnings.with(|all| all.is_empty()));
     let said = ui! {
         if !fine.get() {

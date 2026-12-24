@@ -19,8 +19,7 @@ use crate::settings_suite::settings_card;
 use crate::style_helpers::{px, text_field_style};
 use crate::styles::{LengthNote, LengthNoteTone, ProfileColumns, ProfileForm, SettingsPage};
 use crate::unsaved_bar::UnsavedBar;
-use runtime_core::accessibility::AccessibilityProps;
-use runtime_core::{component, memo, rx, signal, ui, untrack, Element, IntoElement, Signal, StyleRules};
+use runtime_core::{component, memo, rx, signal, ui, untrack, Element, Signal, StyleRules};
 
 const ABOUT_ROWS: u32 = 5;
 const ABOUT_PAD: f32 = 8.0;
@@ -337,22 +336,23 @@ pub fn ProfileSettings() -> Element {
             save = store,
         )
     };
-    let about_field = runtime_vocabulary::builders::text_area()
-        .value(about)
-        .on_change(move |typed: String| about.set(typed))
-        .placeholder("Tell people about yourself")
-        .min_rows(ABOUT_ROWS)
-        .max_rows(ABOUT_ROWS)
-        .style(StyleRules {
-            height: None,
-            padding_top: Some(px(ABOUT_PAD)),
-            padding_bottom: Some(px(ABOUT_PAD)),
-            ..text_field_style()
-        })
-        .a11y(AccessibilityProps { label: Some("About me".into()), ..Default::default() })
-        .test_id("profile-about")
-        .build()
-        .into_element();
+    let about_field = ui! {
+        text_area(
+            value = about,
+            on_change = move |typed: String| about.set(typed),
+            placeholder = "Tell people about yourself",
+            min_rows = ABOUT_ROWS,
+            max_rows = ABOUT_ROWS,
+            style = StyleRules {
+                height: None,
+                padding_top: Some(px(ABOUT_PAD)),
+                padding_bottom: Some(px(ABOUT_PAD)),
+                ..text_field_style()
+            },
+            a11y_label = "About me",
+            test_id = "profile-about",
+        )
+    };
     let length = memo(move || about.with(|about| about.trim().chars().count()));
     let about_part = ui! {
         DialogPart(label = "About me") {

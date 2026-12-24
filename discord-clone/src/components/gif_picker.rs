@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use discord_server::gifs::{Gif, GifPage};
 use runtime_core::{
-    after_ms_detached, component, memo, pressable, rx, signal, ui, Element, IntoElement, Position, ScopeAlive, Signal,
+    after_ms_detached, component, memo, rx, signal, ui, Element, Position, ScopeAlive, Signal,
     StyleRules,
 };
 
@@ -239,15 +239,18 @@ fn GifTile(
     #[prop(required)] on_pick: Rc<dyn Fn(Gif)>,
 ) -> Element {
     let name = if gif.title.is_empty() { "GIF".to_string() } else { gif.title.clone() };
-    let picture = ui! { image(src = gif.preview_url.clone(), alt = name, style = GifTilePicture()) };
-    let tile = pressable(vec![picture], move || on_pick(gif.clone())).with_style(GifTileBox()).test_id("gif-tile").into_element();
+    let preview = gif.preview_url.clone();
     ui! {
         view(style = StyleRules {
             position: Some(Position::Relative),
             width: Some(pct(100.0)),
             aspect_ratio: Some(ratio),
             ..Default::default()
-        }) { tile }
+        }) {
+            pressable(on_click = move || on_pick(gif.clone()), style = GifTileBox(), test_id = "gif-tile") {
+                image(src = preview, alt = name, style = GifTilePicture())
+            }
+        }
     }
 }
 

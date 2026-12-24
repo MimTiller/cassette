@@ -2,7 +2,7 @@
 //! people for one that is there.
 
 use runtime_core::accessibility::{AccessibilityTraits, Role};
-use runtime_core::{component, pressable, rx, IntoElement, Memo};
+use runtime_core::{component, rx, Memo};
 
 use super::shell_state::open_direct;
 use super::*;
@@ -229,26 +229,27 @@ fn FriendLine(
     let on = memo(move || picked.get().contains(&id));
     let shown = crate::auth::shown_name(&handle);
     let note = if shown == handle { String::new() } else { handle.clone() };
-    let content = vec![
-        crate::avatar_chip::avatar_chip(&handle, theme::ACCENT, FACE_PX),
-        ui! { text(style = PickName()) { shown.clone() } },
-        ui! { text(style = PickNote()) { note } },
-        ui! {
+    let face = crate::avatar_chip::avatar_chip(&handle, theme::ACCENT, FACE_PX);
+    ui! {
+        pressable(
+            on_click = move || picked.update(|now| toggled(now, id)),
+            disabled = move || !on.get() && room.get() == 0,
+            style = TickLine(),
+            test_id = "picker-friend",
+            a11y_role = Role::Checkbox,
+            a11y_label = shown.clone(),
+            a11y_state = move || if on.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() },
+        ) {
+            face
+            text(style = PickName()) { shown.clone() }
+            text(style = PickNote()) { note }
             view(style = TickBox().on(rx!(if on.get() { TickBoxOn::Yes } else { TickBoxOn::No }))) {
                 if on.get() {
-                    icon(icons_lucide::CHECK).color(|| theme::live(theme::TEXT_ON_ACCENT)).size(TICK_PX)
+                    icon(data = icons_lucide::CHECK, color = || theme::live(theme::TEXT_ON_ACCENT), size = TICK_PX)
                 }
             }
-        },
-    ];
-    pressable(content, move || picked.update(|now| toggled(now, id)))
-        .disabled(move || !on.get() && room.get() == 0)
-        .with_style(TickLine())
-        .test_id("picker-friend")
-        .a11y_role(Role::Checkbox)
-        .a11y_label(shown)
-        .a11y_state(move || if on.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() })
-        .into_element()
+        }
+    }
 }
 
 #[cfg(test)]

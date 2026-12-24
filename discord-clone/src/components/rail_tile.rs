@@ -6,7 +6,7 @@
 //! messages, longer under the pointer, full height for the open one.
 
 use runtime_core::primitives::portal::ElementSide;
-use runtime_core::{component, memo, pressable, rx, ui, Element, IntoElement, Signal};
+use runtime_core::{component, memo, rx, ui, Element, Signal};
 
 use crate::icon_button::Press;
 use crate::styles::{
@@ -49,16 +49,19 @@ pub fn RailTile(
     } else {
         RailPillReach::Hidden
     });
-    let tile = pressable(children, move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(
-            RailTileBox()
+    let tile = ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = RailTileBox()
                 .lit(rx!(if lit.get() { RailTileBoxLit::On } else { RailTileBoxLit::Off }))
                 .fill(rx!(if lit.get() { fill } else { RailTileBoxFill::Rest })),
-        )
-        .test_id(test_id)
-        .a11y_label(label.clone())
-        .into_element();
+            test_id = test_id,
+            a11y_label = label.clone(),
+        ) {
+            children
+        }
+    };
     let count = badge.clone();
     ui! {
         view(style = RailSlot()) {

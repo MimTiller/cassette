@@ -19,7 +19,7 @@ use crate::styles::{
 use crate::theme;
 use runtime_core::accessibility::{AccessibilityTraits, Role};
 use runtime_core::{
-    component, icon, memo, pressable, rx, signal, ui, AlignItems, Element, FlexDirection, FlexWrap, IntoElement,
+    component, icon, memo, rx, signal, ui, AlignItems, Element, FlexDirection, FlexWrap,
     JustifyContent, Memo, ObjectFit, PointerEvents, Position, ScopeAlive, Signal, StyleRules,
 };
 use std::cell::{Cell, RefCell};
@@ -174,8 +174,15 @@ fn ChoiceTile(
             svg_data_url(svg)
         }
     };
-    let content = vec![
-        ui! {
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            style = PictureChoice().fill(fill).wide(width),
+            test_id = test_id,
+            a11y_role = Role::RadioButton,
+            a11y_state = move || if chosen.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() },
+        ) {
             view(style = PictureFrame().wide(frame)) {
                 view(style = PictureGround().shape(shape)) {}
                 if let Some(svg) = art {
@@ -189,16 +196,9 @@ fn ChoiceTile(
                     OwnBanner(picture = picture)
                 }
             }
-        },
-        ui! { text(style = PictureName().tone(tone)) { move || label.get() } },
-    ];
-    pressable(content, move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .with_style(PictureChoice().fill(fill).wide(width))
-        .test_id(test_id)
-        .a11y_role(Role::RadioButton)
-        .a11y_state(move || if chosen.get() { AccessibilityTraits::CHECKED } else { AccessibilityTraits::empty() })
-        .into_element()
+            text(style = PictureName().tone(tone)) { move || label.get() }
+        }
+    }
 }
 
 /// The choices of one kind on their way to the server. They go one at a time:

@@ -10,7 +10,7 @@ use crate::theme;
 use crate::tooltip::Tooltip;
 use super::voice_strip::VoiceStrip;
 use super::*;
-use runtime_core::{pressable, rx, IntoElement};
+use runtime_core::rx;
 
 /// The space around the panel and between its two rows.
 const PANEL_PAD: f32 = 6.0;
@@ -89,34 +89,30 @@ pub(super) fn user_panel(s: &ShellState) -> Element {
     let face = switch(crate::mentions::my_username, |username| {
         crate::avatar_chip::avatar_chip(username, theme::ACCENT, 32.0)
     });
-    let tag = pressable(
-        vec![
-            ui! {
-                view(style = StyleRules {
-                    width: Some(px(32.0)),
-                    height: Some(px(32.0)),
-                    position: Some(Position::Relative),
-                    flex_shrink: Some(grow(0.0)),
-                    ..rounded(16.0)
-                }) {
-                    face
-                    dot
-                }
-            },
-            ui! {
-                view(style = text_stack) {
-                    text(style = name_style) { move || shown_name() }
-                    text(style = status_style) { move || user_status.get().name().to_string() }
-                }
-            },
-        ],
-        move || status_menu.set(!status_menu.get()),
-    )
-    .on_hover(move |over| tag_hovered.set(over))
-    .with_style(UserTag().open(rx!(if status_menu.get() { UserTagOpen::On } else { UserTagOpen::Off })))
-    .test_id("user-panel-avatar")
-    .a11y_label("Set status")
-    .into_element();
+    let tag = ui! {
+        pressable(
+            on_click = move || status_menu.set(!status_menu.get()),
+            on_hover = move |over| tag_hovered.set(over),
+            style = UserTag().open(rx!(if status_menu.get() { UserTagOpen::On } else { UserTagOpen::Off })),
+            test_id = "user-panel-avatar",
+            a11y_label = "Set status",
+        ) {
+            view(style = StyleRules {
+                width: Some(px(32.0)),
+                height: Some(px(32.0)),
+                position: Some(Position::Relative),
+                flex_shrink: Some(grow(0.0)),
+                ..rounded(16.0)
+            }) {
+                face
+                dot
+            }
+            view(style = text_stack) {
+                text(style = name_style) { move || shown_name() }
+                text(style = status_style) { move || user_status.get().name().to_string() }
+            }
+        }
+    };
     // A phone's sidebar is the whole window, so the buttons grow to a tap size there.
     let button_size = memo(move || if crate::app::mobile::is_phone() { IconButtonSize::Touch } else { IconButtonSize::Medium });
     // Outside a call they say how the next one starts.

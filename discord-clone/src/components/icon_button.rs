@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use runtime_core::accessibility::AccessibilityTraits;
 use runtime_core::primitives::portal::ElementSide;
-use runtime_core::{component, icon, pressable, rx, signal, ui, Element, IconData, IntoElement};
+use runtime_core::{component, pressable, rx, signal, ui, Element, IconData};
 
 use crate::styles::{IconButtonBox, IconButtonBoxOpen, IconButtonBoxShape, IconButtonBoxSize, IconDrawing};
 use crate::theme;
@@ -121,11 +121,10 @@ pub fn IconButton(
     let glyph_el = match glyph {
         Glyph::Icon(glyph) => {
             let active = active.clone();
-            icon(glyph)
-                .data(move || if active.get() { active_glyph.unwrap_or(glyph) } else { glyph })
-                .color(tint)
-                .size(icon_px(size.get_untracked()))
-                .into_element()
+            ui! {
+                icon(data = glyph, color = tint, size = icon_px(size.get_untracked()))
+                    .data(move || if active.get() { active_glyph.unwrap_or(glyph) } else { glyph })
+            }
         }
         Glyph::Drawing(paint) => ui! { image(src = move || paint(tint().0), alt = "", style = IconDrawing()) },
     };

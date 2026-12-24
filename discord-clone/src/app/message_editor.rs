@@ -1,7 +1,7 @@
 //! Changing a message: the field that stands in the place of its text.
 
 use runtime_core::accessibility::AccessibilityProps;
-use runtime_core::{component, pressable, rx, IntoElement};
+use runtime_core::{component, rx};
 
 use super::message_box::{enter_action, field_style, EnterAction, MAX_ROWS};
 use super::*;
@@ -135,7 +135,9 @@ pub(super) fn MessageEditor(
 /// A word in the line under the field that does what it says.
 #[component]
 fn Word(#[prop(static)] test_id: &'static str, #[prop(static)] word: &'static str, #[prop(static)] on_press: Press) -> Element {
-    pressable(vec![ui! { text(style = MessageEditWord()) { word } }], move || on_press.run())
-        .test_id(test_id)
-        .into_element()
+    ui! {
+        pressable(on_click = move || on_press.run(), test_id = test_id) {
+            text(style = MessageEditWord()) { word }
+        }
+    }
 }

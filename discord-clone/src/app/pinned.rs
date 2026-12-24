@@ -2,7 +2,7 @@
 //! its header, and the messages in a card under that button.
 
 use icons_lucide::{PIN, X};
-use runtime_core::{component, memo, pressable, IntoElement, Memo, ScopeAlive};
+use runtime_core::{component, memo, Memo, ScopeAlive};
 
 use super::*;
 use crate::avatar_chip::avatar_chip;
@@ -256,18 +256,19 @@ fn PinnedLine(
     let who = crate::auth::shown_name(&pin.author_username);
     let when = format_when(pin.created_at / 1000, crate::data::now_secs());
     let body = shown_body(&pin.content);
-    let line = |part, says: String| ui! { text(style = SearchHitText().part(part)) { says } };
-    let head = vec![line(SearchHitTextPart::Author, who), line(SearchHitTextPart::Place, when)];
-    let texts = vec![
-        ui! { view(style = PinWho()) { head } },
-        line(SearchHitTextPart::Body, body),
-    ];
     let face = avatar_chip(&pin.author_username, BUTTON, FACE_PX);
-    let content = vec![face, ui! { view(style = PinTexts()) { texts } }];
-    let message = pressable(content, move || on_press.run()).with_style(PinBody()).test_id("pin-line").into_element();
     ui! {
         view(style = PinLine()) {
-            message
+            pressable(on_click = move || on_press.run(), style = PinBody(), test_id = "pin-line") {
+                face
+                view(style = PinTexts()) {
+                    view(style = PinWho()) {
+                        text(style = SearchHitText().part(SearchHitTextPart::Author)) { who }
+                        text(style = SearchHitText().part(SearchHitTextPart::Place)) { when }
+                    }
+                    text(style = SearchHitText().part(SearchHitTextPart::Body)) { body }
+                }
+            }
             if may_unpin.get() {
                 view(style = PinRemove()) {
                     IconButton(

@@ -4,7 +4,7 @@
 //! under the pointer (a link gets a line under it), one step more while it is
 //! pressed, and a focus ring, Enter and Space from the keyboard.
 
-use runtime_core::{component, pressable, rx, signal, ui, Element, IntoElement};
+use runtime_core::{component, rx, signal, ui, Element};
 
 use crate::icon_button::Press;
 use crate::styles::{ButtonBox, ButtonBoxReach, ButtonLabel, ButtonLabelKind, ButtonLabelLine, ButtonLabelSize};
@@ -49,12 +49,16 @@ pub fn TextButton(
     } else {
         ButtonLabelLine::None
     });
-    let text = ui! { text(style = ButtonLabel().kind(label_kind(kind)).size(label_size(size)).line(line)) { label } };
     let reach = if wide { ButtonBoxReach::Wide } else { ButtonBoxReach::Own };
-    pressable(vec![text], move || on_press.run())
-        .on_hover(move |over| hovered.set(over))
-        .disabled(move || disabled.get())
-        .with_style(ButtonBox().kind(kind).size(size).reach(reach))
-        .test_id(test_id)
-        .into_element()
+    ui! {
+        pressable(
+            on_click = move || on_press.run(),
+            on_hover = move |over| hovered.set(over),
+            disabled = move || disabled.get(),
+            style = ButtonBox().kind(kind).size(size).reach(reach),
+            test_id = test_id,
+        ) {
+            text(style = ButtonLabel().kind(label_kind(kind)).size(label_size(size)).line(line)) { label }
+        }
+    }
 }

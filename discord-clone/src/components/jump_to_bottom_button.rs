@@ -1,7 +1,7 @@
 //! `JumpToBottomButton`: leads back to the newest message. It floats over the
 //! messages' lower right corner while the reader is away from their end.
 
-use runtime_core::{component, icon, pressable, ui, Element, IntoElement, Signal};
+use runtime_core::{component, ui, Element, Signal};
 
 use crate::icon_button::Press;
 use crate::styles::{JumpButton, JumpLabel};
@@ -21,12 +21,10 @@ pub fn JumpToBottomButton(
 }
 
 fn button(on_jump: Press) -> Element {
-    let content = vec![
-        icon(icons_lucide::ARROW_DOWN).color(|| theme::live(theme::TEXT_ON_ACCENT)).size(16.0).into_element(),
-        ui! { text(style = JumpLabel()) { "Jump to bottom" } },
-    ];
-    pressable(content, move || on_jump.run())
-        .with_style(JumpButton())
-        .test_id("jump-to-bottom")
-        .into_element()
+    ui! {
+        pressable(on_click = move || on_jump.run(), style = JumpButton(), test_id = "jump-to-bottom") {
+            icon(data = icons_lucide::ARROW_DOWN, color = || theme::live(theme::TEXT_ON_ACCENT), size = 16.0)
+            text(style = JumpLabel()) { "Jump to bottom" }
+        }
+    }
 }
