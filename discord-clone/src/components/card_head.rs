@@ -68,7 +68,7 @@ fn strip_color(name: &str) -> Tokenized<Color> {
     if let Some(hex) = crate::mentions::name_color(name).filter(|c| !c.is_empty()) {
         return theme::fixed(&hex);
     }
-    const TONES: [&str; 6] = [theme::ACCENT, "#3ba55c", theme::WARNING, theme::DANGER, "#9b59b6", "#1abc9c"];
+    const TONES: [&str; 5] = [theme::ACCENT, theme::SUCCESS, theme::WARNING, theme::DANGER, theme::TEXT_LINK];
     let sum: u32 = name.bytes().map(u32::from).sum();
     col(TONES[(sum % TONES.len() as u32) as usize])
 }
