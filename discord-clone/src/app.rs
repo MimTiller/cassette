@@ -120,6 +120,8 @@ pub(crate) mod pages;
 pub(crate) mod typing;
 mod jump;
 mod unread;
+mod index_shim;
+mod keyboard_layout;
 
 /// The message a jump is highlighting, for the robot suite's hooks (only a
 /// robot build calls it, see `robot_hooks`).
