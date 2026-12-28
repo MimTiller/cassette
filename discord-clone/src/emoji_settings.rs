@@ -1,229 +1,143 @@
-//! The "Emoji" section of Server Settings (with Manage Expressions): upload
-//! an image as a named emoji, rename or delete one, and see how many of the
-//! server's 50 are used.
+//! The page "Emoji" of the server's settings (with Manage Expressions): upload
+//! a picture as an emoji, rename or delete one, and see how many of the
+//! server's 50 are there.
+
+use std::rc::Rc;
 
 use discord_server::server_emoji::{name_ok, MAX_PER_SERVER};
+use runtime_core::{component, memo, signal, ui, Element, ScopeAlive};
+
 use crate::backend::ServerEmoji;
-use file_picker::{FilePicker, MediaKind, PickOutcome, PickRequest};
-use runtime_core::{
-    signal, ui, AlignItems, Element, FlexDirection, FontWeight, ObjectFit, Signal, StyleRules, Tokenized,
-};
+use crate::confirm::Question;
+use crate::dialog::DialogField;
+use crate::expression_row::ExpressionRow;
+use crate::form::{Form, FormFoot};
+use crate::icon_button::Press;
+use crate::picture_part::pick_file;
+use crate::settings_suite::settings_card;
+use crate::style_helpers::section_label;
+use crate::styles::{SettingsNote, SettingsPage};
 
-use crate::controls::{button_view, text_field, ButtonKind};
-use crate::style_helpers::{col, px};
-use crate::theme;
+const FACE_PX: f32 = 32.0;
 
-fn reload(server_id: i64, list: Signal<Vec<ServerEmoji>>, alive: runtime_core::ScopeAlive) {
-    runtime_core::spawn_then_in(&alive, crate::backend::list_server_emoji(server_id), move |result| {
-        if let Ok(l) = result {
-            list.set(l);
-        }
-    });
-}
-
-fn input_style() -> StyleRules {
-    StyleRules {
-        flex_grow: Some(Tokenized::Literal(1.0)),
-        min_width: Some(px(0.0)),
-        ..crate::style_helpers::text_field_style()
+/// What is wrong with the name of an emoji, if anything.
+fn check(name: &str) -> Option<&'static str> {
+    if !name_ok(name) {
+        return Some("A name has 2 to 32 letters, digits or underscores.");
     }
+    if crate::emoji_data::collides_with_builtin(name) {
+        return Some("That name is used by a standard emoji; pick another.");
+    }
+    None
 }
 
-/// One emoji row: the image, a rename draft field, and Rename/Delete buttons.
-fn emoji_row(
-    e: ServerEmoji,
-    sid: i64,
-    list: Signal<Vec<ServerEmoji>>,
-    error: Signal<String>,
-) -> Element {
-    let id = e.id;
-    let draft = signal(e.name.clone());
-    let original = e.name.clone();
-    let al_rows = runtime_core::ScopeAlive::current();
-    let al_rename = al_rows.clone();
-    let rename = move || {
-        let new = draft.get().trim().to_string();
-        if new == original {
+/// Turn a picked picture into the `data:` URL the upload takes. A still one
+/// that is bigger than the 128×128 draw box or over 256 KB is shrunk on the
+/// browser's canvas; an animated one that is over it is refused, since it
+/// would lose its motion there.
+pub(crate) async fn encode(mime: &str, bytes: Vec<u8>) -> Result<String, String> {
+    if !crate::emoji_upload::animated(&bytes) {
+        return crate::emoji_upload::encode_still_resized(bytes, mime).await;
+    }
+    if bytes.len() > crate::emoji_upload::MAX_BYTES {
+        return Err("An animated emoji may have up to 256 KB. Pick a smaller GIF or WebP.".to_string());
+    }
+    crate::emoji_upload::encode_as_is(mime, &bytes)
+}
+
+#[component]
+pub(crate) fn EmojiPage(#[prop(static)] server: i64) -> Element {
+    let list = memo(|| {
+        crate::mentions::revision();
+        crate::custom_emoji::list()
+    });
+    let form = Form::new();
+    let name = signal(String::new());
+    let named = memo(move || name.with(|name| !name.trim().is_empty()));
+    let page = ScopeAlive::current();
+    let upload = Press::from(move || {
+        if form.busy.get() {
             return;
         }
-        if crate::emoji_data::collides_with_builtin(&new) {
-            error.set("That name is used by a standard emoji; pick another.".to_string());
+        let wanted = name.get().trim().to_string();
+        if let Some(why) = check(&wanted) {
+            form.error.set(why.to_string());
             return;
         }
-        let al = al_rename.clone();
-        runtime_core::spawn_then_in(
-            &al.clone(),
-            crate::backend::rename_emoji(id, new),
-            move |result| match result {
-                Ok(_) => {
-                    error.set(String::new());
-                    reload(sid, list, al);
-                }
-                Err(err) => error.set(err),
-            },
-        );
+        form.error.set(String::new());
+        runtime_core::spawn_then_in(&page, pick_file(), move |picked| match picked {
+            Ok(Some((mime, bytes))) => {
+                let sent = async move {
+                    let url = encode(&mime, bytes).await?;
+                    crate::backend::upload_emoji(server, wanted, url).await
+                };
+                form.send(sent, "Emoji added", move |_| {
+                    name.set(String::new());
+                    crate::custom_emoji::load(server);
+                });
+            }
+            Ok(None) => {}
+            Err(why) => form.error.set(why),
+        });
+    });
+    let field = ui! {
+        DialogField(
+            test_id = "emoji-name",
+            label = "Emoji name",
+            value = name,
+            placeholder = "party_cat",
+            takes_caret = false,
+            on_submit = upload.clone(),
+        )
     };
-    let al_delete = al_rows.clone();
-    let delete = move || {
-        let al = al_delete.clone();
-        runtime_core::spawn_then_in(
-            &al.clone(),
-            crate::backend::delete_emoji(id),
-            move |result| match result {
-                Ok(()) => reload(sid, list, al),
-                Err(err) => error.set(err),
-            },
-        );
-    };
-    let img = ui! {
-        image(
-            src = crate::auth::media_url(e.image.clone()),
-            alt = format!(":{}:", e.name),
-            style = StyleRules {
-                width: Some(px(32.0)),
-                height: Some(px(32.0)),
-                flex_shrink: Some(Tokenized::Literal(0.0)),
-                object_fit: Some(ObjectFit::Contain),
-                ..Default::default()
-            },
+    let foot = ui! {
+        FormFoot(
+            test_id = "emoji-upload",
+            form = form,
+            hint = "PNG, JPEG, GIF or WebP, animated or not, up to 256 KB. A still picture may be bigger: it is shrunk.",
+            label = "Upload Image",
+            ready = named,
+            on_press = upload,
         )
     };
     ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(10.0)),
-            padding_top: Some(px(4.0)),
-            padding_bottom: Some(px(4.0)),
-            ..Default::default()
-        }) {
-            { img }
-            { text_field(draft, "name", input_style()) }
-            { button_view("Rename", ButtonKind::Secondary, rename) }
-            { button_view("Delete", ButtonKind::Secondary, delete) }
+        view(style = SettingsPage()) {
+            text(style = SettingsNote()) { "Everybody in the server can write these in their messages, as :name:." }
+            { settings_card(String::new(), vec![field, foot]) }
+            text(style = section_label()) { move || format!("Emoji — {} of {MAX_PER_SERVER}", list.with(Vec::len)) }
+            view {
+                for emoji in list, key = format!("{} {} {}", emoji.id, emoji.name, emoji.image) {
+                    { emoji_row(emoji, server) }
+                }
+            }
         }
     }
 }
 
-pub fn emoji_section(server_id: Option<i64>) -> Element {
-    let Some(sid) = server_id else {
-        return ui! { view {} };
-    };
-    let list: Signal<Vec<ServerEmoji>> = signal(crate::custom_emoji::list());
-    let name = signal(String::new());
-    let error = signal(String::new());
-    let busy = signal(false);
-    // Replies land in this section's signals, so they are anchored to it:
-    // if the section is torn down mid-flight the callback is simply dropped.
-    // Each `move` handler owns its own copy of the token (ScopeAlive is
-    // Clone, not Copy).
-    let alive = runtime_core::ScopeAlive::current();
-    reload(sid, list, alive.clone());
-
-    // Pick an image and upload it under the typed name.
-    let al_upload = alive.clone();
-    let upload = move || {
-        if busy.get() {
+// idealyst-lint-disable-next-line prefer-component -- a loop's row, made from an owned record
+fn emoji_row(emoji: ServerEmoji, server: i64) -> Element {
+    let ServerEmoji { id, name, image, .. } = emoji;
+    let rename: Rc<dyn Fn(Form, String)> = Rc::new(move |form, name| {
+        if let Some(why) = check(&name) {
+            form.error.set(why.to_string());
             return;
         }
-        let n = name.get().trim().to_string();
-        if !name_ok(&n) {
-            error.set("Name it first: 2–32 letters, digits or underscores".to_string());
-            return;
-        }
-        if crate::emoji_data::collides_with_builtin(&n) {
-            error.set("That name is used by a standard emoji; pick another.".to_string());
-            return;
-        }
-        busy.set(true);
-        error.set(String::new());
-        let al = al_upload.clone();
-        // The pick, read, check and upload all happen in the future; the
-        // callback only writes the section's signals. `None` = nothing picked.
-        runtime_core::spawn_then_in(
-            &al.clone(),
-            async move {
-                let file = match FilePicker::new().pick(PickRequest::media(MediaKind::Images)).await {
-                    Ok(PickOutcome::Picked(files)) => files.into_iter().next(),
-                    Ok(_) => None,
-                    Err(e) => return Some(Err(format!("file picker: {e}"))),
-                };
-                let file = file?;
-                let bytes = match file.read_all().await {
-                    Ok(bytes) => bytes,
-                    Err(e) => return Some(Err(format!("could not read the file: {e}"))),
-                };
-                // A still bigger than the 128×128 draw box or the 256 KB cap is
-                // shrunk on the browser's canvas before upload; an animation over
-                // the cap is refused outright so the picker never flattens it.
-                let is_animated = crate::emoji_upload::animated(&bytes);
-                let data_url = if is_animated {
-                    match crate::emoji_upload::encode_as_is(file.mime(), &bytes) {
-                        Ok(url) => url,
-                        Err(msg) =>
-                            if msg.starts_with("emoji images can be at most") {
-                                return Some(Err("An animated emoji over 256 KB isn't accepted — pick a smaller GIF or WebP".to_string()))
-                            } else {
-                                return Some(Err(msg))
-                            },
-                    }
-                } else {
-                    match crate::emoji_upload::encode_still_resized(bytes.to_vec(), file.mime()).await {
-                        Ok(url) => url,
-                        Err(msg) => return Some(Err(msg)),
-                    }
-                };
-                Some(crate::backend::upload_emoji(sid, n, data_url).await.map(|_| ()))
-            },
-            move |outcome| {
-                match outcome {
-                    Some(Ok(())) => {
-                        name.set(String::new());
-                        reload(sid, list, al);
-                    }
-                    Some(Err(msg)) => error.set(msg),
-                    None => {}
-                }
-                busy.set(false);
-            },
-        );
+        form.send(crate::backend::rename_emoji(id, name), "Emoji renamed", move |_| crate::custom_emoji::load(server));
+    });
+    let said = name.clone();
+    let delete = move || {
+        let sure = format!("Delete :{said}:? Messages show its name in its place, and this can't be undone.");
+        let question = Question::new("Delete Emoji", "Deleting…", sure, move || crate::backend::delete_emoji(id));
+        crate::confirm::ask(question.then(move || crate::custom_emoji::load(server)));
     };
-
-    let rows = ui! {
-        match list.get() {
-            items => {{
-                let count = format!("{} of {MAX_PER_SERVER} used", items.len());
-                ui! {
-                    view(style = StyleRules { flex_direction: Some(FlexDirection::Column), ..Default::default() }) {
-                        text(style = StyleRules {
-                            font_size: Some(px(12.0)),
-                            font_weight: Some(FontWeight::Bold),
-                            color: Some(col(theme::TEXT_MUTED)),
-                            margin_bottom: Some(px(4.0)),
-                            ..Default::default()
-                        }) { count }
-                        for e in items.iter(), key = e.id {
-                            { emoji_row(e.clone(), sid, list, error) }
-                        }
-                    }
-                }
-            }},
-        }
-    };
-
     ui! {
-        view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(16.0)), max_width: Some(px(660.0)), ..Default::default() }) {
-            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::TEXT_MUTED)), ..Default::default() }) {
-                "Anyone in the server can use these in messages (:name:) and reactions. PNG, JPEG, GIF, or WebP (animated is fine). Under 256 KB, or a still image is shrunk to fit 128×128.".to_string()
-            }
-            view(style = StyleRules { flex_direction: Some(FlexDirection::Row), gap: Some(px(8.0)), align_items: Some(AlignItems::Center), ..Default::default() }) {
-                { text_field(name, "Emoji name", input_style()) }
-                { button_view("Upload Image", ButtonKind::Primary, upload) }
-            }
-            text(style = StyleRules { font_size: Some(px(12.0)), color: Some(col(theme::DANGER)), ..Default::default() }) {
-                move || error.get()
-            }
-            { rows }
-        }
+        ExpressionRow(
+            test_id = "emoji-row",
+            image = image,
+            size = FACE_PX,
+            name = name,
+            rename = rename,
+            on_delete = delete,
+        )
     }
 }

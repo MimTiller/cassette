@@ -5,10 +5,10 @@
 //! RWND's bits are `discord_server::permissions::Permissions` (the `u64`
 //! wrapper with its `pub const` flags); idea-chat's are `chat_model::perms`'s
 //! `Permission::bit` positions. The two lists differ, so a pair either maps
-//! or has no counterpart: unmapped RWND bits are dropped on write (a role
-//! here can carry no power this server cannot enforce) and never reported on
-//! read (idea-chat's own bits with no RWND flag do not become a flag the UI
-//! would draw).
+//! or has no counterpart. An unmapped RWND bit is dropped on write: a role
+//! here can carry no power this server cannot enforce. An unmapped idea-chat
+//! bit is never reported on read, and [`onto`] keeps it as it is on write: the
+//! UI has no switch for it, so what is saved there says nothing about it.
 //!
 //! | RWND flag | idea-chat `Permission` | note |
 //! | --- | --- | --- |
@@ -18,7 +18,7 @@
 //! | ATTACH_FILES | AttachFile | |
 //! | EMBED_LINKS | EmbedLink | |
 //! | MENTION_EVERYONE | MentionEveryone | |
-//! | MANAGE_MESSAGES (pin/unpin) | ManagePins | idea-chat defines the bit but has no pin endpoint to gate it, so a holder of it sees no pinned control here |
+//! | MANAGE_MESSAGES (pin/unpin) | ManagePins | |
 //! | CREATE_INVITE | ManageInvites | |
 //! | KICK_MEMBERS | ManageMembers | |
 //! | BAN_MEMBERS | BanMembers | |
@@ -33,8 +33,8 @@
 //!
 //! idea-chat permissions with no RWND flag: EditOwnMessage, DeleteOwnMessage,
 //! DeleteOthersMessage, VoiceVideo, VoiceShareScreen, VoiceForceMute, VoiceMoveMember,
-//! ManageChannelRoles (RWND's channel-role setting rides MANAGE_CHANNELS);
-//! they are dropped on write and never reported on read.
+//! ManageChannelRoles (a channel's rules are left to the owner and to
+//! administrators, who hold every permission).
 
 use chat_model::perms::Permission;
 use discord_server::permissions::Permissions;
@@ -77,6 +77,13 @@ pub(crate) fn to_idea(permissions: Permissions) -> u64 {
     })
 }
 
+/// The idea-chat set for something that holds `held` (a role, the baseline,
+/// one side of an overwrite) and is to have `permissions`.
+pub(crate) fn onto(held: u64, permissions: Permissions) -> u64 {
+    let mapped = PAIRS.iter().fold(0u64, |acc, (_, bit)| acc | bit);
+    to_idea(permissions) | (held & !mapped)
+}
+
 /// idea-chat's bitset → RWND's. Unmapped idea-chat bits are never reported:
 /// a power this server has no RWND flag for does not become a flag the UI
 /// would draw.
@@ -110,6 +117,19 @@ mod tests {
         // can actually enforce.
         assert_eq!(to_idea(Permissions::MANAGE_EXPRESSIONS), Permission::ManageExpressions.bit());
         assert!(to_rwnd(Permission::ManageExpressions.bit()).contains(Permissions::MANAGE_EXPRESSIONS));
+    }
+
+    #[test]
+    fn a_write_keeps_the_powers_that_have_no_flag() {
+        // What a new space lets everyone do, in which own-message edits and
+        // deletes, cameras and screen shares have no RWND flag.
+        let held = chat_model::perms::DEFAULT_EVERYONE;
+        let shown = to_rwnd(held);
+        assert_ne!(to_idea(shown), held);
+        assert_eq!(onto(held, shown), held);
+        assert_eq!(onto(held, shown.union(Permissions::CREATE_INVITE)), held | Permission::ManageInvites.bit());
+        assert_eq!(onto(held, shown.minus(Permissions::SEND_MESSAGES)), held & !Permission::SendMessage.bit());
+        assert_eq!(onto(0, shown), to_idea(shown));
     }
 
     #[test]

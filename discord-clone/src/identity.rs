@@ -150,7 +150,7 @@ pub trait AuthProvider {
     /// Log out this device: clear its session.
     fn sign_out_here();
     /// Log out everywhere: revoke every session this account has.
-    fn sign_out_everywhere();
+    async fn sign_out_everywhere() -> Result<(), String>;
 }
 
 /// The username + password provider: the backend's own auth RPCs.
@@ -175,8 +175,8 @@ impl AuthProvider for PasswordAuth {
         PasswordAuth::sign_in(username, password).await
     }
 
-    // The session token is a signature over the user id, not the password,
-    // so the caller stays signed in across the change.
+    // The caller stays signed in: the backend goes on with the session that
+    // the new password starts.
     async fn change_password(current: &str, next: &str) -> Result<(), String> {
         crate::backend::change_password(current.to_string(), next.to_string()).await
             .map(|_| ())
@@ -194,16 +194,8 @@ impl AuthProvider for PasswordAuth {
         });
     }
 
-    fn sign_out_everywhere() {
-        runtime_core::driver::spawn_detached(async move {
-            if crate::backend::logout_everywhere().await.is_ok() {
-                crate::auth::clear_session();
-                #[cfg(target_arch = "wasm32")]
-                if let Some(w) = web_sys::window() {
-                    let _ = w.location().reload();
-                }
-            }
-        });
+    async fn sign_out_everywhere() -> Result<(), String> {
+        crate::backend::logout_everywhere().await.map(|_| ())
     }
 }
 
@@ -341,10 +333,10 @@ pub fn request_logout() {
     }
 }
 
-/// Ask the provider to log this account out on every device.
-pub fn request_logout_everywhere() {
+/// Log this account out on every device, this one included.
+pub async fn sign_out_everywhere() -> Result<(), String> {
     match current_provider() {
-        ProviderKind::Password => PasswordAuth::sign_out_everywhere(),
+        ProviderKind::Password => PasswordAuth::sign_out_everywhere().await,
     }
 }
 

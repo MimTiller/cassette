@@ -27,18 +27,19 @@ pub(crate) fn fit(w0: f32, h0: f32, max: f32) -> (u32, u32) {
 
 /// Whether the bytes look like an animated GIF, WebP, or APNG. A still can be
 /// resized; an animation over the cap is refused over the cap so the client
-/// never flattens it.
+/// never flattens it. Only the head of a file is looked at: the pixels of a big
+/// still can hold any four letters.
 pub(crate) fn animated(bytes: &[u8]) -> bool {
     if bytes.starts_with(b"GIF8") {
         return true;
     }
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12].starts_with(b"WEBP") {
-        let needle = b"ANMF";
-        return bytes.windows(needle.len()).any(|w| w == needle);
+    if bytes.len() > 20 && bytes.starts_with(b"RIFF") && bytes[8..16] == *b"WEBPVP8X" {
+        const ANIMATION: u8 = 0b10;
+        return bytes[20] & ANIMATION != 0;
     }
     if bytes.starts_with(b"\x89PNG") {
-        let needle = b"acTL";
-        return bytes.windows(needle.len()).any(|w| w == needle);
+        let at = |name: &[u8; 4]| bytes.windows(name.len()).position(|w| w == name);
+        return at(b"acTL").is_some_and(|frames| at(b"IDAT").is_none_or(|pixels| frames < pixels));
     }
     false
 }
@@ -179,12 +180,16 @@ mod tests {
         assert!(animated(b"GIF89a\x00\x00\x00\x00"));
         let webp_still = b"RIFF\x10\x00\x00\x00WEBPVP8 \x08\x00\x00\x00\x00\x00\x00\x00";
         assert!(!animated(webp_still));
-        let webp_anim = b"RIFF\x10\x00\x00\x00WEBPVP8X\x08\x00\x00\x00ANIM\x00\x00\x00ANMF";
+        let webp_anim = b"RIFF\x10\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00ANIM";
         assert!(animated(webp_anim));
+        let webp_alpha = b"RIFF\x10\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x10\x00\x00\x00ANMF";
+        assert!(!animated(webp_alpha));
         let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
         assert!(!animated(png));
-        let apng = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00acTL";
+        let apng = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00acTL\x00\x00\x00IDAT";
         assert!(animated(apng));
+        let png_with_the_letters = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00IDAT\x00acTL";
+        assert!(!animated(png_with_the_letters));
     }
 
     #[test]

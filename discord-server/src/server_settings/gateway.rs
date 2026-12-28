@@ -220,7 +220,9 @@ pub enum WsServerMsg {
         #[serde(default)]
         seq: u64,
     },
-    /// The most recent `Message { new: false }` frames for `History`.
+    /// A page of history. `messages` holds its rows (`Message { new: false }`,
+    /// oldest first), so the client draws them at once; it is empty when they
+    /// follow as frames of their own.
     ///
     /// `has_more` is the client's scrollback-exhausted signal: it is `true`
     /// when this page was a full `limit` (more older messages exist, so the
@@ -233,6 +235,8 @@ pub enum WsServerMsg {
     History {
         channel_id: i64,
         has_more: bool,
+        #[serde(default)]
+        messages: Vec<WsServerMsg>,
         #[serde(default)]
         seq: u64,
     },
@@ -268,6 +272,13 @@ pub enum WsServerMsg {
         #[serde(default)]
         seq: u64,
     },
+    /// Everybody who is around when a connection opens, as (user id, status).
+    /// Whoever it leaves out is offline; a `Presence` frame tells each change.
+    WhoIsOnline {
+        people: Vec<(i64, String)>,
+        #[serde(default)]
+        seq: u64,
+    },
     /// The full voice roster of one channel: who is connected to it right
     /// now, whole-list so one frame replaces the client's rows under the
     /// channel. Sent to everyone who can see the channel on every change
@@ -284,6 +295,19 @@ pub enum WsServerMsg {
     /// changes.
     StatusChoice {
         status: String,
+        #[serde(default)]
+        seq: u64,
+    },
+    /// The user read some or all of a channel or a DM, here or on another of
+    /// their devices. Each of their sockets hears it.
+    ChannelRead {
+        channel_id: i64,
+        #[serde(default)]
+        seq: u64,
+    },
+    /// The user changed their notification settings on another of their
+    /// devices: read them again.
+    NotificationSettingsChanged {
         #[serde(default)]
         seq: u64,
     },
@@ -547,6 +571,7 @@ pub async fn message_gateway(
                         .send(WsServerMsg::History {
                             channel_id,
                             has_more,
+                            messages: Vec::new(),
                             seq: next_frame_seq(),
                         })
                         .await;

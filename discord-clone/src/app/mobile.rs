@@ -17,9 +17,10 @@
 use std::cell::Cell;
 
 use runtime_core::Signal;
+use runtime_shared::app_state::PointerKind;
 
 use super::*;
-use crate::theme;
+use crate::icon_button::{IconButton, IconButtonSize};
 
 /// Windows narrower than this (CSS px) get the one-pane phone layout.
 pub(crate) const PHONE_MAX: f32 = 768.0;
@@ -57,6 +58,15 @@ pub(crate) fn is_tablet() -> bool {
 /// Whether the member list is a slide-over (a phone or a tablet) rather than a column beside the chat.
 pub(crate) fn members_overlay() -> bool {
     layout_class() != LayoutClass::Expanded
+}
+
+/// How far from the place it touches a finger hides the screen.
+pub(crate) const FINGER_PX: f32 = 20.0;
+
+/// Whether this device is used with a finger, which has no right button and
+/// cannot hover.
+pub(crate) fn by_touch() -> bool {
+    runtime_shared::app_state::current().primary_pointer == PointerKind::Coarse
 }
 
 /// Which pane a phone shows.
@@ -97,11 +107,6 @@ pub(crate) fn set_search(on: bool) {
     if on {
         show(Pane::Chat);
     }
-}
-
-/// The height of a channel or voice row: taller on a phone, for a thumb.
-pub(crate) fn row_height() -> f32 {
-    if is_phone() { 44.0 } else { 34.0 }
 }
 
 /// True on a phone-width window. Reads `viewport_size()`, so a reactive
@@ -146,6 +151,12 @@ pub(crate) fn settings_hidden(nav: bool) -> bool {
     is_phone() && SETTINGS_NAV.with(|c| c.get()).map(|s| s.get()).unwrap_or(true) != nav
 }
 
+/// Whether a field may take the caret by itself. On a phone that would bring up
+/// the keyboard, over half of the window.
+pub(crate) fn takes_caret() -> bool {
+    !is_phone()
+}
+
 /// The widest a popup or dialog may be: `desktop`, or the window less a
 /// 12px margin each side on a narrower one. Read untracked, at build time.
 pub(crate) fn fit_width(desktop: f32) -> f32 {
@@ -163,70 +174,41 @@ pub(crate) fn media_max_width(desktop: f32) -> f32 {
 
 /// A header's "back" button (a left arrow, as Discord's), running `on_back`; renders nothing off a phone.
 pub(crate) fn back_button(id: &'static str, on_back: fn()) -> Element {
-    switch(is_phone, move |phone: &bool| {
-        if !*phone {
-            return ui! { view(style = StyleRules::default()) {} };
+    ui! {
+        if is_phone() {
+            IconButton(
+                test_id = id,
+                label = "Back",
+                glyph = icons_lucide::ARROW_LEFT,
+                size = IconButtonSize::Touch,
+                side = ElementSide::Below,
+                on_press = on_back,
+            )
         }
-        ui! {
-            view(style = StyleRules {
-                width: Some(px(32.0)),
-                height: Some(px(32.0)),
-                margin_right: Some(px(4.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                flex_shrink: Some(grow(0.0)),
-                ..rounded(6.0)
-            }, test_id = id) {
-                icon(icons_lucide::ARROW_LEFT).color(|| theme::live(TEXT_MUTED)).size(22.0)
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    on_back();
-                }
-                TouchResponse::CONSUMED
-            })
-        }
-    })
+    }
 }
 
 /// Android's Back button and back gesture: back inside the app, not out of it.
 /// Closes what is on top — the shared popup/dialog list Escape closes (the one
 /// list in `popups::entries`, so Back never closes a smaller set), then the
-/// share layers and screens Back-only handles (the share dialog and viewer, the
-/// phone's header search, the DM screen), and on a phone goes from a chat back
-/// to the list; only with none of that open does Back leave the app. No-op off
-/// Android.
+/// screens Back-only handles (the phone's header search, the DM screen), and on
+/// a phone goes from a chat back to the list; only with none of that open does
+/// Back leave the app. No-op off Android.
 pub(super) fn install_back(s: &ShellState) {
     use runtime_shared::system_back::{add_handler, BackOutcome};
     let entries = popups::entries(s);
-    let (share_dialog, share_viewer) = (s.share_dialog_open, s.share_viewer_open);
-    let (settings, dms) = (s.notif_mode, s.live_dm_mode);
+    let dms = s.live_dm_mode;
     let guard = add_handler(move || {
-        // User Settings on a phone with a section open: Back goes back to the
-        // section list first (the step the settings screen's own back button
-        // takes). Checked BEFORE the shared list, which would otherwise close
-        // the whole screen; the list's `notif_mode` entry is the no-section
-        // case below.
-        if settings.get() && is_phone() {
-            let section_open = SETTINGS_NAV.with(|c| c.get()).map(|nav| !nav.get()).unwrap_or(false);
-            if section_open {
-                show_settings_nav(true);
-                return BackOutcome::Consume;
-            }
-        }
         // The one list Escape closes: the open popup, else the open dialog
         // (more-specific popup first).
         if let Some(entry) = entries.iter().find(|e| (e.open)()) {
-            (entry.close)();
-            return BackOutcome::Consume;
-        }
-        // The share layers Back closes but the shared list (and Escape) do not.
-        if share_viewer.get() {
-            share_viewer.set(false);
-            return BackOutcome::Consume;
-        }
-        if share_dialog.get() {
-            share_dialog.set(false);
+            // From a section of the settings a phone goes back to their list
+            // first, as the screen's own back button does.
+            if entry.has_sections && settings_hidden(true) {
+                show_settings_nav(true);
+            } else {
+                (entry.close)();
+            }
             return BackOutcome::Consume;
         }
         if search_open() {

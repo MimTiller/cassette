@@ -122,6 +122,13 @@ pub const ROLES: [(&str, &str); 30] = [
 ];
 const ACCENT_INDEX: usize = 16;
 
+/// The token of [`well`]. It is worked out from the palette, so it is no role
+/// of its own and does not stand in theme files.
+const WELL: &str = "color-bg-well";
+/// The contrast from which muted text counts as readable (WCAG's least for
+/// large text).
+const READABLE: f64 = 3.0;
+
 /// Discord's dark palette (the role constants themselves).
 const DARK: [&str; 30] = [
     BG_PRIMARY, BG_SECONDARY, BG_TERTIARY, BG_FLOATING, BG_INPUT, BG_USER_PANEL, BG_HOVER, BG_SELECTED,
@@ -575,7 +582,7 @@ impl ThemeName {
 /// custom palette when one is installed. `name` is the built-in the surface
 /// falls back to for any role the custom colours do not cover.
 #[derive(Clone)]
-struct Theme {
+pub(crate) struct Theme {
     name: ThemeName,
     accent: Option<String>,
     custom: Option<Vec<String>>,
@@ -589,6 +596,24 @@ impl Theme {
         match self.custom.as_ref().and_then(|c| c.get(i)) {
             Some(v) if !v.is_empty() => v.as_str(),
             _ => self.name.palette()[i],
+        }
+    }
+
+    /// The 30 colours in role order, the user's accent among them.
+    pub(crate) fn colors(&self) -> Vec<String> {
+        (0..ROLES.len()).map(|i| self.value(i).to_string()).collect()
+    }
+
+    pub(crate) fn accent(&self) -> &str {
+        self.value(ACCENT_INDEX)
+    }
+
+    /// The colour of [`well`] in this theme.
+    fn well(&self) -> &str {
+        let of = |role| role_index(role).map_or(role, |i| self.value(i));
+        match crate::theme_io::contrast_ratio(of(TEXT_MUTED), of(BG_TERTIARY)) {
+            Some(ratio) if ratio < READABLE => of(BG_INPUT),
+            _ => of(BG_TERTIARY),
         }
     }
 }
@@ -606,6 +631,7 @@ impl ThemeTokens for Theme {
             out.push(TokenEntry { name, value: TokenValue::Color(Color(self.value(i).into())) });
         }
         out.push(TokenEntry { name: "color-surface-alt", value: TokenValue::Color(Color("transparent".into())) });
+        out.push(TokenEntry { name: WELL, value: TokenValue::Color(Color(self.well().into())) });
         out
     }
 }
@@ -644,6 +670,17 @@ pub fn current_custom() -> Option<Vec<String>> {
     active_theme().downcast_ref::<Theme>().and_then(|t| t.custom.clone())
 }
 
+/// The whole theme the app wears, for [`wear`] to put back after a preview.
+pub(crate) fn worn() -> Theme {
+    let active = runtime_core::untrack(active_theme);
+    active.downcast_ref::<Theme>().cloned().unwrap_or(Theme { name: current(), accent: None, custom: None })
+}
+
+pub(crate) fn wear(theme: Theme) {
+    CURRENT.with(|c| c.set(theme.name));
+    set_theme(theme);
+}
+
 /// Switch themes. The accent goes back to the theme's own and the custom
 /// palette is cleared.
 pub fn set_theme_name(name: ThemeName) {
@@ -665,10 +702,10 @@ pub fn set_accent(accent: &str) {
 /// (`"dark"` or `"light"`) as the built-in fallback for roles the palette
 /// does not cover, and the accent back to the palette's own.
 ///
-/// A palette that is not 30 colours, or a colour that is not a `#rrggbb`
-/// hex, is refused: the call returns false and the current theme is kept.
+/// A palette that is not 30 well-formed colours is refused: the call returns
+/// false and the current theme is kept.
 pub fn set_custom(base: &str, colors: &[String]) -> bool {
-    if colors.len() != ROLES.len() || !colors.iter().all(|c| hex_ok(c)) {
+    if discord_server::custom_themes::palette_ok(colors).is_err() {
         return false;
     }
     let name = base_theme(base);
@@ -687,11 +724,6 @@ fn base_theme(base: &str) -> ThemeName {
     ThemeName::from_key(base).unwrap_or(ThemeName::Dark)
 }
 
-/// A `#rrggbb` hex colour.
-fn hex_ok(value: &str) -> bool {
-    value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// The index a palette's colour list has for role `value`.
 pub fn role_index(value: &str) -> Option<usize> {
     ROLES.iter().position(|(v, _)| v.eq_ignore_ascii_case(value))
@@ -704,6 +736,14 @@ pub fn color(value: &str) -> Tokenized<Color> {
         Some(i) => Tokenized::token(ROLES[i].1, Color(ROLES[i].0.into())),
         None => Tokenized::Literal(Color(value.into())),
     }
+}
+
+/// The fill of what lies deeper than its surroundings and has text in it: a
+/// search field, a key, a piece of code, a file's card. That is `BG_TERTIARY`,
+/// or `BG_INPUT` in a theme that keeps its darkest colour for the rail and
+/// could show no text on it.
+pub fn well() -> Tokenized<Color> {
+    Tokenized::token(WELL, Color(BG_TERTIARY.into()))
 }
 
 /// A colour that never follows the theme (swatches, theme previews).
@@ -762,6 +802,20 @@ mod tests {
     }
 
     #[test]
+    fn text_can_be_read_in_the_wells_of_every_theme() {
+        let mut lighter = Vec::new();
+        for name in ThemeName::ALL {
+            let theme = Theme { name, accent: None, custom: None };
+            let ratio = crate::theme_io::contrast_ratio(name.value(TEXT_MUTED), theme.well()).unwrap();
+            assert!(ratio >= READABLE, "{}: {ratio:.1}", name.label());
+            if theme.well() != name.value(BG_TERTIARY) {
+                lighter.push(name.label());
+            }
+        }
+        assert_eq!(lighter, ["Game Boy", "Windows 95"]);
+    }
+
+    #[test]
     fn custom_palette_tokens_follow_roles_order() {
         let palette: Vec<String> = (0..30).map(|i| format!("#{:02x}0000", i + 1)).collect();
         __with_fresh_world(|| {
@@ -789,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_size_or_bad_hex_custom_palette_is_refused() {
+    fn a_wrong_size_or_malformed_custom_palette_is_refused() {
         __with_fresh_world(|| {
             install(Some(ThemeName::Vhs), None);
             let short: Vec<String> = (0..29).map(|i| format!("#{i:02x}0000")).collect();
@@ -799,6 +853,33 @@ mod tests {
             assert!(!set_custom("dark", &full));
             assert_eq!(current_custom(), None);
             assert_eq!(current(), ThemeName::Vhs);
+        });
+    }
+
+    #[test]
+    fn a_copy_of_every_built_in_palette_can_be_worn() {
+        for name in ThemeName::ALL {
+            let copy: Vec<String> = name.palette().iter().map(|v| v.to_string()).collect();
+            __with_fresh_world(|| {
+                install(None, None);
+                assert!(set_custom("dark", &copy), "{}", name.label());
+                assert_eq!(current_custom(), Some(copy.clone()));
+            });
+        }
+    }
+
+    #[test]
+    fn a_preview_leaves_no_trace_once_the_worn_theme_is_back() {
+        __with_fresh_world(|| {
+            install(Some(ThemeName::Vhs), Some("#ff00ff".into()));
+            let before = worn();
+            assert_eq!(before.accent(), "#ff00ff");
+            assert!(set_custom("light", &before.colors()));
+            assert_eq!(worn().accent(), "#ff00ff");
+            wear(before);
+            assert_eq!(current(), ThemeName::Vhs);
+            assert_eq!(current_custom(), None);
+            assert_eq!(worn().accent(), "#ff00ff");
         });
     }
 

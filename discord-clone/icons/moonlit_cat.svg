@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120" preserveAspectRatio="xMidYMid slice" class="still">
+  <style>
+    @keyframes twinkle{0%,100%{opacity:1}50%{opacity:.25}}
+    .moving .t1{animation:twinkle 2.2s ease-in-out infinite}
+    .moving .t2{animation:twinkle 3.1s ease-in-out infinite}
+    .moving .t3{animation:twinkle 4.3s ease-in-out infinite}
+    @keyframes swing{0%,100%{transform:rotate(-9deg)}50%{transform:rotate(16deg)}}
+    @keyframes tip{0%,100%{transform:rotate(-14deg)}50%{transform:rotate(20deg)}}
+    @keyframes flick{0%,86%,94%,100%{transform:rotate(0)}90%{transform:rotate(-16deg)}}
+    @keyframes drift{to{transform:translateX(300px)}}
+    @keyframes puff{0%{transform:translate(0,0) scale(.4);opacity:0}20%{opacity:.5}100%{transform:translate(12px,-30px) scale(1.5);opacity:0}}
+    @keyframes off{0%,46%,100%{opacity:1}48%,90%{opacity:.15}}
+    @keyframes breathe{0%,100%{opacity:.75}50%{opacity:1}}
+    .puff{opacity:0;transform-box:fill-box;transform-origin:center}
+    .moving .tail{animation:swing 3.2s ease-in-out infinite}
+    .moving .tip{animation:tip 3.2s ease-in-out -.5s infinite}
+    .moving .ear{animation:flick 5s linear infinite}
+    .moving .cloud{animation:drift 40s linear infinite}
+    .moving .cloud.late{animation-duration:56s}
+    .moving .puff{animation:puff 4.5s ease-out infinite}
+    .moving .w1{animation:off 13s steps(1) infinite}
+    .moving .w2{animation:off 17s steps(1) -6s infinite}
+    .moving .glow{animation:breathe 6s ease-in-out infinite}
+    @media (prefers-reduced-motion:reduce){*{animation:none!important}}
+  </style>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a0f2e"/><stop offset=".55" stop-color="#20296b"/><stop offset="1" stop-color="#5a5498"/></linearGradient>
+    <radialGradient id="moon" cx=".4" cy=".35" r=".75"><stop offset="0" stop-color="#fffdf0"/><stop offset=".6" stop-color="#fbeebb"/><stop offset="1" stop-color="#efd48a"/></radialGradient>
+    <radialGradient id="glow"><stop offset=".42" stop-color="#fff1b8" stop-opacity=".5"/><stop offset="1" stop-color="#fff1b8" stop-opacity="0"/></radialGradient>
+    <linearGradient id="roof" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1d4a"/><stop offset="1" stop-color="#0b0c26"/></linearGradient>
+    <path id="cloud" d="M0 6C0 3 3 2 5 3C6-1 12-2 14 1C17-3 25-2 26 2C30 1 34 3 33 6C36 6 36 9 33 9H1C-2 9-2 6 0 6Z"/>
+  </defs>
+  <rect width="300" height="120" fill="url(#sky)"/>
+  <circle class="t1" cx="158" cy="52.9" r=".57" fill="#ffe9c4" style="animation-delay:-.3s"/>
+  <circle class="t3" cx="71.9" cy="6.6" r=".81" fill="#ffe9c4" style="animation-delay:-2.5s"/>
+  <circle class="t2" cx="13.9" cy="24.4" r=".77" fill="#cfe0ff" style="animation-delay:-.1s"/>
+  <circle class="t1" cx="220.4" cy="9.5" r=".62" fill="#cfe0ff" style="animation-delay:-1.6s"/>
+  <circle class="t2" cx="48.1" cy="45.2" r=".87" fill="#fff" style="animation-delay:-.3s"/>
+  <circle class="t3" cx="61.6" cy="45.8" r=".8" fill="#fff" style="animation-delay:-.5s"/>
+  <circle class="t1" cx="143.1" cy="55.3" r=".55" fill="#fff" style="animation-delay:-3.6s"/>
+  <circle class="t2" cx="123.6" cy="26.6" r=".65" fill="#cfe0ff" style="animation-delay:-4s"/>
+  <circle class="t1" cx="116.9" cy="5.7" r=".45" fill="#ffe9c4" style="animation-delay:-0s"/>
+  <circle class="t3" cx="24.5" cy="41.2" r=".48" fill="#cfe0ff" style="animation-delay:-2.2s"/>
+  <circle class="t1" cx="185.8" cy="15.2" r=".73" fill="#cfe0ff" style="animation-delay:-1.4s"/>
+  <circle class="t1" cx="178.4" cy="23" r=".45" fill="#fff" style="animation-delay:-3.1s"/>
+  <circle class="t3" cx="113.5" cy="46.4" r=".66" fill="#fff" style="animation-delay:-1.6s"/>
+  <circle class="t3" cx="292.8" cy="63.6" r=".36" fill="#cfe0ff" style="animation-delay:-2s"/>
+  <circle class="t1" cx="113.7" cy="19.3" r=".45" fill="#fff" style="animation-delay:-1.8s"/>
+  <circle class="t1" cx="123" cy="50" r=".85" fill="#fff" style="animation-delay:-3.4s"/>
+  <circle class="t1" cx="196.3" cy="6.2" r=".45" fill="#fff" style="animation-delay:-3.5s"/>
+  <circle class="t1" cx="192.5" cy="13.1" r=".8" fill="#ffe9c4" style="animation-delay:-.2s"/>
+  <circle class="t3" cx="44.8" cy="44.3" r=".64" fill="#fff" style="animation-delay:-3.6s"/>
+  <circle class="t2" cx="110.8" cy="13.5" r=".71" fill="#ffe9c4" style="animation-delay:-1.9s"/>
+  <circle class="t1" cx="267.6" cy="33.6" r=".67" fill="#cfe0ff" style="animation-delay:-.6s"/>
+  <circle class="t2" cx="40.8" cy="48.4" r=".71" fill="#fff" style="animation-delay:-3.4s"/>
+  <circle class="t2" cx="174.6" cy="19.9" r=".8" fill="#fff" style="animation-delay:-.5s"/>
+  <circle class="t1" cx="31.7" cy="9.8" r=".74" fill="#fff" style="animation-delay:-.3s"/>
+  <circle class="t2" cx="38.8" cy="21.4" r=".67" fill="#cfe0ff" style="animation-delay:-1.6s"/>
+  <circle class="t1" cx="263.3" cy="42.5" r=".46" fill="#ffe9c4" style="animation-delay:-.8s"/>
+  <circle class="t1" cx="221.7" cy="7.5" r=".58" fill="#fff" style="animation-delay:-1.6s"/>
+  <circle class="t1" cx="169.5" cy="57" r=".5" fill="#cfe0ff" style="animation-delay:-3s"/>
+  <circle class="t3" cx="75.5" cy="13.7" r=".89" fill="#cfe0ff" style="animation-delay:-3.3s"/>
+  <circle class="t1" cx="171.3" cy="37.8" r=".65" fill="#cfe0ff" style="animation-delay:-3.9s"/>
+  <circle class="t3" cx="94.6" cy="47.4" r=".8" fill="#fff" style="animation-delay:-.3s"/>
+  <circle class="t2" cx="107.7" cy="23.7" r=".41" fill="#fff" style="animation-delay:-2.6s"/>
+  <circle class="t1" cx="289.4" cy="35.3" r=".76" fill="#ffe9c4" style="animation-delay:-1.9s"/>
+  <circle class="t1" cx="153.8" cy="58.3" r=".49" fill="#fff" style="animation-delay:-2.6s"/>
+  <circle class="glow" cx="214" cy="50" r="68" fill="url(#glow)"/>
+  <circle cx="214" cy="50" r="34" fill="url(#moon)"/>
+  <g fill="#e6cb84" opacity=".6"><circle cx="201" cy="37" r="5.2"/><circle cx="226" cy="31" r="3.2"/><circle cx="234" cy="50" r="4.4"/><circle cx="195" cy="55" r="2.6"/><circle cx="212" cy="27" r="1.8"/></g>
+  <g class="cloud" fill="#c9cdf5" opacity=".32"><use href="#cloud" x="232" y="33"/><use href="#cloud" x="-68" y="33"/><use href="#cloud" x="96" y="18"/><use href="#cloud" x="-204" y="18"/></g>
+  <g class="cloud late" fill="#aab0ea" opacity=".22"><use href="#cloud" x="168" y="58"/><use href="#cloud" x="-132" y="58"/><use href="#cloud" x="20" y="40"/><use href="#cloud" x="-280" y="40"/></g>
+  <path fill="#464388" d="M0 120V97L14 88L28 97H36V84H52V93L66 84L80 93V100H92L104 92L116 100V120Z"/>
+  <path fill="#2b2d68" d="M96 120V92L112 80L128 92V84H146V96L158 88L176 100V120ZM262 120V90L280 78L300 92V120Z"/>
+  <path fill="#191b47" d="M118 120V84H146V120ZM144 120V100L157 91L170 100V120ZM274 120V91L284 84L300 95V120Z"/>
+  <g fill="#ffd98a"><rect class="w1" x="40" y="89" width="4.4" height="5.2" rx=".5"/><rect class="w2" x="46" y="96" width="4.4" height="5.2" rx=".5"/><rect class="lamp" x="62" y="95" width="4.4" height="5.2" rx=".5"/><rect class="w2" x="70" y="95" width="4.4" height="5.2" rx=".5"/><rect class="lamp" x="128" y="88" width="4.4" height="5.2" rx=".5"/><rect class="w2" x="139" y="88" width="4.4" height="5.2" rx=".5"/><rect class="w2" x="128" y="97" width="4.4" height="5.2" rx=".5"/><rect class="w1" x="150" y="104" width="4.4" height="5.2" rx=".5"/><rect class="w2" x="161" y="104" width="4.4" height="5.2" rx=".5"/><rect class="lamp" x="278" y="95" width="4.4" height="5.2" rx=".5"/><rect class="w1" x="288" y="95" width="4.4" height="5.2" rx=".5"/><rect class="lamp" x="288" y="104" width="4.4" height="5.2" rx=".5"/></g>
+  <g fill="#c6caee"><circle class="puff" cx="254" cy="70" r="3.4"/><circle class="puff" cx="254" cy="70" r="3.4" style="animation-delay:-1.5s"/><circle class="puff" cx="254" cy="70" r="3.4" style="animation-delay:-3s"/></g>
+  <path fill="#141640" d="M249 92V74H259V92Z"/><path fill="#23265c" d="M247.5 72.4H260.5V75.6H247.5Z"/>
+  <path fill="url(#roof)" d="M164 90H268L300 122H132Z"/>
+  <path fill="none" stroke="#34387e" stroke-width=".7" d="M152.8 93.5q3.6 4.6 7.2 0M160 93.5q3.6 4.6 7.2 0M167.2 93.5q3.6 4.6 7.2 0M174.4 93.5q3.6 4.6 7.2 0M181.6 93.5q3.6 4.6 7.2 0M188.8 93.5q3.6 4.6 7.2 0M196 93.5q3.6 4.6 7.2 0M203.2 93.5q3.6 4.6 7.2 0M210.4 93.5q3.6 4.6 7.2 0M217.6 93.5q3.6 4.6 7.2 0M224.8 93.5q3.6 4.6 7.2 0M232 93.5q3.6 4.6 7.2 0M239.2 93.5q3.6 4.6 7.2 0M246.4 93.5q3.6 4.6 7.2 0M253.6 93.5q3.6 4.6 7.2 0M260.8 93.5q3.6 4.6 7.2 0M268 93.5q3.6 4.6 7.2 0M275.2 93.5q3.6 4.6 7.2 0M149.2 99.9q3.6 4.6 7.2 0M156.4 99.9q3.6 4.6 7.2 0M163.6 99.9q3.6 4.6 7.2 0M170.8 99.9q3.6 4.6 7.2 0M178 99.9q3.6 4.6 7.2 0M185.2 99.9q3.6 4.6 7.2 0M192.4 99.9q3.6 4.6 7.2 0M199.6 99.9q3.6 4.6 7.2 0M206.8 99.9q3.6 4.6 7.2 0M214 99.9q3.6 4.6 7.2 0M221.2 99.9q3.6 4.6 7.2 0M228.4 99.9q3.6 4.6 7.2 0M235.6 99.9q3.6 4.6 7.2 0M242.8 99.9q3.6 4.6 7.2 0M250 99.9q3.6 4.6 7.2 0M257.2 99.9q3.6 4.6 7.2 0M264.4 99.9q3.6 4.6 7.2 0M271.6 99.9q3.6 4.6 7.2 0M278.8 99.9q3.6 4.6 7.2 0M286 99.9q3.6 4.6 7.2 0M138.4 106.3q3.6 4.6 7.2 0M145.6 106.3q3.6 4.6 7.2 0M152.8 106.3q3.6 4.6 7.2 0M160 106.3q3.6 4.6 7.2 0M167.2 106.3q3.6 4.6 7.2 0M174.4 106.3q3.6 4.6 7.2 0M181.6 106.3q3.6 4.6 7.2 0M188.8 106.3q3.6 4.6 7.2 0M196 106.3q3.6 4.6 7.2 0M203.2 106.3q3.6 4.6 7.2 0M210.4 106.3q3.6 4.6 7.2 0M217.6 106.3q3.6 4.6 7.2 0M224.8 106.3q3.6 4.6 7.2 0M232 106.3q3.6 4.6 7.2 0M239.2 106.3q3.6 4.6 7.2 0M246.4 106.3q3.6 4.6 7.2 0M253.6 106.3q3.6 4.6 7.2 0M260.8 106.3q3.6 4.6 7.2 0M268 106.3q3.6 4.6 7.2 0M275.2 106.3q3.6 4.6 7.2 0M282.4 106.3q3.6 4.6 7.2 0M289.6 106.3q3.6 4.6 7.2 0M134.8 112.7q3.6 4.6 7.2 0M142 112.7q3.6 4.6 7.2 0M149.2 112.7q3.6 4.6 7.2 0M156.4 112.7q3.6 4.6 7.2 0M163.6 112.7q3.6 4.6 7.2 0M170.8 112.7q3.6 4.6 7.2 0M178 112.7q3.6 4.6 7.2 0M185.2 112.7q3.6 4.6 7.2 0M192.4 112.7q3.6 4.6 7.2 0M199.6 112.7q3.6 4.6 7.2 0M206.8 112.7q3.6 4.6 7.2 0M214 112.7q3.6 4.6 7.2 0M221.2 112.7q3.6 4.6 7.2 0M228.4 112.7q3.6 4.6 7.2 0M235.6 112.7q3.6 4.6 7.2 0M242.8 112.7q3.6 4.6 7.2 0M250 112.7q3.6 4.6 7.2 0M257.2 112.7q3.6 4.6 7.2 0M264.4 112.7q3.6 4.6 7.2 0M271.6 112.7q3.6 4.6 7.2 0M278.8 112.7q3.6 4.6 7.2 0M286 112.7q3.6 4.6 7.2 0M293.2 112.7q3.6 4.6 7.2 0M300.4 112.7q3.6 4.6 7.2 0M124 119.1q3.6 4.6 7.2 0M131.2 119.1q3.6 4.6 7.2 0M138.4 119.1q3.6 4.6 7.2 0M145.6 119.1q3.6 4.6 7.2 0M152.8 119.1q3.6 4.6 7.2 0M160 119.1q3.6 4.6 7.2 0M167.2 119.1q3.6 4.6 7.2 0M174.4 119.1q3.6 4.6 7.2 0M181.6 119.1q3.6 4.6 7.2 0M188.8 119.1q3.6 4.6 7.2 0M196 119.1q3.6 4.6 7.2 0M203.2 119.1q3.6 4.6 7.2 0M210.4 119.1q3.6 4.6 7.2 0M217.6 119.1q3.6 4.6 7.2 0M224.8 119.1q3.6 4.6 7.2 0M232 119.1q3.6 4.6 7.2 0M239.2 119.1q3.6 4.6 7.2 0M246.4 119.1q3.6 4.6 7.2 0M253.6 119.1q3.6 4.6 7.2 0M260.8 119.1q3.6 4.6 7.2 0M268 119.1q3.6 4.6 7.2 0M275.2 119.1q3.6 4.6 7.2 0M282.4 119.1q3.6 4.6 7.2 0M289.6 119.1q3.6 4.6 7.2 0M296.8 119.1q3.6 4.6 7.2 0M304 119.1q3.6 4.6 7.2 0" clip-path="url(#on)"/>
+  <clipPath id="on"><path d="M164 91H268L298 121H134Z"/></clipPath>
+  <path fill="#3b3f8a" d="M162 88.2H270A1.5 1.5 0 0 1 270 91.4H162A1.5 1.5 0 0 1 162 88.2Z"/>
+  <g transform="translate(210 88.6)" fill="#080920">
+    <g transform="translate(9.5 -3)"><g class="tail"><path fill="none" stroke="#080920" stroke-width="4" stroke-linecap="round" d="M0 0C6 1 9 5 9.5 11"/><g transform="translate(9.5 11)"><path class="tip" fill="none" stroke="#080920" stroke-width="4" stroke-linecap="round" d="M0 0C.4 5 3 8 7 7.4"/></g></g></g>
+    <path d="M-5.6-28C-11.5-23-14.6-12-13.4-3.6C-13-.8-11 0-8.6 0H9.4C12.4 0 13.8-1.6 13.8-4.6C13.8-13.6 10.8-23.4 5.4-28Z"/>
+    <ellipse cy="-33.2" rx="9.4" ry="8.2"/>
+    <path d="M-9.2-35L-9.8-47.2L-1.6-40.6Z"/>
+    <g transform="translate(5.4 -38)"><path class="ear" d="M3.8 3L4.4-9.2L-3.8-2.6Z"/></g>
+    <path fill="none" stroke="#fbeebb" stroke-opacity=".5" stroke-width=".7" stroke-linecap="round" d="M-9.2-36.5L-9.6-46M-12.6-14C-12-19-9.6-24-6.4-27"/>
+  </g>
+</svg>

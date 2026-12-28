@@ -3,8 +3,8 @@
 //! It is the glue between the settings picker's level (0 = all, 1 = mentions,
 //! 2 = off) and the two delivery channels the app actually has:
 //!
-//! 1. the **in-app toast** (`crate::notification_toast`), shown by setting the
-//!    caller-supplied `toast_visible` signal and auto-dismissing a beat later;
+//! 1. the **in-app toast** (`crate::toast`), which opens the conversation when
+//!    it is pressed and leaves by itself after a few seconds;
 //! 2. **browser notifications** via the W3C `Notification` API (wasm/web only),
 //!    gated on the `Notification.permission` grant. The app requests permission
 //!    the first time a level-0/1 choice is made (see [`request_permission`]),
@@ -52,25 +52,24 @@ use web_sys::{Notification, NotificationOptions};
 
 /// Fire a notification for an inbound message, per the current level.
 ///
-/// `is_mention` is true when the frame's `mentioned_user_ids` contains the
-/// signed-in user. The in-app toast (driven by the caller's `visible` /
-/// `title` / `body` signals) is shown for **any** match at level
-/// `ALL_MESSAGES` or `MENTIONS_ONLY` (a mention always matches, since it is
-/// also a message); level `NOTHING` shows nothing. Browser notifications are a
-/// bonus that only fire when `Notification.permission` is granted.
+/// `author` is a handle and `channel` the channel's name (`None` for a direct
+/// message). `is_mention` is true when the frame's `mentioned_user_ids`
+/// contains the signed-in user. Level `ALL_MESSAGES` notifies for any message,
+/// `MENTIONS_ONLY` for a mention and `NOTHING` never. A press on the in-app
+/// toast runs `open`. Browser notifications are a bonus that only fire when
+/// `Notification.permission` is granted.
 ///
-/// Synchronous: the in-app toast flips three signals + arms a timer, and the
-/// W3C `Notification` constructor is itself synchronous — so the gateway effect
-/// (a sync `switch` arm) can call this directly without an async hop.
-/// Permission is a separate, async, opt-in step (see [`request_permission`]).
+/// Synchronous: the toast sets a signal, and the W3C `Notification` constructor
+/// is itself synchronous — so the gateway effect (a sync `switch` arm) can call
+/// this directly without an async hop. Permission is a separate, async, opt-in
+/// step (see [`request_permission`]).
 pub fn notify_message(
     author: &str,
+    channel: Option<String>,
     content: &str,
     is_mention: bool,
     mode: u32,
-    visible: runtime_core::Signal<bool>,
-    title: runtime_core::Signal<String>,
-    body: runtime_core::Signal<String>,
+    open: crate::icon_button::Press,
 ) {
     if mode == NOTHING || DO_NOT_DISTURB.with(|d| d.get()) {
         return;
@@ -79,25 +78,8 @@ pub fn notify_message(
         return;
     }
 
-    // The toast copy: the title names the author (+ a "@you" badge on a
-    // mention — the one thing that distinguishes a mention from a plain
-    // message at a glance); the body is the message, truncated to 80 chars.
-    let title_text = if is_mention {
-        format!("{author} @you")
-    } else {
-        author.to_string()
-    };
-    let body_text: String = {
-        // A GIF message reads as "GIF" in the toast, not its media URL.
-        let mut b = crate::reply_reference_strip::excerpt_text(content);
-        if b.chars().count() > 80 {
-            b.truncate(80);
-        }
-        b
-    };
-
-    // In-app toast: always available (no permission needed), auto-dismisses.
-    show_toast(&title_text, &body_text, visible, title, body);
+    let place = place_line(channel.as_deref(), is_mention);
+    let body_text = toast_body(content);
 
     // Browser notification: only if the user granted permission (web). The
     // constructor is synchronous; `permission()` is a cheap sync read.
@@ -105,29 +87,40 @@ pub fn notify_message(
     {
         let perm = Notification::permission();
         if perm == web_sys::NotificationPermission::Granted {
+            let mut title = crate::auth::shown_name(author);
+            if let Some(place) = &place {
+                title = format!("{title} ({place})");
+            }
             let mut opts = NotificationOptions::new();
             opts.body(&body_text);
-            let _ = Notification::new_with_options(&title_text, &opts);
+            let _ = Notification::new_with_options(&title, &opts);
         }
+    }
+
+    crate::toast::message(author, place, body_text, open);
+}
+
+/// What stands after the author's name: the channel, and whether it names you.
+fn place_line(channel: Option<&str>, is_mention: bool) -> Option<String> {
+    match (channel, is_mention) {
+        (Some(name), true) => Some(format!("mentioned you in #{name}")),
+        (Some(name), false) => Some(format!("#{name}")),
+        (None, true) => Some("mentioned you".to_string()),
+        (None, false) => None,
     }
 }
 
-/// Show the in-app toast for ~4.5 s, then clear it. Sets the title / body copy
-/// (so the toast shows THIS message), flips `visible` on, and arms a detached
-/// auto-dismiss timer (the `pin_confirm_toast` idiom). The toast's own "x" is
-/// the manual dismiss.
-pub fn show_toast(
-    title: &str,
-    body: &str,
-    visible: runtime_core::Signal<bool>,
-    title_sig: runtime_core::Signal<String>,
-    body_sig: runtime_core::Signal<String>,
-) {
-    title_sig.set(title.to_string());
-    body_sig.set(body.to_string());
-    visible.set(true);
-    let d = visible;
-    runtime_core::after_ms_detached(4_500, move || d.set(false));
+/// How many characters of a message the toast shows.
+const TOAST_CHARS: usize = 80;
+
+/// The toast's line for a message: its excerpt (a GIF reads as "GIF", not its
+/// media URL), cut short between two characters.
+fn toast_body(content: &str) -> String {
+    let text = crate::reply_reference_strip::excerpt_text(content);
+    match text.char_indices().nth(TOAST_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
 }
 
 /// Request the browser `Notification` permission (no-op on native). Called when
@@ -195,7 +188,7 @@ pub fn encode_choice(name: &str, base: &str, colors: &[String]) -> String {
 }
 
 /// Decode a stored selection. Anything the server's validators reject
-/// (bad name, bad base, a palette that is not the full hex set) decodes to
+/// (bad name, bad base, a palette that is not whole) decodes to
 /// None, so a corrupt value is ignored rather than trusted.
 pub fn decode_choice(text: &str) -> Option<CustomChoice> {
     let v = serde_json::from_str::<serde_json::Value>(text).ok()?;
@@ -241,6 +234,21 @@ mod tests {
 
     fn palette() -> Vec<String> {
         (0..30).map(|i| format!("#{:06x}", i)).collect()
+    }
+
+    #[test]
+    fn the_place_names_the_channel_and_a_mention() {
+        assert_eq!(place_line(Some("general"), false).as_deref(), Some("#general"));
+        assert_eq!(place_line(Some("general"), true).as_deref(), Some("mentioned you in #general"));
+        assert_eq!(place_line(None, false), None);
+    }
+
+    #[test]
+    fn a_long_message_is_cut_between_two_characters() {
+        assert_eq!(toast_body("see you there"), "see you there");
+        // Every character after the first takes two bytes, so byte 80 is inside one.
+        let long = format!("a{}", "é".repeat(90));
+        assert_eq!(toast_body(&long), format!("a{}…", "é".repeat(79)));
     }
 
     #[test]

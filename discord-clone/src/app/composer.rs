@@ -1,240 +1,58 @@
 //! `app_shell` section, split out of `app.rs`. Reads the shared state
 //! through `ShellState`; returns the elements the final layout places.
 
-use crate::theme;
 use super::*;
-use crate::gif_picker::{GifPicker, gif_button};
-use crate::sticker_picker::{StickerPicker, StickerButton};
-use crate::emoji_autocomplete::EmojiSuggestion;
-
-/// The composer text area's starting field height (px) — the height the
-/// single-line input used, so the bar's proportions do not change.
-const COMPOSER_MIN_HEIGHT: f32 = 40.0;
-/// The composer text area grows with the content up to this many lines of
-/// text, then scrolls inside itself.
-const COMPOSER_MAX_ROWS: u32 = 8;
-
-/// What an Enter-family key press does in the composer. The decision is a
-/// pure function of the key event so it is unit-testable without a DOM.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum EnterAction {
-    /// Plain Enter: send the message and swallow the key.
-    Send,
-    /// A modified Enter (Shift/Alt/Ctrl/Meta): do not send. The platform
-    /// default runs, which in the composer's text area inserts a newline
-    /// (Shift+Enter, Alt+Enter); Ctrl/Cmd+Enter types nothing.
-    Newline,
-    /// Not an Enter press the composer decides: another key, or Enter while
-    /// an IME composition is open (the composition owns it).
-    Other,
-}
-
-/// Decide what an Enter-family key press does. Pure: the caller maps the
-/// outcome to a `KeyOutcome`.
-pub(crate) fn enter_action(ev: &KeyEvent) -> EnterAction {
-    if ev.key != "Enter" {
-        return EnterAction::Other;
-    }
-    // An open IME composition owns Enter: it confirms the conversion.
-    if ev.composing {
-        return EnterAction::Other;
-    }
-    if ev.shift || ev.alt || ev.ctrl || ev.meta {
-        EnterAction::Newline
-    } else {
-        EnterAction::Send
-    }
-}
-
-/// One staged-attachment chip on the composer strip: the thumbnail and an
-/// ✕ that unstages just this entry. Keyed by the staged entry's id.
-fn attachment_chip_cell(k: i64, filename: String, url: String, rm: runtime_core::Signal<Vec<(i64, String, String, String)>>) -> Element {
-    // An image shows its thumbnail; any other file shows a file card with its name.
-    let thumb: Element = if url.starts_with("data:image/") {
-        crate::profile_settings::attachment_thumbnail(signal(crate::auth::media_url(url.clone())).into(), filename.clone(), 56.0)
-    } else {
-        crate::profile_settings::file_chip(&filename, "", 150.0, 56.0)
-    };
-    ui! {
-        view(style = StyleRules {
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            gap: Some(px(6.0)),
-            ..Default::default()
-        }) {
-            { thumb }
-            view(style = StyleRules {
-                width: Some(px(16.0)),
-                height: Some(px(16.0)),
-                align_items: Some(AlignItems::Center),
-                justify_content: Some(JustifyContent::Center),
-                ..rounded(8.0)
-            }) {
-                text(style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    color: Some(col(TEXT_MUTED)),
-                    ..Default::default()
-                }) { "✕".to_string() }
-            }
-            .on_touch(move |ev| {
-                if ev.phase == TouchPhase::Ended {
-                    let mut staged = rm.get();
-                    staged.retain(|(entry_key, _, _, _)| *entry_key != k);
-                    rm.set(staged);
-                }
-                TouchResponse::CONSUMED
-            })
-        }
-    }
-}
-
-/// One row in the @mention autocomplete dropdown: the name, an optional
-/// completion hint, highlighted when `hi` matches, and a touch that applies
-/// the suggestion. Keyed by username in the caller's loop: the dropdown
-/// reorders as the query narrows.
-fn suggestion_row(i: i64, name: String, hi: i64, apply_touch: Rc<dyn Fn(&str)>) -> Element {
-    let on = i == hi;
-    let hint = crate::mentions::completion_hint(name.as_str());
-    let n = name.clone();
-    ui! {
-        view(style = StyleRules {
-            height: Some(px(34.0)),
-            padding_left: Some(px(14.0)),
-            padding_right: Some(px(14.0)),
-            background: Some(col(if on { BG_ACTIVE } else { "transparent" })),
-            flex_direction: Some(FlexDirection::Row),
-            align_items: Some(AlignItems::Center),
-            ..Default::default()
-        }) {
-            text(style = StyleRules {
-                font_size: Some(px(14.0)),
-                color: Some(col(if on { TEXT } else { TEXT_CHANNEL })),
-                ..Default::default()
-            }) { format!("@{}", name) }
-            view(style = StyleRules { flex_grow: Some(grow(1.0)), ..Default::default() }) {}
-            if let Some(h) = hint {
-                text(style = StyleRules {
-                    font_size: Some(px(12.0)),
-                    color: Some(col(TEXT_MUTED)),
-                    ..Default::default()
-                }) { h.to_string() }
-            }
-        }
-        .on_touch(move |ev| {
-            if ev.phase == TouchPhase::Ended {
-                (apply_touch)(n.as_str());
-            }
-            TouchResponse::CONSUMED
-        })
-    }
-}
+use super::completions::{CompletionList, Completions, Names};
+use super::message_box::{BoxPicker, MessageField, PickerButton, PickerPanel};
+use crate::emoji_picker::EmojiSet;
+use crate::icon_button::{IconButton, IconButtonSize};
+use crate::reply_preview_bar::ReplyBar;
+use crate::staged_files::StagedFiles;
+use crate::styles::{MessageArea, MessageAreaNarrow, MessageBox, MessageButtons, MessageLine};
 
 pub(super) struct ComposerParts {
     pub(super) composer_area: Element,
 }
 
 pub(super) fn build(s: &ShellState) -> ComposerParts {
-    let ShellState { active_live_channel, attach_busy, attach_error, attach_next_key, composer, emoji_open, gateway, gif_open, live_channels, live_messages, pending_attachment, reply_ctx, reply_target, send_failed, .. } = s.clone();
-    // --- composer --------------------------------------------------------
-    // One rounded bar holds the whole composer row: the '+' attach icon on
-    // the left, the borderless text input filling the middle, and the GIF
-    // and emoji icon buttons inside on the right (Discord's composer).
-    // `COMPOSER` (theme's BG_INPUT, #383a40) is the bar's fill, 48px tall,
-    // 8px corners; the input itself is transparent so the bar reads as one
-    // surface. With the 8px gap under it, its top lines up with the user
-    // panel's (a 56px band) and its rounded bottom stays clear of the
-    // window edge.
-    let composer_style = StyleRules {
-        // Holds the "no permission" cover (below).
-        position: Some(Position::Relative),
-        min_height: Some(px(48.0)),
-        margin_bottom: Some(px(8.0)),
-        flex_shrink: Some(grow(0.0)),
-        padding_left: Some(px(4.0)),
-        padding_right: Some(px(4.0)),
-        background: Some(col(COMPOSER)),
-        gap: Some(px(8.0)),
-        flex_direction: Some(FlexDirection::Row),
-        align_items: Some(AlignItems::Center),
-        ..rounded(8.0)
+    let ShellState { active_live_channel, arrived, attach_busy, attach_error, attach_next_key, composer, live_channels, live_editing, message_picker, on_screen, pending_attachment, reply_ctx, reply_target, .. } = s.clone();
+    // What the message box holds.
+    let in_box = move || drafts::Draft {
+        text: composer.get(),
+        reply: reply_target.get().zip(reply_ctx.get()),
+        files: pending_attachment.get(),
     };
-    // The composer input is a real multi-line text area: it fills the middle
-    // of the bar, transparent so the bar's own background reads as one
-    // surface, starts at the bar's 40px field height, and grows with the
-    // content up to `COMPOSER_MAX_ROWS` lines before it starts to scroll.
-    // Its icon slots (the '+' and the smiley) sit inside the bar too —
-    // transparent chips that lighten (`BG_HOVER` fill, `INTERACTIVE` glyph)
-    // while hovered, the `nav_row` hover-chip pattern from `settings_suite`.
+    // Whatever is sent answers the message named over the box, once.
+    let take_reply = move || {
+        let reply = reply_target.get().zip(reply_ctx.get());
+        reply_target.set(None);
+        reply_ctx.set(None);
+        reply
+    };
 
     // One send action, fired by the Enter key on the composer (Discord has no
-    // visible Send button — Enter is the only submit affordance). Every captured
-    // signal/Rc is cloned behind an `Rc` so the handler can be `Fn` (callable
-    // from the composer key handler).
-    let send_composer = composer.clone();
-    // Live-send handles: `gateway` is a `Copy` handle, so the (shared) `move`
-    // handler can send over the global socket.
-    let live_chan = active_live_channel.clone();
+    // visible Send button — Enter is the only submit affordance). The outbox
+    // shows the message until the server's copy of it arrives.
     let do_send = move || {
-        let body = send_composer.get();
-        let attached = pending_attachment.get();
-        // A message must carry a body OR at least one staged image — the
-        // same "not both empty" gate the backend enforces on the `Send`
-        // frame, mirrored client-side so a no-op send never round-trips.
-        if body.trim().is_empty() && attached.is_empty() {
+        let Some(channel) = active_live_channel.get() else { return };
+        let draft = in_box();
+        // A message carries text or at least one file, as the server demands.
+        if draft.text.trim().is_empty() && draft.files.is_empty() {
             return;
         }
-        // Live/real mode: stage the pending images as the wire frame's
-        // `AttachmentInput` list — the data URLs were already validated +
-        // encoded client-side (`stage_attachment`), and the backend
-        // re-validates and persists them with the message row.
-        let inputs: Vec<discord_server::server_settings::AttachmentInput> = attached
-            .iter()
-            .map(|(_, filename, mime, url)| discord_server::server_settings::AttachmentInput {
-                filename: filename.clone(),
-                mime: mime.clone(),
-                data: url.clone(),
-            })
-            .collect();
-        // Live/real mode: send over the gateway socket to the live channel.
-        // The server echoes it back as a `Message` frame, which the incoming
-        // effect buffers and bumps `live_revision`, rebuilding the list.
         crate::app::request_scroll_to_latest();
-        if let Some(live_cid) = live_chan.get() {
-            gateway.send_message(
-                live_cid,
-                crate::emoji_shortcode::encode_draft(&body),
-                reply_target.get(),
-                inputs,
-                None,
-            );
-            send_composer.set(String::new());
-            pending_attachment.set(Vec::new());
-            reply_ctx.set(None);
-            reply_target.set(None);
-        }
+        let text = crate::emoji_shortcode::encode_draft(&crate::slash_commands::run(&draft.text));
+        outbox::send(channel, drafts::Draft { text, ..draft }, None);
+        take_reply();
+        composer.set(String::new());
+        pending_attachment.set(Vec::new());
+        attach_error.set(String::new());
     };
-    let on_send = Rc::new(do_send);
     // Robot test hook (`send.now`): Enter on the composer is a raw keyboard
     // event the robot bridge cannot synthesize, so an E2E test drives the
-    // exact action Enter invokes — the same `on_send` `Rc` the `on_key_down`
-    // handler calls — body + staged attachments included.
+    // exact action Enter invokes — body + staged attachments included.
     runtime_vocabulary::robot_only! {
-        register_send_now_hook(on_send.clone());
-    };
-    // Enter on the composer → send on a plain Enter only (`enter_action`
-    // decides). Every other Enter falls through to the platform default,
-    // which in the composer's text area inserts a newline (Shift+Enter,
-    // Alt+Enter); Ctrl/Cmd+Enter types nothing. `PreventDefault` stops the
-    // text area's default Enter handling (no newline) now that we've sent.
-    let send_key = on_send.clone();
-    let on_enter = move |ev: &KeyEvent| {
-        match enter_action(ev) {
-            EnterAction::Send => {
-                (send_key)();
-                KeyOutcome::PreventDefault
-            }
-            EnterAction::Newline | EnterAction::Other => KeyOutcome::Default,
-        }
+        register_send_now_hook(Rc::new(do_send));
     };
 
     // Derives the active live channel's display name (from the live backend's
@@ -244,365 +62,60 @@ pub(super) fn build(s: &ShellState) -> ComposerParts {
     let ph_live = active_live_channel.clone();
     let ph_channels = live_channels.clone();
     let composer_placeholder = memo(move || {
-        let Some(live_id) = ph_live.get() else { return Some(String::new()) };
+        let Some(live_id) = ph_live.get() else { return String::new() };
         let name = ph_channels
             .get()
             .iter()
             .find(|c| c.id == live_id)
             .map(|c| c.name.to_string())
             .unwrap_or_default();
-        Some(format!("Message #{name}"))
+        format!("Message #{name}")
     });
 
-    // --- @-mention autocomplete (live mode) ------------------------------
-    // Pure client-side: typing `@<prefix>` in the composer opens a dropdown
-    // of the active server's members whose name starts with the prefix
-    // (case-insensitive). The roster is derived from the already-buffered
-    // gateway messages (every distinct author label that has posted) — no
-    // backend call. `ac` mirrors the active query + highlight so both the key
-    // handler and the dropdown's click handler can share it (the closures
-    // must all be `Fn`).
-    let ac: Rc<RefCell<(String, i64)>> = Rc::new(RefCell::new((String::new(), 0)));
-    let suggestions: Signal<Vec<String>> = signal(Vec::new());
-    let ac_hi: Signal<i64> = signal(0);
-    let ac_sugg = suggestions.clone();
-    let ac_hi_sig = ac_hi.clone();
-    let ac_state = ac.clone();
-    let composer_sig = composer.clone();
-    let live_channels_sig = live_channels.clone();
-    let live_messages_sig = live_messages.clone();
-    // Recompute the filtered suggestion list from the current composer text +
-    // active server roster, and reset the highlight to 0. Held in an `Rc` so
-    // `update_on_type` can share it (closures are not `Clone`, `Rc` is `Copy`).
-    let recompute = Rc::new(move || {
-        let text = composer_sig.get();
-        let q = mention_active_query(&text);
-        let (members, list) = match &q {
-            None => (String::new(), Vec::new()),
-            Some(q) => {
-                let members = if crate::mentions::server_id().is_some() {
-                    crate::mentions::completion_pool()
-                } else {
-                    live_member_roster(&live_channels_sig.get(), &live_messages_sig.borrow())
-                };
-                let list = filter_members(q, members);
-                (q.clone(), list)
-            }
-        };
-        *ac_state.borrow_mut() = (members.clone(), 0);
-        ac_hi_sig.set(0);
-        ac_sugg.set(list);
-    });
-    let recompute2 = recompute.clone();
-    // --- :emoji: autocomplete (live mode) --------------------------------
-    // The same machinery as the @-mention dropdown above: `update_on_type`
-    // recomputes from the composer text, the pure context scan
-    // (`emoji_autocomplete::shortcode_context`) decides whether the text ends
-    // with an open `:shortcode` token (not `10:30`, not inside a URL or code),
-    // and the popup (`emoji_ac_el` below) is the mention dropdown's
-    // absolutely-positioned list. The active server's custom emoji come first
-    // and are marked; built-ins come from `emoji_data`. Plain signals — the
-    // key handler, the rows and the popup all read the same handles.
-    let emoji_query: Signal<String> = signal(String::new());
-    let emoji_sugg: Signal<Vec<EmojiSuggestion>> = signal(Vec::new());
-    let emoji_hi: Signal<i64> = signal(0);
-    let emoji_composer_sig = composer.clone();
-    // Recompute the suggestion rows from the current composer text and reset
-    // the highlight, exactly like the mention `recompute` above.
-    let emoji_recompute = Rc::new(move || {
-        let text = emoji_composer_sig.get();
-        let (query, list) = match crate::emoji_autocomplete::shortcode_context(&text) {
-            None => (String::new(), Vec::new()),
-            Some(q) => {
-                let list =
-                    crate::emoji_autocomplete::suggestions(&q, &crate::custom_emoji::list());
-                (q, list)
-            }
-        };
-        emoji_query.set(query);
-        emoji_hi.set(0);
-        emoji_sugg.set(list);
-    });
-    let emoji_recompute2 = emoji_recompute.clone();
-    // Throttle for the outbound Typing frame: channel_id -> epoch-millis of the
-    // last Typing frame sent while typing in that channel. At most one per ~3 s
-    // per channel, so a fast typer doesn't flood the gateway. Plain
-    // `Rc<RefCell<HashMap>>` — no reactivity needed (it only gates the side
-    // effect below, never renders anything).
-    let typing_last_sent_h: Rc<RefCell<HashMap<i64, i64>>> =
-        Rc::new(RefCell::new(HashMap::new()));
-    let typing_chan_h = active_live_channel.clone();
-    let typing_gateway_h = gateway; // `UseSocket` is `Copy`
-    // Update on every keystroke: recompute from the (already-updated) value,
-    // and — in live mode with actual text — emit a throttled Typing frame so
-    // other members' clients see "… is typing…". The server fans that out to
-    // the channel audience (minus the sender), so this is the client half of
-    // the typing indicator; the inbound half is the `Typing` arm in the
-    // gateway effect above.
-    let update_on_type = move |s: String| {
-        // Throttled outbound Typing frame: at most one per channel per ~3 s,
-        // and only while there is actual text. Evaluated BEFORE
-        // `composer_sig.set(s)` because `set` moves `s` — the check only borrows
-        // it via `trim()`. The server fans the frame out to the channel
-        // audience (minus the sender), so this is the client half; the inbound
-        // half is the `Typing` arm in the gateway effect above.
-        let open_live = typing_chan_h.get();
-        if !s.trim().is_empty() {
-            if let Some(cid) = open_live {
-                let now_ms = runtime_shared::time::epoch_millis();
-                let too_soon = typing_last_sent_h
-                    .borrow()
-                    .get(&cid)
-                    .map(|last| now_ms - *last < 3_000)
-                    .unwrap_or(false);
-                if !too_soon {
-                    typing_gateway_h.announce_typing(cid);
-                    typing_last_sent_h.borrow_mut().insert(cid, now_ms);
-                }
-            }
-        }
-        composer_sig.set(s);
-        (recompute2)();
-        (emoji_recompute2)();
-    };
-    // Select a suggestion: replace the partial `@partial` with
-    // `@fullusername ` (truncating at the active `@`) and close the dropdown.
-    // Held in an `Rc` so both the key handler and the row click handler can
-    // share it. Rc is Clone but NOT Copy, so each `move` closure that needs
-    // its own handle gets a fresh `.clone()` from the original `ac`/`apply`
-    // right before capture -- the earlier `ac_state` binding above was
-    // already consumed by `recompute`'s closure.
-    let ac_state = ac.clone();
-    let apply = Rc::new(move |username: &str| {
-        let mut text = composer_sig.get();
-        if let Some(at) = text.rfind('@') {
-            text.truncate(at);
-        }
-        text.push('@');
-        text.push_str(username);
-        text.push(' ');
-        composer_sig.set(text);
-        *ac_state.borrow_mut() = (String::new(), 0);
-        ac_hi_sig.set(0);
-        ac_sugg.set(Vec::new());
-    });
-    // Layered key handler: while the dropdown is open, Enter/Tab select the
-    // highlighted suggestion (swallowing the key so it does NOT send the
-    // message), arrows move the highlight, and Escape closes; everything else
-    // falls through to the platform default (which still routes Enter to send
-    // when the dropdown is closed).
-    let ac_state = ac.clone();
-    let apply_for_key = apply.clone();
-    let ac_key = move |ev: &KeyEvent| {
-        let (q, hi) = ac_state.borrow().clone();
-        let open = !q.is_empty() || !ac_sugg.get().is_empty();
-        if !open {
-            return KeyOutcome::Default;
-        }
-        match ev.key.as_str() {
-            // Shift+Enter is the newline key even while the list is open:
-            // only plain Enter (and Tab) act on the suggestion list.
-            "Enter" if ev.shift => KeyOutcome::Default,
-            "Enter" | "Tab" => {
-                let list = ac_sugg.get().clone();
-                match list.get(hi as usize) {
-                    Some(u) => {
-                        (apply_for_key)(u.as_str());
-                        KeyOutcome::PreventDefault
-                    }
-                    None => {
-                        // Highlight out of range: close the dropdown and let
-                        // Enter send (Tab: swallow).
-                        *ac_state.borrow_mut() = (String::new(), 0);
-                        ac_hi_sig.set(0);
-                        ac_sugg.set(Vec::new());
-                        if ev.key == "Tab" {
-                            KeyOutcome::PreventDefault
-                        } else {
-                            KeyOutcome::Default
-                        }
-                    }
-                }
-            }
-            "ArrowDown" | "ArrowUp" => {
-                let count = ac_sugg.get().len() as i64;
-                if count > 0 {
-                    let n = if ev.key == "ArrowDown" {
-                        (hi + 1) % count
-                    } else {
-                        (hi - 1 + count) % count
-                    };
-                    ac_state.borrow_mut().1 = n;
-                    ac_hi_sig.set(n);
-                }
-                KeyOutcome::PreventDefault
-            }
-            "Escape" => {
-                *ac_state.borrow_mut() = (String::new(), 0);
-                ac_hi_sig.set(0);
-                ac_sugg.set(Vec::new());
-                KeyOutcome::PreventDefault
-            }
-            _ => KeyOutcome::Default,
-        }
-    };
-    // The dropdown element: absolutely positioned above the composer input,
-    // showing only when there is an active query with matching members.
-    let ac_render = ac.clone();
-    let ac_hi_r = ac_hi.clone();
-    let ac_el = switch(
-        move || suggestions.get(),
-        move |list: &Vec<String>| {
-            let apply_touch = apply.clone();
-            let q = ac_render.borrow().0.clone();
-            let hi = ac_hi_r.get();
-            if q.is_empty() {
-                return ui! {
-                    view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {}
-                };
-            }
-            ui! {
-                view(style = StyleRules {
-                    position: Some(Position::Absolute),
-                    left: Some(px(16.0)),
-                    right: Some(px(16.0)),
-                    bottom: Some(px(60.0)),
-                    max_height: Some(px(190.0)),
-                    background: Some(col(BG_SIDEBAR)),
-                    overflow: Some(Overflow::Hidden),
-                    ..rounded(8.0)
-                }) {
-                    scroll_view(style = StyleRules {
-                        flex_grow: Some(grow(1.0)),
-                        ..Default::default()
-                    }) {
-                        // Keyed on the suggestion username: the list reorders
-                        // as the query narrows, so rows must track names.
-                        for (i, name) in list.iter().enumerate(), key = name.clone() {
-                            { suggestion_row(i as i64, name.clone(), hi, apply_touch.clone()) }
-                        }
-                    }
-                }
-            }
+    // What can complete the word being written.
+    let completions = Completions::of(composer, Names::Server);
+    // Each channel has its own draft. The completions, and what was wrong with
+    // a file, belong to the draft that goes away.
+    let field: Ref<TextAreaHandle> = Ref::new();
+    drafts::keep(
+        active_live_channel,
+        in_box,
+        move |draft| {
+            let (target, quoted) = draft.reply.unzip();
+            composer.set(draft.text);
+            reply_target.set(target);
+            reply_ctx.set(quoted);
+            pending_attachment.set(draft.files);
+            attach_error.set(String::new());
+            completions.close();
+        },
+        move || {
+            field.with(|field| field.focus());
         },
     );
 
-    // --- :emoji: autocomplete wiring ---------------------------------------
-    // Selecting a row replaces the open `:partial` with the emoji and closes
-    // the list. While the list is open the shortcode run reaches the end of
-    // the text, so the opening colon is the LAST one in the text — the same
-    // `rfind` truncation the @-mention `apply` does on the last `@`.
-    let emoji_composer_apply = composer.clone();
-    let emoji_apply = Rc::new(move |insertion: String| {
-        let mut text = emoji_composer_apply.get();
-        if let Some(colon) = text.rfind(':') {
-            text.truncate(colon);
+    // The caret comes back from a message that was being changed.
+    let was_changing = Cell::new(false);
+    runtime_core::effect!({
+        let is_changing = live_editing.get().is_some();
+        let here = || mobile::takes_caret() && on_screen.get() == active_live_channel.get();
+        if was_changing.replace(is_changing) && !is_changing && runtime_core::untrack(here) {
+            field.with(|field| field.focus());
         }
-        text.push_str(&insertion);
-        emoji_composer_apply.set(text);
-        emoji_query.set(String::new());
-        emoji_hi.set(0);
-        emoji_sugg.set(Vec::new());
     });
-    // Layered key handler, mirroring `ac_key`: while the list is open,
-    // Enter/Tab insert the highlighted row (swallowing the key so it does NOT
-    // send), arrows move the highlight, Escape closes; Shift+Enter stays the
-    // newline key. When the list is closed everything falls through, so a
-    // plain Enter still sends the message.
-    let emoji_query_key = emoji_query.clone();
-    let emoji_sugg_key = emoji_sugg.clone();
-    let emoji_hi_key = emoji_hi.clone();
-    let emoji_apply_key = emoji_apply.clone();
-    let emoji_ac_key = move |ev: &KeyEvent| {
-        let open = !emoji_query_key.get().is_empty() || !emoji_sugg_key.get().is_empty();
-        if !open {
-            return KeyOutcome::Default;
-        }
-        match ev.key.as_str() {
-            "Enter" if ev.shift => KeyOutcome::Default,
-            "Enter" | "Tab" => {
-                let hi = emoji_hi_key.get();
-                let list = emoji_sugg_key.get().clone();
-                match list.get(hi as usize) {
-                    Some(s) => {
-                        (emoji_apply_key)(s.insertion());
-                        KeyOutcome::PreventDefault
-                    }
-                    None => {
-                        // Highlight out of range: close the list and let
-                        // Enter send (Tab: swallow).
-                        emoji_query_key.set(String::new());
-                        emoji_hi_key.set(0);
-                        emoji_sugg_key.set(Vec::new());
-                        if ev.key == "Tab" {
-                            KeyOutcome::PreventDefault
-                        } else {
-                            KeyOutcome::Default
-                        }
-                    }
-                }
-            }
-            "ArrowDown" | "ArrowUp" => {
-                let count = emoji_sugg_key.get().len() as i64;
-                if count > 0 {
-                    let hi = emoji_hi_key.get();
-                    let n = if ev.key == "ArrowDown" {
-                        (hi + 1) % count
-                    } else {
-                        (hi - 1 + count) % count
-                    };
-                    emoji_hi_key.set(n);
-                }
-                KeyOutcome::PreventDefault
-            }
-            "Escape" => {
-                emoji_query_key.set(String::new());
-                emoji_hi_key.set(0);
-                emoji_sugg_key.set(Vec::new());
-                KeyOutcome::PreventDefault
-            }
-            _ => KeyOutcome::Default,
-        }
-    };
-    // The popup element: the mention dropdown's machinery (absolute list
-    // above the composer, rows keyed by their content, the shared `apply` on
-    // tap), switched on query + highlight + list so every rebuild reads
-    // current state.
-    let emoji_ac_el = crate::emoji_autocomplete::dropdown(
-        emoji_query.clone(),
-        emoji_hi.clone(),
-        emoji_sugg.clone(),
-        emoji_apply.clone(),
-    );
-
-    // --- staged-attachment chip + emoji popover --------------------------
-    // Both are pure-local-UI affordances for the two composer icon buttons
-    // (`+` = stage/unstage a mock attachment, smile = toggle the emoji grid).
-    // They are positioned siblings of the composer inside the same
-    // `Position::Relative` ancestor that already holds `ac_el`, so both anchor
-    // correctly: the chip is a normal (in-flow) row just above the input and
-    // collapses to zero height when nothing is staged, while the emoji popover
-    // is `Position::Absolute` floating just above the composer.
-
-    // Staged-attachment strip: the composer's pending images, each a small
-    // thumbnail cell with an 'x' that removes just that entry (the send
-    // consumes the whole list). `switch` on the staged `Vec<PendingImage>`
-    // rebuilds on every stage/removal/send; empty renders zero height.
-    // `strip_pending` is a `Copy` handle on `pending_attachment`; the nested
-    // `on_touch` `move` closure gets a fresh per-render copy (`rm`) so it
-    // never moves the outer closure's handle (E0507 pattern from `chip_clear`).
 
     // Attach flow: open the file picker (multi-image) and stage every picked
     // file through `stage_attachment` — the SAME validate + encode the
     // avatar-upload picker callback runs (`profile_settings`), against the
-    // message-attachment limits. Rejections (bad type / oversize / over
-    // count) land in the visible `attach_error` line below the composer.
+    // message-attachment limits. Rejections (empty / oversize / over count)
+    // land in the visible `attach_error` line below the composer.
     // Same busy/error/picker triple idiom as the profile screen's avatar
     // upload; the '+' button calls it from its `on_touch`.
     let do_attach = move || {
         if attach_busy.get() {
             return;
         }
+        let Some(channel) = active_live_channel.get() else { return };
         let busy = attach_busy;
         let err = attach_error;
         let pending = pending_attachment;
@@ -614,8 +127,8 @@ pub(super) fn build(s: &ShellState) -> ComposerParts {
             // there, and the '+' handler rebuilds the composer it is inside.
             &crate::app::shell_alive(),
             // The picker and each file read await in the future; every signal
-            // write happens in the callback. Per-file results keep their order
-            // so `err` ends up reflecting the last file's outcome, as before.
+            // write happens in the callback. Per-file results keep their
+            // order, and `err` keeps what was wrong with the last refused one.
             async move {
                 match FilePicker::new()
                     .pick(PickRequest::documents(Vec::<String>::new()).multiple())
@@ -643,18 +156,28 @@ pub(super) fn build(s: &ShellState) -> ComposerParts {
             },
             move |picked| {
                 let (picker_err, staged) = picked;
+                busy.set(false);
+                // The files go with the message they were picked for. Its
+                // channel may have been left meanwhile, with the line that says
+                // what is wrong.
+                let here = active_live_channel.get() == Some(channel);
+                let refused = move |msg: String| if here { err.set(msg) } else { crate::toast::failed(msg) };
                 if let Some(msg) = picker_err {
-                    err.set(msg);
-                    busy.set(false);
+                    refused(msg);
                     return;
                 }
                 for (name, mime, read) in staged {
                     match read {
-                        Ok(bytes) => stage_attachment(pending.clone(), nextk.clone(), err.clone(), name, mime, &bytes),
-                        Err(msg) => err.set(msg),
+                        Ok(bytes) if here => stage_attachment(pending, nextk, err, name, mime, &bytes),
+                        Ok(bytes) => {
+                            let file = staged_file(nextk, name, mime, &bytes);
+                            if let Err(msg) = file.and_then(|file| drafts::add_file(channel, file)) {
+                                refused(msg);
+                            }
+                        }
+                        Err(msg) => refused(msg),
                     }
                 }
-                busy.set(false);
             },
         );
     };
@@ -668,366 +191,100 @@ pub(super) fn build(s: &ShellState) -> ComposerParts {
         register_attach_stage_hook(pending_attachment.clone(), attach_next_key.clone(), attach_error.clone());
     };
 
-    let strip_pending = pending_attachment;
-    let attach_chip = switch(
-        move || pending_attachment.get(),
-        move |list: &Vec<PendingImage>| {
-            if list.is_empty() {
-                return ui! {
-                    view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {}
-                };
-            }
-            ui! {
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Column),
-                    margin_top: Some(px(8.0)),
-                    margin_bottom: Some(px(8.0)),
-                    margin_left: Some(px(16.0)),
-                    margin_right: Some(px(16.0)),
-                    gap: Some(px(8.0)),
-                    ..Default::default()
-                }) {
-                    for (entry, filename, _mime, url) in list.iter(), key = (*entry).clone() {
-                        { attachment_chip_cell(*entry, filename.clone(), url.clone(), strip_pending.clone()) }
-                    }
-                }
-            }
-        },
-    );
-
-    // Emoji popover: `switch` on `emoji_open`. Closed = a zero-height spacer
-    // (so it never occupies layout); open = a dark rounded panel floating just
-    // above the composer, holding a wrapped grid of clickable glyph cells.
-    // Clicking a glyph appends it to the composer text and closes the popover.
-    let emoji_open_sig = emoji_open;
-    let composer_e = composer;
-    let emoji_popover = switch(
-        move || emoji_open.get(),
-        move |open: &bool| {
-            if !open {
-                return ui! {
-                    view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {}
-                };
-            }
-            let c = composer_e;
-            let eo = emoji_open_sig;
-            let pick_cb: Rc<dyn Fn(String)> = Rc::new(move |glyph: String| {
-                let mut t = c.get();
-                // A custom emoji goes into the draft as `:name:`.
-                t.push_str(&crate::custom_emoji::plain(&glyph));
-                c.set(t);
-                eo.set(false);
-            });
-            ui! {
-                view(style = StyleRules {
-                    position: Some(Position::Absolute),
-                    right: Some(px(16.0)),
-                    bottom: Some(px(76.0)),
-                    z_index: Some(super::popups::POPUP_Z),
-                    ..Default::default()
-                }) {
-                    EmojiPicker(on_pick = Some(pick_cb))
-                }
-            }
-        },
-    );
-
-    // GIF popover: the same float as the emoji popover. Picking a GIF sends
-    // it at once as its own message (the draft stays in the composer), as a
-    // reply when one is active. Live channels only; the mock path has no
-    // gateway to send through.
-    let gif_popover = switch(
-        move || gif_open.get(),
-        move |open: &bool| {
-            if !open {
-                return ui! {
-                    view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {}
-                };
-            }
-            let pick_cb: Rc<dyn Fn(discord_server::gifs::Gif)> = Rc::new(move |gif: discord_server::gifs::Gif| {
-                gif_open.set(false);
-                let Some(live_cid) = active_live_channel.get() else { return };
-                crate::app::request_scroll_to_latest();
-                gateway.send_message(
-                    live_cid,
-                    discord_server::gifs::gif_message(&gif),
-                    reply_target.get(),
-                    Vec::new(),
-                    None,
-                );
-                reply_ctx.set(None);
-                reply_target.set(None);
-            });
-            ui! {
-                view(style = StyleRules {
-                    position: Some(Position::Absolute),
-                    right: Some(px(16.0)),
-                    bottom: Some(px(76.0)),
-                    z_index: Some(super::popups::POPUP_Z),
-                    ..Default::default()
-                }) {
-                    GifPicker(on_pick = Some(pick_cb))
-                }
-            }
-        },
-    );
-
-    // Sticker popover: the same float. Picking a sticker sends it at once as
-    // its own message (the draft stays), as a reply when one is active.
-    let sticker_open = signal(false);
-    let sticker_popover = switch(
-        move || sticker_open.get(),
-        move |open: &bool| {
-            if !open {
-                return ui! {
-                    view(style = StyleRules { height: Some(px(0.0)), ..Default::default() }) {}
-                };
-            }
-            let pick_cb: Rc<dyn Fn(crate::backend::Sticker)> = Rc::new(move |s: crate::backend::Sticker| {
-                sticker_open.set(false);
-                let Some(live_cid) = active_live_channel.get() else { return };
-                crate::app::request_scroll_to_latest();
-                gateway.send_message(live_cid, String::new(), reply_target.get(), Vec::new(), Some(s.id));
-                reply_ctx.set(None);
-                reply_target.set(None);
-            });
-            ui! {
-                view(style = StyleRules {
-                    position: Some(Position::Absolute),
-                    right: Some(px(16.0)),
-                    bottom: Some(px(76.0)),
-                    z_index: Some(super::popups::POPUP_Z),
-                    ..Default::default()
-                }) {
-                    StickerPicker(on_pick = Some(pick_cb))
-                }
-            }
-        },
-    );
-
-    // Layer the autocomplete key handler in front of the send (`on_enter`)
-    // handler: autocomplete runs first and returns `Default` whenever the
-    // dropdown is closed, so the send path still receives the key otherwise.
-    let ac_key2 = ac_key.clone();
-    let emoji_key2 = emoji_ac_key.clone();
-    let send_enter = on_enter.clone();
-    let composer_key = move |ev: &KeyEvent| {
-        let r = (ac_key2)(ev);
-        if r != KeyOutcome::Default {
-            return r;
-        }
-        // The emoji autocomplete layers between the mention dropdown and
-        // send: it only acts while its own list is open, so a plain Enter
-        // still sends the message when it is closed.
-        let r = (emoji_key2)(ev);
-        if r != KeyOutcome::Default {
-            return r;
-        }
-        (send_enter)(ev)
+    // A picked GIF or sticker is sent at once as its own message (the draft
+    // stays in the composer), as a reply when one is active.
+    let send_picked = move |text: String, sticker: Option<&crate::backend::Sticker>| {
+        message_picker.set(None);
+        let Some(live_cid) = active_live_channel.get() else { return };
+        crate::app::request_scroll_to_latest();
+        outbox::send(live_cid, drafts::Draft { text, reply: take_reply(), ..Default::default() }, sticker);
     };
-
-    // The composer input is a real multi-line text area: a modified Enter
-    // falls through to the platform default, which inserts a newline, and a
-    // pasted block keeps its newlines. It grows with the content up to
-    // `COMPOSER_MAX_ROWS` lines, then scrolls inside itself. `text_area`
-    // takes its placeholder at create time and the placeholder names the
-    // active channel, so a keyed switch rebuilds the input whenever that
-    // name changes. The handlers and the value signal are shared handles:
-    // the switch's render closure runs once per rebuild, and closures are
-    // not `Clone`.
-    let composer_key_rc: Rc<dyn Fn(&KeyEvent) -> KeyOutcome> = Rc::new(composer_key);
-    let update_on_type_rc: Rc<dyn Fn(String)> = Rc::new(update_on_type);
-    let composer_for_input = composer.clone();
-    let composer_input = switch(
-        {
-            let placeholder = composer_placeholder.read_only();
-            move || placeholder.get()
-        },
-        move |ph: &Option<String>| {
-            let mut builder = runtime_vocabulary::builders::text_area()
-                .value(composer_for_input.clone())
-                .on_change({
-                    let update = update_on_type_rc.clone();
-                    move |v: String| (update)(v)
-                })
-                .on_key_down({
-                    let key = composer_key_rc.clone();
-                    move |ev: &KeyEvent| (key)(ev)
-                })
-                .max_rows(COMPOSER_MAX_ROWS)
-                .style(StyleRules {
-                    // Starts at the bar's 40px field height and grows with
-                    // the content; the borderless-field recipe comes from
-                    // `borderless_input`, carrying over only the horizontal
-                    // padding, transparent fill, flex grow and default text
-                    // colour.
-                    flex_grow: Some(grow(1.0)),
-                    min_height: Some(px(COMPOSER_MIN_HEIGHT)),
-                    padding_left: Some(px(12.0)),
-                    padding_right: Some(px(12.0)),
-                    background: Some(col("transparent")),
-                    color: Some(col(TEXT)),
-                    ..borderless_input()
-                });
-            if let Some(placeholder) = ph {
-                builder = builder.placeholder(placeholder.clone());
-            }
-            builder.test_id("composer").build()
-        },
-    );
-
-    // Per-icon hover chips inside the bar (the `nav_row` pattern in
-    // `settings_suite`: a `hovered` signal fed by `on_hover`, read by the
-    // slot's style and its glyph colour).
-    let attach_hovered: Signal<bool> = signal(false);
-    let emoji_hovered: Signal<bool> = signal(false);
+    let on_gif: Rc<dyn Fn(discord_server::gifs::Gif)> =
+        Rc::new(move |gif| send_picked(discord_server::gifs::gif_message(&gif), None));
+    let on_sticker: Rc<dyn Fn(crate::backend::Sticker)> = Rc::new(move |sticker| send_picked(String::new(), Some(&sticker)));
 
     // The composer column: built from the send handlers (enter/stop/close)
     // defined in the closures above.
     let composer_area = ui! {
-        view(style = StyleRules {
-            position: Some(Position::Relative),
-            flex_direction: Some(FlexDirection::Column),
-            ..Default::default()
-        }) {
-            // "Failed to send - Retry" banner: UI chrome directly above
-            // the composer (NOT in the message list). Reads the
-            // `send_failed` signal — set when the backend answers a
-            // send with an `Error` frame — and clears it on tap (the
-            // user resends to retry). While unset it renders nothing.
-            SendFailedIndicator(failed = send_failed.clone())
-            // "Replying to <author>: <snippet>" strip: shows while a
-            // message's Reply action is active (the per-row action bar
-            // sets `reply_ctx`), directly above the composer. Its "×"
-            // clears the same signal the bar reads. Zero-size (nothing
-            // rendered) while no reply is active.
-            reply_preview(reply_ctx, reply_target)
-            attach_chip
-            emoji_popover
-            gif_popover
-            sticker_popover
-            ac_el
-            // :emoji: autocomplete: the suggestion list above the composer,
-            // shown only while an open `:shortcode` token is at the end of
-            // the text (same absolute-positioned machinery as `ac_el`).
-            emoji_ac_el
-            // Slash-command autocomplete: shown only while the composer
-            // text actually starts with "/" (a real slash command is
-            // being typed), not on every render. `composer` is the
-            // live text signal.
-            if composer.get().starts_with('/') {
-                SlashCommandDropdown()
-            }
-            view(style = composer_style) {
-                // '+' icon slot inside the bar, on the left: transparent
-                // chip that lightens (BG_HOVER) and the glyph lightens
-                // (INTERACTIVE) while hovered.
-                // Hidden without Attach Files (once permissions have loaded).
-                view(style = move || StyleRules {
-                    width: Some(px(if !crate::mentions::perms_known() || crate::mentions::can_here(discord_server::permissions::Permissions::ATTACH_FILES) { 28.0 } else { 0.0 })),
-                    height: Some(px(28.0)),
-                    overflow: Some(Overflow::Hidden),
-                    align_items: Some(AlignItems::Center),
-                    justify_content: Some(JustifyContent::Center),
-                    flex_shrink: Some(grow(0.0)),
-                    background: Some(col(if attach_hovered.get() { BG_HOVER } else { "transparent" })),
-                    ..rounded(14.0)
-                }, test_id = "composer-attach") {
-                    icon(PLUS).color(move || theme::live(if attach_hovered.get() { theme::INTERACTIVE } else { TEXT_MUTED })).size(16.0)
-                }
-                .on_hover(move |on| attach_hovered.set(on))
-                // `+` = open the file picker and stage a real image
-                // attachment (up to the shared per-message cap). The
-                // strip above the composer mirrors the staged list.
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Ended {
-                        do_attach();
-                    }
-                    TouchResponse::CONSUMED
-                })
-                { composer_input }
-                // GIF = open/close the GIF picker (closes the emoji one,
-                // like the reference app). Chip shared with the DM composer.
-                // Hidden when the backend has no GIF service.
-                if crate::backend::capabilities().gifs {
-                    gif_button(gif_open, vec![emoji_open, sticker_open])
-                }
-                // Sticker = open/close the sticker picker (closes the others).
-                // Hidden when the backend has no stickers.
-                if crate::backend::capabilities().stickers {
-                    StickerButton(on = sticker_open, close_others = vec![gif_open, emoji_open])
-                }
-                view(style = move || StyleRules {
-                    width: Some(px(28.0)),
-                    height: Some(px(28.0)),
-                    align_items: Some(AlignItems::Center),
-                    justify_content: Some(JustifyContent::Center),
-                    flex_shrink: Some(grow(0.0)),
-                    background: Some(col(if emoji_hovered.get() { BG_HOVER } else { "transparent" })),
-                    ..rounded(14.0)
-                }, test_id = "composer-emoji") {
-                    image(
-                        src = move || crate::composer_icons::emoji_url(
-                            theme::live(if emoji_hovered.get() { theme::INTERACTIVE } else { theme::TEXT_MUTED }).0
-                        ),
-                        alt = "Emoji",
-                        style = StyleRules { width: Some(px(24.0)), height: Some(px(24.0)), ..Default::default() },
+        view(style = MessageArea().narrow(rx!(if mobile::is_phone() { MessageAreaNarrow::Yes } else { MessageAreaNarrow::No }))) {
+            CompletionList(of = completions)
+            // Without a channel there is nowhere to write to. Until it is
+            // known which one opens, the box keeps its place.
+            if active_live_channel.get().is_some() {
+                view(style = MessageBox()) {
+                    ReplyBar(reply = reply_ctx, on_cancel = move || { take_reply(); })
+                    StagedFiles(files = pending_attachment)
+                    PickerPanel(
+                        open = message_picker,
+                        text = composer,
+                        field = field,
+                        emoji = EmojiSet::Server,
+                        on_gif = Some(on_gif.clone()),
+                        on_sticker = Some(on_sticker.clone()),
                     )
-                }
-                .on_hover(move |on| emoji_hovered.set(on))
-                // Smile = open/close the emoji popover (a `Copy` handle
-                // on `emoji_open`, mirroring the attachment button).
-                .on_touch(move |ev| {
-                    if ev.phase == TouchPhase::Ended {
-                        gif_open.set(false);
-                        sticker_open.set(false);
-                        emoji_open.set(!emoji_open.get());
-                    }
-                    TouchResponse::CONSUMED
-                })
-                // When the open channel lacks Send Messages, a muted line
-                // covers the bar (once permissions have loaded). Reactive so
-                // a denial that lands while the composer is open — and a
-                // channel switch — re-evaluates it.
-                switch(
-                    // Only with a channel open: `can_here` is false when none is,
-                    // which would show a denial before the user has chosen one.
-                    move || active_live_channel.get().is_some()
-                        && crate::mentions::perms_known()
-                        && !crate::mentions::can_here(discord_server::permissions::Permissions::SEND_MESSAGES),
-                    move |show: &bool| {
-                        if !show {
-                            return ui! {
-                                view(style = StyleRules {
-                                    width: Some(px(0.0)),
-                                    height: Some(px(0.0)),
-                                    ..Default::default()
-                                }) {}
-                            };
-                        }
-                        ui! {
-                            view(style = StyleRules {
-                                position: Some(Position::Absolute),
-                                left: Some(px(0.0)),
-                                right: Some(px(0.0)),
-                                top: Some(px(0.0)),
-                                bottom: Some(px(0.0)),
-                                padding_left: Some(px(16.0)),
-                                flex_direction: Some(FlexDirection::Row),
-                                align_items: Some(AlignItems::Center),
-                                background: Some(col(COMPOSER)),
-                                ..rounded(8.0)
-                            }, test_id = "composer-no-permission") {
-                                text(style = StyleRules {
-                                    font_size: Some(px(14.0)),
-                                    color: Some(col(TEXT_MUTED)),
-                                    ..Default::default()
-                                }) { "You don't have permission to send messages in this channel.".to_string() }
+                    view(style = MessageLine()) {
+                        // Left out without Attach Files.
+                        if !crate::mentions::denied_here(discord_server::permissions::Permissions::ATTACH_FILES) {
+                            view(style = MessageButtons()) {
+                                IconButton(
+                                    test_id = "composer-attach",
+                                    label = "Attach a File",
+                                    glyph = PLUS,
+                                    size = IconButtonSize::Large,
+                                    on_press = do_attach,
+                                )
                             }
-                            .on_touch(|_| TouchResponse::CONSUMED)
                         }
-                    },
-                )
+                        MessageField(
+                            test_id = "composer",
+                            conversation = active_live_channel,
+                            text = composer,
+                            placeholder = composer_placeholder,
+                            completions = completions,
+                            field = field,
+                            on_send = do_send,
+                        )
+                        view(style = MessageButtons()) {
+                            // Hidden when the backend has no GIF service.
+                            if crate::backend::capabilities().gifs {
+                                PickerButton(kind = BoxPicker::Gif, open = message_picker)
+                            }
+                            // Hidden when the backend has no stickers.
+                            if crate::backend::capabilities().stickers {
+                                PickerButton(kind = BoxPicker::Sticker, open = message_picker)
+                            }
+                            PickerButton(kind = BoxPicker::Emoji, open = message_picker)
+                        }
+                    }
+                    // When the open channel lacks Send Messages, a muted line
+                    // covers the box. Reactive so a denial that lands while the
+                    // composer is open — and a channel switch — re-evaluates it.
+                    if crate::mentions::denied_here(discord_server::permissions::Permissions::SEND_MESSAGES) {
+                        view(style = StyleRules {
+                            position: Some(Position::Absolute),
+                            left: Some(px(0.0)),
+                            right: Some(px(0.0)),
+                            top: Some(px(0.0)),
+                            bottom: Some(px(0.0)),
+                            padding_left: Some(px(16.0)),
+                            flex_direction: Some(FlexDirection::Row),
+                            align_items: Some(AlignItems::Center),
+                            background: Some(col(COMPOSER)),
+                            ..rounded(8.0)
+                        }, test_id = "composer-no-permission") {
+                            text(style = StyleRules {
+                                font_size: Some(px(14.0)),
+                                color: Some(col(TEXT_MUTED)),
+                                ..Default::default()
+                            }) { "You don't have permission to send messages in this channel.".to_string() }
+                        }
+                        .on_touch(|_| TouchResponse::CONSUMED)
+                    }
+                }
+            } else if !arrived.get() {
+                view(style = MessageBox()) {
+                    view(style = MessageLine()) {}
+                }
             }
             // Visible rejection line for the attach flow: a bad type
             // / oversize / over-count pick (or a picker error) shows
@@ -1047,35 +304,7 @@ pub(super) fn build(s: &ShellState) -> ComposerParts {
 
 #[cfg(test)]
 mod tests {
-    use runtime_core::KeyEvent;
-
-    use super::{enter_action, EnterAction};
     use crate::emoji_autocomplete::shortcode_context;
-
-    #[test]
-    fn plain_enter_still_sends() {
-        // A plain Enter on the composer sends the message.
-        assert_eq!(enter_action(&KeyEvent::new("Enter")), EnterAction::Send);
-    }
-
-    #[test]
-    fn shift_enter_inserts_newline() {
-        // Shift+Enter does not send: the platform default runs and inserts
-        // a newline. The other modifiers behave the same way.
-        let shift = KeyEvent { shift: true, ..KeyEvent::new("Enter") };
-        assert_eq!(enter_action(&shift), EnterAction::Newline);
-        let ctrl = KeyEvent { ctrl: true, ..KeyEvent::new("Enter") };
-        assert_eq!(enter_action(&ctrl), EnterAction::Newline);
-        let alt = KeyEvent { alt: true, ..KeyEvent::new("Enter") };
-        assert_eq!(enter_action(&alt), EnterAction::Newline);
-        let meta = KeyEvent { meta: true, ..KeyEvent::new("Enter") };
-        assert_eq!(enter_action(&meta), EnterAction::Newline);
-        // An open IME composition owns Enter: neither send nor newline.
-        let composing = KeyEvent { composing: true, ..KeyEvent::new("Enter") };
-        assert_eq!(enter_action(&composing), EnterAction::Other);
-        // Keys that are not Enter are not this layer's business.
-        assert_eq!(enter_action(&KeyEvent::new("a")), EnterAction::Other);
-    }
 
     #[test]
     fn pasted_newlines_survive() {

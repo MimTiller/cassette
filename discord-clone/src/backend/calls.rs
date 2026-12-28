@@ -40,10 +40,12 @@ use std::cell::RefCell;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::collections::BTreeMap;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use std::rc::Rc;
 
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+use crate::backend::call_media::NOT_CONNECTED;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use crate::backend::video_feeds::VideoFeed;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -70,6 +72,9 @@ thread_local! {
     /// The one live call. Dropping the `Call` hangs up: it closes the link,
     /// releases the mic, and stops every playback output.
     static LIVE: Rc<RefCell<Option<Call>>> = Rc::default();
+    /// Moves with every hang-up. A dial that finds it moved was given up
+    /// before the relay answered, and does not become the live call.
+    static DIAL: Cell<u32> = const { Cell::new(0) };
     /// The channel the live call belongs to, and 0 for none.
     static CHANNEL: RefCell<i64> = RefCell::new(0);
     /// The user our own grant speaks for (the grant's user field): our mic
@@ -78,19 +83,64 @@ thread_local! {
     /// When the live call joined, on `epoch_millis`: the audio elements'
     /// playing position (their clock is wall-clock while they play).
     static JOINED_AT: RefCell<i64> = RefCell::new(0);
+    /// Whether our microphone sends silence. The person's own choice, like
+    /// [`DEAFENED`]: both hold from one call to the next.
+    static MIC_OFF: Cell<bool> = const { Cell::new(false) };
     /// Whether our playback is muted for everyone — LOCAL deafen: gain 0
     /// here, nothing is sent to the room.
-    static DEAFENED: Cell<bool> = Cell::new(false);
+    static DEAFENED: Cell<bool> = const { Cell::new(false) };
     /// When each relay number's audio last looked live (their announcement,
     /// or a level the receive loop just updated), on `epoch_millis`.
     static HEARD: RefCell<HashMap<u32, i64>> = RefCell::new(HashMap::new());
     /// Each remote's volume as THIS tab has it: slider position (0.0 silent,
-    /// 1.0 as sent, 2.0 double), keyed by RWND user id as text. LOCAL ONLY:
+    /// 1.0 as sent, 2.0 double), keyed by RWND user id. LOCAL ONLY:
     /// the gain rides this tab's own `Call`, nothing is sent to the room.
-    static VOLUMES: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+    static VOLUMES: RefCell<HashMap<i64, f32>> = RefCell::new(HashMap::new());
     /// Which remotes this tab has locally muted (mute keeps the volume:
     /// unmuting restores the position above). LOCAL ONLY.
-    static MUTED: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+    static MUTED: RefCell<HashMap<i64, bool>> = RefCell::new(HashMap::new());
+}
+
+/// `user_id` as the relay names them: by the UUID that is in their grant.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn relay_name(user_id: i64) -> String {
+    crate::backend::idea_chat::live::wire_of(user_id).simple().to_string()
+}
+
+/// What this tab plays `user_id` at: nothing while it is deafened or has them
+/// muted, else their slider's position, through `taper`.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn gain_of(user_id: i64) -> f32 {
+    if DEAFENED.with(Cell::get) || MUTED.with(|m| m.borrow().get(&user_id).copied().unwrap_or(false)) {
+        return 0.0;
+    }
+    taper(VOLUMES.with(|v| v.borrow().get(&user_id).copied().unwrap_or(1.0)))
+}
+
+/// The gains of everybody whose volume was changed, or who was muted, in this
+/// tab, by their relay name. The call's gain for everybody else leaves them out.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn own_gains() -> HashMap<String, f32> {
+    let mut users: HashSet<i64> = VOLUMES.with(|v| v.borrow().keys().copied().collect());
+    MUTED.with(|m| users.extend(m.borrow().keys()));
+    users.into_iter().map(|user| (relay_name(user), gain_of(user))).collect()
+}
+
+/// The gain for everybody [`own_gains`] leaves out.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn default_gain() -> f32 {
+    if DEAFENED.with(Cell::get) { 0.0 } else { 1.0 }
+}
+
+/// Play the live call at the volumes this tab has now.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn apply_gains() {
+    with_call(|c| {
+        c.set_default_volume(default_gain());
+        for (user, gain) in own_gains() {
+            c.set_user_volume(&user, gain);
+        }
+    });
 }
 
 /// A handle to the live call for the `call-session` functions that take one
@@ -112,7 +162,6 @@ fn with_call<T>(f: impl FnOnce(&Call) -> T) -> Option<T> {
 /// (`g1.<room>.<user>.<send>.…`): the relay refuses a grant whose room is
 /// not the room it is admitted to, so the grant — not a re-derivation —
 /// names the room.
-#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn room_of(grant: &str) -> String {
     grant.split('.').nth(1).unwrap_or("").to_string()
@@ -190,26 +239,11 @@ pub(crate) fn session_settings(suppression: Suppression) -> Settings {
         model: ModelSettings::default(),
         // DeepFilterNet 3's weights (8 MB), fetched at the first join that wants them; the deploy puts them here.
         model_path: MODEL_PATH,
-        // This tab's remembered per-person positions survive a hang-up:
-        // the first words a muted or dialed remote says after a rejoin are
-        // already at their level. Muted wins over the position (which stays
-        // saved for unmute); a position's gain goes through `taper` exactly
-        // as the live seam path sends it, so 1.0 remains exactly as sent.
-        gains: VOLUMES.with(|v| {
-            let saved = v.borrow().clone();
-            let mutes = MUTED.with(|m| m.borrow().clone());
-            saved.iter()
-                .map(move |(user, position)| (
-                    user.clone(),
-                    if mutes.get(user).copied().unwrap_or(false) {
-                        0.0
-                    } else {
-                        taper(*position)
-                    },
-                ))
-                .collect::<HashMap<String, f32>>()
-        }),
-        default_gain: if DEAFENED.with(|d| d.get()) { 0.0 } else { 1.0 },
+        // What this tab remembers of people survives a hang-up: the first
+        // words a muted or dialed remote says after a rejoin are already at
+        // their level.
+        gains: own_gains(),
+        default_gain: default_gain(),
     }
 }
 
@@ -232,10 +266,13 @@ pub(crate) fn renewal_fetch(_channel_id: i64) -> Fetch {
 
 /// Dial the relay and hold the call. The ticket carries the relay URL and
 /// the signed grant; a refused grant or an unreachable relay answers with
-/// `call-session`'s own sentence, shown under the voice row.
+/// `call-session`'s own sentence. A dial that was hung up meanwhile fails too,
+/// and lets go of the microphone.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Result<(), String> {
     hang_up();
+    let dial = DIAL.with(Cell::get);
+    let hear = move |text: String| on_control(dial, text);
     apply_audio_devices();
     let access = || Access {
         room: room_of(&grant),
@@ -250,23 +287,28 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
         crate::voice_prefs::BROWSER => Suppression::Browser,
         _ => Suppression::Neural,
     };
-    let joined = call_session::join(&relay, &relay_cert_hash(), access(), session_settings(suppression), on_control).await;
+    let joined = call_session::join(&relay, &relay_cert_hash(), access(), session_settings(suppression), hear).await;
     let call = match joined {
-        Err(e) if suppression == Suppression::Neural => {
+        Err(e) if impl_voice::is_about_the_model(&e) && is_latest(dial) => {
             log(&format!("[voice] noise suppression model unavailable ({e}); joining with the built-in suppressor"));
-            call_session::join(&relay, &relay_cert_hash(), access(), session_settings(Suppression::Browser), on_control).await?
+            call_session::join(&relay, &relay_cert_hash(), access(), session_settings(Suppression::Browser), hear).await?
         }
         other => other?,
     };
+    if !is_latest(dial) {
+        return Err("hung up before the relay answered".to_string());
+    }
     let publish = can_publish(&grant);
     LIVE.with(|l| *l.borrow_mut() = Some(call));
     CHANNEL.with(|c| c.replace(channel_id));
     OWN_USER.with(|u| u.replace(user_of(&grant)));
     JOINED_AT.with(|j| j.replace(epoch_millis()));
     HEARD.with(|h| h.borrow_mut().clear());
-    if !publish {
+    if !publish || MIC_OFF.with(Cell::get) {
         set_muted(&live(), true);
     }
+    // The settings are from before the dial, which takes a moment.
+    apply_gains();
     watch_audio(channel_id);
     Ok(())
 }
@@ -276,15 +318,22 @@ pub(crate) async fn connect(_channel_id: i64, _relay: String, _grant: String) ->
     Ok(())
 }
 
+/// Whether `dial` is still the one that counts.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn is_latest(dial: u32) -> bool {
+    DIAL.with(Cell::get) == dial
+}
+
 /// The session's control channel, for what took the call out of ours: the
 /// relay says `revoked` before closing a link the server kicked the caller
 /// out of (or `refused …` after a renewal the backend denied); anything
-/// else closing it is an ordinary loss. Either way we hang up: the server
-/// no longer lets this caller in, and the call's own state must not keep
-/// pretending they are in it.
+/// else closing it is an ordinary loss, which [`is_open`] tells of. On the
+/// first two we hang up: the server no longer lets this caller in, and the
+/// call's own state must not keep pretending they are in it. The last words of
+/// an earlier `dial` say nothing about the call of now.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-pub(crate) fn on_control(text: String) {
-    if text == "revoked" || text.starts_with("refused") {
+pub(crate) fn on_control(dial: u32, text: String) {
+    if is_latest(dial) && (text == "revoked" || text.starts_with("refused")) {
         log("call dropped: the relay took it out");
         hang_up();
     }
@@ -294,7 +343,7 @@ pub(crate) fn on_control(text: String) {
 /// stops every playback output. Answers whether a call was live.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn hang_up() -> bool {
-    DEAFENED.with(|d| d.set(false));
+    DIAL.with(|d| d.set(d.get().wrapping_add(1)));
     JOINED_AT.with(|j| j.replace(0));
     OWN_USER.with(|u| u.borrow_mut().clear());
     CHANNEL.with(|c| c.replace(0));
@@ -305,6 +354,18 @@ pub(crate) fn hang_up() -> bool {
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn hang_up() -> bool {
     false
+}
+
+/// Whether there is a live call and its link to the relay stands.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn is_open() -> bool {
+    with_call(|c| c.is_open()).unwrap_or(false)
+}
+
+/// Where calls have no media there is no link to lose.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn is_open() -> bool {
+    true
 }
 
 /// Leave the call (the seam's disconnect and channel-switch use this).
@@ -334,17 +395,20 @@ pub(crate) fn live_channels() -> Vec<i64> {
 
 /// Mute our mic (announced to the room), and deafen
 /// LOCAL ONLY: our playback gain goes to 0 for everyone, arriving audio
-/// still comes through the link, we simply hear none of it, and nothing we
-/// send changes.
+/// still comes through the link, we simply hear none of it. The live call
+/// takes both at once, and the next one starts with them.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-pub(crate) async fn apply_flags(_channel_id: i64, muted: bool, deafened: bool) {
-    set_muted(&live(), muted);
+pub(crate) fn hush(mic_off: bool, deafened: bool) {
+    MIC_OFF.with(|m| m.set(mic_off));
+    if with_call(|c| c.muted()).is_some_and(|off| off != mic_off) {
+        set_muted(&live(), mic_off);
+    }
     DEAFENED.with(|d| d.set(deafened));
-    with_call(|c| c.set_default_volume(if deafened { 0.0 } else { 1.0 }));
+    apply_gains();
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-pub(crate) async fn apply_flags(_channel_id: i64, _muted: bool, _deafened: bool) {}
+pub(crate) fn hush(_mic_off: bool, _deafened: bool) {}
 
 /// What this tab's live call is doing with its microphone: "muted" (it sends silence), "live", or "no call".
 /// The browser tests read it to prove a mute button really mutes the call and does not only tell the server.
@@ -362,8 +426,7 @@ pub(crate) fn mic_state() -> String {
     "no call".to_string()
 }
 
-/// LOCAL ONLY: our volume on one remote's audio, keyed by their RWND user id
-/// as text (the grant's user field, the roster's other end). `position` is
+/// LOCAL ONLY: our volume on one remote's audio. `position` is
 /// the slider's own scale — 1.0 is exactly as sent — and rides through
 /// `voice_dsp::taper` into `set_user_volume`, which applies it to every
 /// relay number that user holds and to any they open later. The position is
@@ -372,12 +435,8 @@ pub(crate) fn mic_state() -> String {
 /// tab's own `Call`.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn set_user_volume(_channel_id: i64, user_id: i64, position: f32) {
-    let user = user_id.to_string();
-    VOLUMES.with(|v| v.borrow_mut().insert(user.clone(), position));
-    // Mute wins over the position: dialing while muted saves the level for
-    // when the tab unmutes, but leaves the gain at zero now.
-    let muted = MUTED.with(|m| m.borrow().get(&user).copied().unwrap_or(false));
-    with_call(move |c| c.set_user_volume(user.as_str(), if muted { 0.0 } else { taper(position) }));
+    VOLUMES.with(|v| v.borrow_mut().insert(user_id, position));
+    with_call(|c| c.set_user_volume(&relay_name(user_id), gain_of(user_id)));
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -387,19 +446,27 @@ pub(crate) fn set_user_volume(_channel_id: i64, _user_id: i64, _position: f32) {
 /// above, so unmuting restores it.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn set_user_mute(_channel_id: i64, user_id: i64, on: bool) {
-    let user = user_id.to_string();
-    MUTED.with(|m| m.borrow_mut().insert(user.clone(), on));
-    let position = VOLUMES.with(|v| v.borrow().get(&user).copied().unwrap_or(1.0));
-    with_call(move |c| c.set_user_volume(user.as_str(), if on { 0.0 } else { taper(position) }));
+    MUTED.with(|m| m.borrow_mut().insert(user_id, on));
+    with_call(|c| c.set_user_volume(&relay_name(user_id), gain_of(user_id)));
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn set_user_mute(_channel_id: i64, _user_id: i64, _on: bool) {}
 
+/// Forget everybody's volume and mute.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn forget_volumes() {
+    VOLUMES.with(|v| v.borrow_mut().clear());
+    MUTED.with(|m| m.borrow_mut().clear());
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn forget_volumes() {}
+
 /// This tab's remembered slider position for `user_id` (1.0 = as sent).
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn get_user_volume(_channel_id: i64, user_id: i64) -> f32 {
-    VOLUMES.with(|v| v.borrow().get(&user_id.to_string()).copied().unwrap_or(1.0))
+    VOLUMES.with(|v| v.borrow().get(&user_id).copied().unwrap_or(1.0))
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -410,7 +477,7 @@ pub(crate) fn get_user_volume(_channel_id: i64, _user_id: i64) -> f32 {
 /// Whether this tab has `user_id` locally muted.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn get_user_muted(_channel_id: i64, user_id: i64) -> bool {
-    MUTED.with(|m| m.borrow().get(&user_id.to_string()).copied().unwrap_or(false))
+    MUTED.with(|m| m.borrow().get(&user_id).copied().unwrap_or(false))
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -422,7 +489,7 @@ pub(crate) fn get_user_muted(_channel_id: i64, _user_id: i64) -> bool {
 /// hook: `<user id>=<position>,<muted>` ("''" position defaults 1.0).
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn volume_state() -> String {
-    let mutes: HashMap<String, bool> = MUTED.with(|m| m.borrow().clone());
+    let mutes: HashMap<i64, bool> = MUTED.with(|m| m.borrow().clone());
     VOLUMES.with(|v| {
         v.borrow()
             .iter()
@@ -443,7 +510,7 @@ pub(crate) fn volume_state() -> String {
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), String> {
     let Some(video) = with_call(|c| c.video.clone()) else {
-        return if on { Err("you are not connected to this voice channel".to_string()) } else { Ok(()) };
+        return if on { Err(NOT_CONNECTED.to_string()) } else { Ok(()) };
     };
     if on {
         let (height, fps) = screen_options();
@@ -482,7 +549,7 @@ pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), S
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn set_camera(_channel_id: i64, on: bool) -> Result<(), String> {
     let Some(video) = with_call(|c| c.video.clone()) else {
-        return if on { Err("you are not connected to this voice channel".to_string()) } else { Ok(()) };
+        return if on { Err(NOT_CONNECTED.to_string()) } else { Ok(()) };
     };
     video.set_camera(on).await
 }
@@ -492,32 +559,55 @@ pub(crate) async fn set_camera(_channel_id: i64, on: bool) -> Result<(), String>
     if on { Err("no call is in progress".to_string()) } else { Ok(()) }
 }
 
-/// Whether this tab is still sharing its screen (the browser's own control
-/// can end a share; then we treat it as off and clean up on the next ask).
+/// Whether the live call sends this tab's screen (the video handle answers from its own senders).
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
-    let Some(video) = with_call(|c| c.video.clone()) else { return false };
-    if video.screen_ended() {
-        let _ = video.set_screen(false).await;
-        return false;
-    }
-    video.screen_on()
+pub(crate) fn is_screen_sharing() -> bool {
+    with_call(|c| c.video.screen_on()).unwrap_or(false)
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-pub(crate) async fn is_screen_sharing(_channel_id: i64) -> bool {
+pub(crate) fn is_screen_sharing() -> bool {
     false
 }
 
-/// Whether this tab's camera is on (the video handle answers from its own senders).
+/// Whether the screen share was ended with the browser's own control. The
+/// call goes on sending its last picture until [`set_screen_share`] stops it.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
-    let Some(video) = with_call(|c| c.video.clone()) else { return false };
-    video.camera_on()
+pub(crate) fn screen_share_ended() -> bool {
+    with_call(|c| c.video.screen_ended()).unwrap_or(false)
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-pub(crate) async fn is_camera_on(_channel_id: i64) -> bool {
+pub(crate) fn screen_share_ended() -> bool {
+    false
+}
+
+/// Whether this browser has a dialog to pick a screen in. Those on phones have none.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn has_screen_dialog() -> bool {
+    let mut at = js_sys::global().into();
+    for name in ["navigator", "mediaDevices", "getDisplayMedia"] {
+        match js_sys::Reflect::get(&at, &name.into()) {
+            Ok(next) => at = next,
+            Err(_) => return false,
+        }
+    }
+    at.is_function()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_screen_dialog() -> bool {
+    false
+}
+
+/// Whether the live call sends this tab's camera.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn is_camera_on() -> bool {
+    with_call(|c| c.video.camera_on()).unwrap_or(false)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn is_camera_on() -> bool {
     false
 }
 

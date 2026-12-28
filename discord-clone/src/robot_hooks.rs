@@ -149,18 +149,28 @@ fn custom_emoji_names() -> Result<Vec<String>, String> {
 }
 
 /// Upload a server icon for the active live server the way the settings
-/// panel's Upload icon button does, minus the native file picker (which no
+/// panel's Change Icon button does, minus the native file picker (which no
 /// in-page robot can tap): `mime` + base64 `data_b64` bytes run through the
 /// same validate → encode → `set_server_icon` path.
 #[runtime_core::robot_fn(name = "cassette.upload_server_icon")]
 async fn upload_server_icon(mime: String, data_b64: String) -> Result<String, String> {
     let sid = crate::mentions::server_id().ok_or_else(|| "no active live server".to_string())?;
     let bytes = crate::profile_settings::b64_decode(&data_b64)?;
-    let url = crate::profile_settings::validate_and_encode_small_image(&mime, &bytes, "icon")?;
+    let url = crate::profile_settings::encode_small_image(&mime, &bytes)?;
     match crate::backend::set_server_icon(sid, Some(url)).await {
         Ok(res) => Ok(res.icon_url.clone().unwrap_or_default()),
         Err(e) => Err(e),
     }
+}
+
+/// Upload a profile banner for the signed-in account the way its tile on the
+/// Profile Effects page does, minus the native file picker and the dialog that
+/// positions a still picture. Answers the picture's address.
+#[runtime_core::robot_fn(name = "cassette.upload_profile_banner")]
+async fn upload_profile_banner(mime: String, data_b64: String) -> Result<String, String> {
+    let bytes = crate::profile_settings::b64_decode(&data_b64)?;
+    let url = crate::profile_settings::encode_small_image(&mime, &bytes)?;
+    crate::backend::set_profile_banner(Some(url)).await.map(Option::unwrap_or_default)
 }
 
 /// Upload a custom emoji for the active live server the way the Emoji
@@ -170,17 +180,7 @@ async fn upload_server_icon(mime: String, data_b64: String) -> Result<String, St
 async fn upload_server_emoji(name: String, mime: String, data_b64: String) -> Result<String, String> {
     let sid = crate::mentions::server_id().ok_or_else(|| "no active live server".to_string())?;
     let bytes = crate::profile_settings::b64_decode(&data_b64)?;
-    // Route through the emoji upload's sniffing encode (accepted_mime reads the
-    // real format from the bytes, so a JPEG works even when the caller declared
-    // a different MIME), not the profile path's declared-only validation —
-    // and through the Upload button's own split: an animation keeps its frames
-    // (encode_as_is), a still over the 128×128 draw box is shrunk on a canvas
-    // (encode_still_resized) before the upload.
-    let url = if crate::emoji_upload::animated(&bytes) {
-        crate::emoji_upload::encode_as_is(&mime, &bytes)?
-    } else {
-        crate::emoji_upload::encode_still_resized(bytes, &mime).await?
-    };
+    let url = crate::emoji_settings::encode(&mime, bytes).await?;
     match crate::backend::upload_emoji(sid, name.to_string(), url).await {
         Ok(e) => Ok(e.image.clone()),
         Err(err) => Err(err),
@@ -191,14 +191,13 @@ async fn upload_server_emoji(name: String, mime: String, data_b64: String) -> Re
 /// settings section's Upload Image button does, minus the native file
 /// picker. Answers the new sticker's id.
 #[runtime_core::robot_fn(name = "cassette.upload_server_sticker")]
-async fn upload_server_sticker(name: String, related: String, mime: String, data_b64: String) -> Result<String, String> {
+async fn upload_server_sticker(name: String, mime: String, data_b64: String) -> Result<String, String> {
     let sid = crate::mentions::server_id().ok_or_else(|| "no active live server".to_string())?;
     let bytes = crate::profile_settings::b64_decode(&data_b64)?;
     let url = crate::sticker_settings::encode(&mime, &bytes)?;
-    crate::backend::upload_sticker(sid, name, String::new(), related, url).await.map(|s| s.id.to_string())
+    crate::backend::upload_sticker(sid, name, String::new(), url).await.map(|s| s.id.to_string())
 }
 
-/// Register the functions; called once from `app()`.
 /// The joined voice channel's call-audio elements as JSON: one entry per
 /// other person's audio track, with whether it is paused or muted, its
 /// readyState and currentTime ("[]" outside a call).
@@ -256,6 +255,7 @@ fn force_capabilities(spec: String) -> Result<String, String> {
     Ok(crate::backend::capabilities_impl::describe())
 }
 
+/// Register the functions; called once from `app()`.
 pub(crate) fn register() {
     runtime_vocabulary::robot_fn::register(theme_key::robot());
     runtime_vocabulary::robot_fn::register(custom_colors::robot());
@@ -270,6 +270,7 @@ pub(crate) fn register() {
     runtime_vocabulary::robot_fn::register(md_runs::robot());
     runtime_vocabulary::robot_fn::register(custom_emoji_names::robot());
     runtime_vocabulary::robot_fn::register(upload_server_icon::robot());
+    runtime_vocabulary::robot_fn::register(upload_profile_banner::robot());
     runtime_vocabulary::robot_fn::register(upload_server_emoji::robot());
     runtime_vocabulary::robot_fn::register(upload_server_sticker::robot());
     runtime_vocabulary::robot_fn::register(call_audio::robot());

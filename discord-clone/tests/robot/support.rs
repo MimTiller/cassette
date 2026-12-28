@@ -119,7 +119,7 @@ pub fn sign_out(app: &mut App) {
 
 /// Start a test on the login screen: close whatever an earlier test left
 /// open and sign its account out. Escape closes dialogs and menus; the
-/// full-screen overlays (Direct Messages, invite, profile) close only through
+/// full-screen overlays (Direct Messages, profile) close only through
 /// their Done pill, and while one is up it covers the user panel's gear, so a
 /// test that failed on one would otherwise fail every test after it.
 pub fn signed_out(app: &mut App) {
@@ -136,8 +136,12 @@ pub fn signed_out(app: &mut App) {
     }
     // Escape closes dialogs/menus; full-screen overlays close through their
     // Done pill — the DM screen's own, then any other panel's label.
+    // On a phone that pill is over the list of conversations, one step back
+    // from an open one.
     for _ in 0..3 {
-        if app.test_id("dm-done-pill").is_visible() {
+        if app.test_id("dm-mobile-back").is_visible() {
+            app.test_id("dm-mobile-back").click();
+        } else if app.test_id("dm-done-pill").is_visible() {
             app.test_id("dm-done-pill").click();
         } else if app.label("Done").is_visible() {
             app.label("Done").click();

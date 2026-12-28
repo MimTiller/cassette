@@ -1,13 +1,40 @@
-//! Channel-message operations over the idea-chat RPCs. Pins are the four
+//! Message operations over the idea-chat RPCs. Pins are the four
 //! `pin` / `unpin` / `pins` / `pin_count` verbs; unread counts come from the
 //! reducer state (`ReadState`), since idea-chat has no unread RPC.
 
 use crate::backend::*;
-use crate::backend::idea_chat::{client, live};
-use chat_model::Message;
+use crate::backend::idea_chat::{client, emoji, live, model};
+use chat_model::{Id, Message};
 use chat_model::live::State;
+use serde_json::Value;
 
 impl MessagesApi for IdeaChatBackend {
+    // An upload keeps its id when a message takes it as an attachment.
+    async fn upload_file(file: AttachmentInput) -> Result<i64, ServerError> {
+        live::upload_data_url(file.filename, file.data, model::Purpose::Message).await.map(live::see)
+    }
+
+    // `send(channel, body, reply?, uploads, sticker?)`. A direct conversation is a
+    // channel like any other, but has no stickers: the server refuses one there.
+    async fn send_message(
+        channel_id: i64,
+        content: String,
+        reply_to_message_id: Option<i64>,
+        attachments: Vec<i64>,
+        sticker_id: Option<i64>,
+    ) -> Result<i64, ServerError> {
+        let uploads: Vec<Id> = attachments.into_iter().map(live::wire_of).collect();
+        let known = |id: Option<i64>| id.map_or(Value::Null, |id| client::arg(live::wire_of(id)));
+        let args = vec![
+            client::arg(live::wire_of(channel_id)),
+            client::arg(emoji::to_wire(&content)),
+            known(reply_to_message_id),
+            client::arg(uploads),
+            known(sticker_id),
+        ];
+        client::call_as::<Message>("send", args).await.map(|message| live::see(message.id))
+    }
+
     async fn unread_counts(server_id: i64) -> Result<Vec<UnreadCount>, ServerError> {
         Ok(unread_of(live::snapshot(), live::wire_of(server_id)))
     }
@@ -30,6 +57,10 @@ impl MessagesApi for IdeaChatBackend {
             Err(e) => Err(e),
             Ok(_) => Ok(MarkReadResult { channel_id, message_id }),
         }
+    }
+
+    async fn delete_message(message_id: i64) -> Result<(), ServerError> {
+        client::post("delete", vec![client::arg(live::wire_of(message_id))]).await.map(|_| ())
     }
 
     async fn pin_message(message_id: i64) -> Result<PinResult, ServerError> {
@@ -96,10 +127,43 @@ pub(crate) fn last_read_of(world: chat_model::live::State, channel: chat_model::
 
 // --- the state view unread counts read ------------------------------------
 
-/// Unread per channel of one space: the reducer tracks how far the viewer
-/// read (`ReadState.last_read`) against each channel's newest id, so a
-/// difference is one unread row. The count is 0 or 1 — the state keeps
-/// unread-ness plus a mention tally, not a row count.
+/// The messages that are unread in a channel at one moment: those after the last
+/// one the viewer read (`ReadState.last_read`), up to the channel's newest.
+#[derive(Clone, Copy, PartialEq)]
+pub struct UnreadSpan {
+    read: Option<chat_model::Id>,
+    newest: chat_model::Id,
+}
+
+impl UnreadSpan {
+    /// `None` if the viewer has read all there is.
+    pub(crate) fn of(world: &chat_model::live::State, channel: &chat_model::Channel) -> Option<Self> {
+        let read = world.reads.get(&channel.id).and_then(|r| r.last_read);
+        channel.last_message.filter(|last| read.is_none_or(|read| *last > read)).map(|newest| Self { read, newest })
+    }
+
+    fn holds(self, message: chat_model::Id) -> bool {
+        self.read.is_none_or(|read| message > read) && message <= self.newest
+    }
+
+    /// Whether a message of the channel is one of them.
+    pub fn has(self, message_id: i64) -> bool {
+        self.holds(live::wire_of(message_id))
+    }
+}
+
+/// What is unread in one channel, as `(count, mentions)`. The count is 0 or 1 —
+/// the state keeps unread-ness plus a mention tally, not a row count. The server
+/// leaves the tally standing when a message is deleted before it was read, so
+/// mentions count only while there is something unread.
+pub(crate) fn unread_in(world: &chat_model::live::State, channel: &chat_model::Channel) -> (i64, i64) {
+    match UnreadSpan::of(world, channel) {
+        Some(_) => (1, world.reads.get(&channel.id).map_or(0, |r| i64::from(r.mentions))),
+        None => (0, 0),
+    }
+}
+
+/// Unread per channel of one space (see [`unread_in`]).
 pub(crate) fn unread_of(world: chat_model::live::State, space_id: chat_model::Id) -> Vec<UnreadCount> {
     let mut out: Vec<UnreadCount> = Vec::new();
     for (id, channel) in world.channels.iter() {
@@ -111,26 +175,8 @@ pub(crate) fn unread_of(world: chat_model::live::State, space_id: chat_model::Id
             },
             None => continue,
         }
-        let last_read = match world.reads.get(&id) {
-            Some(reads) => reads.last_read,
-            None => None,
-        };
-        let unread = match channel.last_message {
-            Some(last) => match last_read {
-                Some(read) => last != read,
-                None => true,
-            },
-            None => false,
-        };
-        let mentions = match world.reads.get(&id) {
-            Some(reads) => reads.mentions,
-            None => 0,
-        };
-        out.push(UnreadCount {
-            channel_id: live::see(*id),
-            count: if unread { 1 } else { 0 },
-            unread_mentions: mentions as i64,
-        });
+        let (count, unread_mentions) = unread_in(&world, channel);
+        out.push(UnreadCount { channel_id: live::see(*id), count, unread_mentions });
     }
     out
 }
@@ -169,10 +215,7 @@ pub(crate) fn pinned_of(message: &Message, world: &State) -> PinnedMessage {
         message_id: live::see(message.id),
         channel_id: live::see(message.channel),
         author_id: live::see(message.author),
-        author_username: match world.users.get(&message.author) {
-            Some(user) => user.handle.clone(),
-            None => live::uuid_to_string(message.author),
-        },
+        author_username: live::handle_of(world, message.author),
         content: live::readable_body(&message.body, world),
         created_at: live::millis_at(message.at),
         edited_at: match message.edited_at {
@@ -220,7 +263,7 @@ mod tests {
             display_name: "Ada".to_string(),
             avatar: None,
             bio: String::new(),
-            avatar_decoration: None, profile_effect: None,
+            avatar_decoration: None, profile_effect: None, profile_banner: None,
         };
         world.users.insert(uid(7), ada.clone());
         world.users.insert(uid(8), chat_model::User {
@@ -229,7 +272,7 @@ mod tests {
             display_name: "Ben".to_string(),
             avatar: None,
             bio: String::new(),
-            avatar_decoration: None, profile_effect: None,
+            avatar_decoration: None, profile_effect: None, profile_banner: None,
         });
         let message = Message {
             id: uid(100),
@@ -298,6 +341,39 @@ mod tests {
         args.push(serde_json::to_value(9).unwrap_or(Value::Null));
         let held = serde_json::to_string(&args).unwrap_or_default();
         assert_eq!(held.contains("[3,9]"), true);
+    }
+
+    #[test]
+    fn a_mention_deleted_before_it_was_read_counts_no_more() {
+        let mut world = State::default();
+        let channel = Channel {
+            id: uid(10),
+            kind: ChannelKind::Direct,
+            space: None,
+            name: String::new(),
+            topic: String::new(),
+            category: None,
+            position: 0,
+            parent: None,
+            starter: None,
+            view: 0,
+            post: 0,
+            members: Vec::new(),
+            archived: false,
+            overwrites: std::collections::BTreeMap::new(),
+            last_message: Some(uid(100)),
+            message_count: 1,
+            created_by: uid(2),
+            created_at: 0,
+        };
+        let read_to = |message, mentions| ReadState { last_read: Some(uid(message)), mentions };
+        world.reads.insert(uid(10), read_to(99, 2));
+        assert_eq!(unread_in(&world, &channel), (1, 2));
+        let unread = UnreadSpan::of(&world, &channel).expect("the newest one is unread");
+        assert_eq!([98, 99, 100, 101].map(|n| unread.holds(uid(n))), [false, false, true, false]);
+        world.reads.insert(uid(10), read_to(100, 2));
+        assert_eq!(unread_in(&world, &channel), (0, 0));
+        assert!(UnreadSpan::of(&world, &channel).is_none());
     }
 
     #[test]

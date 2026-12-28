@@ -16,11 +16,11 @@
 //! `Authorization: Bearer <token>`.
 
 /// Set (or clear) the SIGNED-IN account's avatar on the backend. `avatar` is
-/// `None` to clear, or a `data:image/{png,jpeg,webp,gif};base64,` URL (≤256 KB)
-/// to set; the backend validates the prefix and size and its rejection comes
-/// back as the `Err` string. Self-only: the acting user is the bearer token.
-pub async fn update_avatar(avatar: Option<String>) -> Result<Option<String>, String> {
-    crate::backend::set_avatar(avatar).await.map(|r| r.avatar_url)
+/// `None` to clear, or a `data:image/{png,jpeg,webp,gif};base64,` URL to set;
+/// the backend validates the prefix and size and its rejection comes back as
+/// the `Err` string. Self-only: the acting user is the bearer token.
+pub async fn update_avatar(avatar: Option<String>) -> Result<(), String> {
+    crate::backend::set_avatar(avatar).await.map(|_| ())
 }
 
 // Sign-in (`login`), sign-up, password change/reset and logout live in
@@ -28,30 +28,40 @@ pub async fn update_avatar(avatar: Option<String>) -> Result<Option<String>, Str
 // storage (`save_session`/`load_session`) and writes the process-wide
 // holders below when a provider hands back a signed-in identity.
 
-/// Rename the signed-in account's handle on the backend, then refresh the
-/// process-wide [`CURRENT_USERNAME`] so the profile strip reflects the new
-/// name without a re-login.
-///
-/// Thin wrapper over the backend `#[server]` fn
-/// [`discord_server::auth::change_username`]: it packs the new handle into
-/// [`discord_server::auth::ChangeUsernameInput`], awaits the RPC stub (which
-/// authenticates as the bearer token from [`CURRENT_TOKEN`]), and flattens the
-/// result. On success the fresh name is recorded in [`CURRENT_USERNAME`]; on
-/// failure (e.g. a duplicate handle, or being unauthenticated) the
-/// `ServerError`'s message is returned as `Err`.
-///
-/// # Errors
-/// Returns `Err(message)` for any failure — a duplicate handle, a missing
-/// session (not logged in), or a transport-level `ServerError`.
-/// The message is user-facing text from `errors::friendly`.
+/// Give the signed-in account a new username and answer it, or say why the
+/// server refuses it (somebody has it, or it holds something it may not).
 pub async fn rename_handle(new_username: &str) -> Result<String, String> {
-    match crate::backend::change_username(new_username.to_string()).await {
-        Ok(result) => {
-            *CURRENT_USERNAME.lock().unwrap_or_else(|p| p.into_inner()) =
-                result.username.clone();
-            Ok(result.username)
-        }
-        Err(error) => Err(error),
+    crate::backend::change_username(new_username.to_string()).await.map(|renamed| renamed.username)
+}
+
+/// The signed-in account is called `username` from now on, also when the app is
+/// started again.
+pub(crate) fn set_username(username: &str) {
+    *CURRENT_USERNAME.lock().unwrap_or_else(|p| p.into_inner()) = username.to_string();
+    let _ = store().set_now(&host_key(ID_USERNAME_KEY, &current_host()), username);
+    crate::mentions::people_changed();
+}
+
+/// The signed-in account goes on with the session `token`, also when the app is
+/// started again. (A browser has none: its session is a cookie.)
+pub(crate) fn set_token(token: &str) {
+    *CURRENT_TOKEN.lock().unwrap_or_else(|p| p.into_inner()) = token.to_string();
+    store_token(&current_host(), token);
+}
+
+/// Keep the session token for `host` in the device's store for secrets.
+fn store_token(_host: &str, _token: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = credentials::platform_credentials(CREDS_NS).set(&host_key(TOKEN_CRED_KEY, _host), _token);
+    }
+}
+
+/// Keep under `to` what is stored under `from`.
+pub(crate) fn move_stored(from: &str, to: &str) {
+    if let Some(value) = store().get_now(from).ok().flatten() {
+        let _ = store().set_now(to, &value);
+        let _ = store().remove_now(from);
     }
 }
 
@@ -74,9 +84,9 @@ pub(crate) static CURRENT_TOKEN: std::sync::Mutex<String> =
 /// login screen. The profile strip reads it to label the signed-in identity
 /// with the real name (the strip's own name).
 /// Empty means "not logged in" (guest mode) — the sentinel the holder starts
-/// at. Written by [`login`] (which signup also routes through), and restored
-/// from the persisted session on a page refresh (see [`save_session`] /
-/// [`load_session`]).
+/// at. Written by [`login`] (which signup also routes through) and by
+/// [`set_username`], and restored from the persisted session on a page refresh
+/// (see [`save_session`] / [`load_session`]).
 pub(crate) static CURRENT_USERNAME: std::sync::Mutex<String> =
     std::sync::Mutex::new(String::new());
 
@@ -105,93 +115,103 @@ pub(crate) fn current_username() -> String {
     CURRENT_USERNAME.lock().map(|u| u.clone()).unwrap_or_default()
 }
 
-// --- avatar registry (client-side, keyed by username) ----------------------
+// --- the people registry (client-side, keyed by username) -------------------
 //
-// Every live payload the client reads (member roster, DM participants,
-// message-author frames, login) carries the author's avatar URL; we stash the
-// username -> avatar mapping in one process-wide map so every initial-circle
-// render site (`message_row`, `member_row`, `user_panel`, the live member
-// panel, the DM rail) resolves an author by the name it already draws.
-// Usernames are globally unique (the `users.username` UNIQUE constraint), so
-// the name is a sound key. Mock identities are never in the map, so they
-// keep rendering their initial circles.
+// How everyone the client has heard of looks: their picture, their display name
+// and the avatar decoration they wear. Every avatar and name on screen is drawn
+// from here, by the username the surface already has (usernames are unique).
+//
+// The live connection is what fills it: each snapshot, and each event that
+// describes a person, is recorded as it lands (`backend::idea_chat::live`). The
+// sign-in answer, the saved session and your own settings write your own entry,
+// which has to show before the next event comes back.
+//
+// A write that changes something says so (`mentions::people_changed`), and what
+// is on screen follows, whether the row or the person arrived first.
 
-pub(crate) static AVATAR_MAP: std::sync::Mutex<Vec<(String, String)>> =
-    std::sync::Mutex::new(Vec::new());
+/// How one person looks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Person {
+    /// Their picture's URL; without one, surfaces draw their initial.
+    pub(crate) avatar: Option<String>,
+    /// Their display name, when it isn't just their username.
+    pub(crate) display_name: Option<String>,
+    /// The catalog id of the avatar decoration they wear.
+    pub(crate) decoration: Option<String>,
+}
 
-/// Record a user's avatar (or erase it with `None` — the roster is
-/// authoritative, so a `None` member row wipes a stale entry).
-pub(crate) fn remember_avatar(username: &str, avatar_url: Option<String>) {
-    if username.is_empty() {
-        return;
+static PEOPLE: std::sync::Mutex<std::collections::BTreeMap<String, Person>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn people() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, Person>> {
+    PEOPLE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Record everyone in `described` (username, looks), then redraw once if any of
+/// it was news.
+pub(crate) fn remember_people(described: impl IntoIterator<Item = (String, Person)>) {
+    let (mut changed, mut renamed) = (false, false);
+    {
+        let mut known = people();
+        for (username, person) in described {
+            if username.is_empty() {
+                continue;
+            }
+            let entry = known.entry(username).or_default();
+            if *entry != person {
+                changed = true;
+                renamed |= entry.display_name != person.display_name;
+                *entry = person;
+            }
+        }
     }
-    let mut map = AVATAR_MAP.lock().unwrap_or_else(|p| p.into_inner());
-    map.retain(|(u, _)| *u != username);
-    if let Some(url) = avatar_url {
-        map.push((username.to_string(), url.clone()));
+    // The registry is unlocked by now: a redraw reads it.
+    if changed {
+        crate::mentions::people_changed();
+    }
+    if renamed {
+        crate::mentions::names_changed();
     }
 }
 
-/// Display names by username, for every user the client has heard about
-/// (members, friends, DM partners, profile cards). See [`shown_name`].
-pub(crate) static NAME_MAP: std::sync::Mutex<Vec<(String, String)>> =
-    std::sync::Mutex::new(Vec::new());
+/// Change one thing about `username`, leaving the rest as it was.
+fn update_person(username: &str, change: impl FnOnce(&mut Person)) {
+    let mut person = people().get(username).cloned().unwrap_or_default();
+    change(&mut person);
+    remember_people([(username.to_string(), person)]);
+}
+
+/// Record a user's avatar, or erase it with `None`.
+pub(crate) fn remember_avatar(username: &str, avatar_url: Option<String>) {
+    update_person(username, |p| p.avatar = avatar_url);
+}
 
 /// Record `username`'s display name, or forget it with `None`.
 pub(crate) fn remember_display_name(username: &str, display_name: Option<String>) {
-    if username.is_empty() {
-        return;
-    }
-    let mut map = NAME_MAP.lock().unwrap_or_else(|p| p.into_inner());
-    map.retain(|(u, _)| *u != username);
-    if let Some(name) = display_name {
-        map.push((username.to_string(), name));
-    }
+    update_person(username, |p| p.display_name = display_name);
+}
+
+/// Record the decoration `username` wears, or forget it with `None`.
+pub(crate) fn remember_avatar_decoration(username: &str, decoration: Option<String>) {
+    update_person(username, |p| p.decoration = decoration);
 }
 
 /// The name to show for `username`: their display name when they have one.
 pub(crate) fn shown_name(username: &str) -> String {
-    let map = NAME_MAP.lock().unwrap_or_else(|p| p.into_inner());
-    map.iter()
-        .find(|(u, _)| *u == username)
-        .map(|(_, n)| n.clone())
+    people()
+        .get(username)
+        .and_then(|p| p.display_name.clone())
         .unwrap_or_else(|| username.to_string())
 }
 
 /// The stored avatar for `username`, or `None` = draw the initial circle.
 pub(crate) fn avatar_for(username: &str) -> Option<String> {
-    if username.is_empty() {
-        return None;
-    }
-    let map = AVATAR_MAP.lock().unwrap_or_else(|p| p.into_inner());
-    map.iter()
-        .find(|(u, _)| *u == username)
-        .map(|(_, url)| url.clone())
-}
-
-/// Avatar decorations by username, for every user the client has heard about
-/// (members, friends, DM partners, message authors).
-pub(crate) static DECORATION_MAP: std::sync::Mutex<Vec<(String, String)>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// Record the decoration `username` wears, or forget it with `None`.
-pub(crate) fn remember_avatar_decoration(username: &str, decoration: Option<String>) {
-    if username.is_empty() {
-        return;
-    }
-    let mut map = DECORATION_MAP.lock().unwrap_or_else(|p| p.into_inner());
-    map.retain(|(u, _)| *u != username);
-    if let Some(id) = decoration {
-        map.push((username.to_string(), id));
-    }
+    people().get(username).and_then(|p| p.avatar.clone())
 }
 
 /// The catalog id of the decoration `username` wears.
 pub(crate) fn avatar_decoration_for(username: &str) -> Option<String> {
-    let map = DECORATION_MAP.lock().unwrap_or_else(|p| p.into_inner());
-    map.iter()
-        .find(|(u, _)| *u == username)
-        .map(|(_, id)| id.clone())
+    people().get(username).and_then(|p| p.decoration.clone())
 }
 
 /// The page's own origin on the web target (the bundle is served same-origin
@@ -279,8 +299,8 @@ pub fn media_url(value: String) -> String {
 //   profile strip on every target.
 //
 // A stale cookie / invalid token does not restore a broken shell: identity
-// alone cannot authenticate, so the first backend call after restore fails
-// and the app shell routes back to the login screen (see `RESTORED` in
+// alone cannot authenticate, so the server refuses the connection and the app
+// shell routes back to the login screen (see `session_expired` in
 // `crate::app`). Legacy pre-migration keys (`discord_session`, which held
 // the RAW TOKEN in localStorage, and `discord.last_view.<id>`) are removed
 // on load — old sessions simply require one fresh login.
@@ -396,11 +416,7 @@ pub(crate) fn save_host_entry(store: std::sync::Arc<dyn storage::Storage>, entry
     let _ = store.set_now(&host_key(ID_USERNAME_KEY, host), &name);
     let _ = store.set_now(&host_key(ID_AVATAR_KEY, host), &avatar);
     let _ = store.set_now(&host_key(ID_PROVIDER_KEY, host), &prov);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = credentials::platform_credentials(CREDS_NS)
-            .set(&host_key(TOKEN_CRED_KEY, host), &tok);
-    }
+    store_token(host, &tok);
     remember_host(host);
 }
 

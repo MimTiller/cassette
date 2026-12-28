@@ -14,13 +14,16 @@ thread_local! {
     static REV: Cell<Option<Signal<u32>>> = const { Cell::new(None) };
 }
 
-/// Set up the change signal (once, from `app_shell`).
+/// Start with no settings (once, from `app_shell`: someone else may have signed
+/// in).
 pub(crate) fn install() {
+    ROWS.with(|r| r.borrow_mut().clear());
     REV.with(|r| r.set(Some(runtime_core::signal(0))));
 }
 
 fn bump() {
-    if let Some(rev) = REV.with(|r| r.get()) {
+    // The end of a timed mute can come after signing out.
+    if let Some(rev) = REV.with(|r| r.get()).filter(|rev| rev.is_alive()) {
         rev.set(rev.get() + 1);
     }
 }

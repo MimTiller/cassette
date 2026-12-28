@@ -1,13 +1,11 @@
 //! Import and export of custom theme JSON. Pure logic, no UI: `export_json`
 //! writes the shape, `import_json` reads it, validates against
 //! `discord_server::custom_themes` and warns about low text contrast.
-//! A role filled from the base palette can be an rgba value, so the
-//! `palette_ok` check runs only when every colour is a plain hex.
 
 use runtime_shared::__serde_json as serde_json;
 use serde_json::Value;
 
-use discord_server::custom_themes::{color_ok, name_ok, palette_ok};
+use discord_server::custom_themes::{color_ok, hex_ok, name_ok, palette_ok};
 
 use crate::theme::{ThemeName, ROLES};
 
@@ -35,7 +33,7 @@ const CONTRAST_MIN: f64 = 4.5;
 
 /// A built-in theme's 30 colours in `ROLES` order (its export payload).
 pub fn builtin_colors(name: ThemeName) -> Vec<String> {
-    ROLES.iter().map(|(_, token)| name.value(token).to_string()).collect()
+    ROLES.iter().map(|(role, _)| name.value(role).to_string()).collect()
 }
 
 /// The `base` a built-in theme exports as: Light is "light", every other "dark".
@@ -93,7 +91,7 @@ pub fn import_json(text: &str) -> Result<Imported, String> {
     let colors = obj
         .get("colors")
         .and_then(Value::as_object)
-        .ok_or("the colors must be an object of token names to hex colours.")?;
+        .ok_or("the colors must be an object of token names to colours.")?;
 
     let mut filled: Vec<String> = Vec::with_capacity(ROLES.len());
     for (role, token) in ROLES.iter() {
@@ -103,16 +101,14 @@ pub fn import_json(text: &str) -> Result<Imported, String> {
                     .as_str()
                     .ok_or(format!("the {} value must be a string.", token))?;
                 if !color_ok(given) {
-                    return Err(format!("{} must be a #rrggbb hex colour.", token));
+                    return Err(format!("{} must look like #5865f2 or rgba(88, 101, 242, 0.5).", token));
                 }
                 filled.push(given.to_string());
             }
             None => filled.push(base_theme.value(role).to_string()),
         }
     }
-    if filled.iter().all(|c| color_ok(c)) {
-        palette_ok(&filled)?;
-    }
+    palette_ok(&filled)?;
 
     let mut warnings = Vec::new();
     for (text_token, bg_token) in CONTRAST_PAIRS {
@@ -140,11 +136,11 @@ fn token_index(token: &str) -> usize {
     ROLES.iter().position(|(_, name)| *name == token).unwrap()
 }
 
-/// WCAG 2.1 contrast ratio of two `#rrggbb` colours; None when either is not
-/// a plain hex colour (an rgba role has no ratio).
+/// WCAG 2.1 contrast ratio of two `#rrggbb` colours; None when either lets
+/// what is behind it through (an rgba colour has no ratio of its own).
 pub fn contrast_ratio(a: &str, b: &str) -> Option<f64> {
     let lum = |hex: &str| -> Option<f64> {
-        if !color_ok(hex) {
+        if !hex_ok(hex) {
             return None;
         }
         let chan = |i: usize| -> Option<f64> {
@@ -167,23 +163,16 @@ mod tests {
     use super::*;
     use crate::theme;
 
-    fn hex_palette() -> Vec<String> {
-        ROLES.iter().map(|(v, _)| v.to_string()).collect::<Vec<_>>()
-    }
-
     #[test]
-    fn round_trip_gives_the_same_colors() {
-        let mut palette = hex_palette();
-        for value in &mut palette {
-            if !color_ok(value) {
-                *value = "#3c47c0".into(); // a plain-hex stand-in for an rgba role
-            }
+    fn every_built_in_theme_round_trips() {
+        for name in ThemeName::ALL {
+            let palette = builtin_colors(name);
+            let json = export_json("My Theme", builtin_base(name), &palette);
+            let imported = import_json(&json).unwrap();
+            assert_eq!(imported.name, "My Theme");
+            assert_eq!(imported.base, builtin_base(name));
+            assert_eq!(imported.colors, palette);
         }
-        let json = export_json("My Theme", "dark", &palette);
-        let imported = import_json(&json).unwrap();
-        assert_eq!(imported.name, "My Theme");
-        assert_eq!(imported.base, "dark");
-        assert_eq!(imported.colors, palette);
     }
 
     #[test]
@@ -205,10 +194,10 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_hex_is_refused_and_names_the_role() {
+    fn a_bad_colour_is_refused_and_names_the_role() {
         let err = import_json(r##"{"name":"bad","base":"dark","colors":{"color-accent":"#zzz"}}"##)
             .unwrap_err();
-        assert_eq!(err, "color-accent must be a #rrggbb hex colour.");
+        assert_eq!(err, "color-accent must look like #5865f2 or rgba(88, 101, 242, 0.5).");
     }
 
     #[test]
@@ -219,7 +208,7 @@ mod tests {
         );
         assert_eq!(
             import_json(r##"{"name":"ok","base":"dark","colors":[]}"##).unwrap_err(),
-            "the colors must be an object of token names to hex colours."
+            "the colors must be an object of token names to colours."
         );
         assert_eq!(
             import_json(r##"{"name":"ok","base":"purple","colors":{}}"##).unwrap_err(),
@@ -247,17 +236,15 @@ mod tests {
         for name in ThemeName::ALL {
             let colors = builtin_colors(name);
             assert_eq!(colors.len(), ROLES.len());
-            for (i, (_, token)) in ROLES.iter().enumerate() {
-                assert_eq!(colors[i], name.value(token));
-            }
+            assert_eq!(colors[token_index("color-bg-primary")], name.value(theme::BG_PRIMARY));
+            assert_eq!(colors[token_index("color-text-normal")], name.value(theme::TEXT_NORMAL));
+            assert_eq!(colors[token_index("color-overlay")], name.value(theme::OVERLAY));
             let base = if name == ThemeName::Light { "light" } else { "dark" };
             assert_eq!(builtin_base(name), base);
-            // A hex-only built-in round-trips through import unchanged.
-            if colors.iter().all(|c| color_ok(c)) {
-                let imported = import_json(&export_json(name.key(), base, &colors)).unwrap();
-                assert_eq!(imported.colors, colors);
-            }
         }
+        // Dark's colours are the role constants themselves.
+        let roles: Vec<&str> = ROLES.iter().map(|(role, _)| *role).collect();
+        assert_eq!(builtin_colors(ThemeName::Dark), roles);
     }
 
     #[test]

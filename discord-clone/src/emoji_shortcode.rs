@@ -78,12 +78,22 @@ fn glyph_for(name: &str) -> Option<&'static str> {
 /// known shortcodes.
 pub(crate) fn convert(text: &str) -> String {
     let server_names: Vec<String> = custom_emoji::list().into_iter().map(|e| e.name).collect();
+    convert_except(text, &server_names)
+}
+
+/// A draft about to go to a direct conversation, where the emoji of a server
+/// have no picture.
+pub(crate) fn encode_direct_draft(text: &str) -> String {
+    convert_except(text, &[])
+}
+
+fn convert_except(text: &str, server_names: &[String]) -> String {
     custom_emoji::outside_code(text, |s| {
         custom_emoji::split(s)
             .into_iter()
             .map(|piece| match piece {
                 Piece::Emoji { name, id } => format!("<:{name}:{id}>"),
-                Piece::Text(t) => convert_plain(&t, &server_names),
+                Piece::Text(t) => convert_plain(&t, server_names),
             })
             .collect()
     })
@@ -155,6 +165,8 @@ mod tests {
         assert_eq!(encode_draft("hi :smile:"), "hi <:smile:42>");
         // No clash: the built-in shortcode still becomes its glyph.
         assert_eq!(encode_draft(":thumbsup:"), "\u{1F44D}");
+        // A direct conversation knows no server emoji.
+        assert_eq!(encode_direct_draft("hi :smile:"), "hi \u{1F604}");
         seed(vec![]);
     }
 

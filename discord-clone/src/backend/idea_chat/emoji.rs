@@ -195,26 +195,15 @@ pub(crate) fn space_of_sticker(world: &chat_model::live::State, sticker: Id) -> 
     None
 }
 
-/// Whether an edit asks for a different description than the record holds:
-/// this server only renames, so a changed one is refused before anything
-/// happens; an empty request means the screen left the field blank.
-fn description_changed(current: &str, requested: &str) -> bool {
-    !requested.is_empty() && requested != current
-}
-
-fn description_refusal() -> ServerError {
-    ServerError::failed("this server only renames a sticker; the description is set when it is uploaded")
-}
-
 /// A sticker record as the screens hold it: `related_emoji` has no counterpart
-/// in a chat_model record, so a listed sticker answers empty.
-pub(crate) fn sticker_row(space: Id, sticker: SpaceSticker, related_emoji: String) -> Sticker {
+/// in a chat_model record, so it is empty.
+pub(crate) fn sticker_row(space: Id, sticker: SpaceSticker) -> Sticker {
     Sticker {
         id: live::see(sticker.id),
         server_id: live::see(space),
         name: sticker.name,
         description: sticker.description,
-        related_emoji,
+        related_emoji: String::new(),
         image: live::file_url(sticker.upload),
     }
 }
@@ -239,7 +228,7 @@ impl StickersApi for IdeaChatBackend {
         args.push(client::arg(space));
         match client::call_as::<Vec<SpaceSticker>>("list_stickers", args).await {
             Err(e) => Err(e),
-            Ok(stickers) => Ok(stickers.into_iter().map(move |s| sticker_row(space, s, String::new())).collect()),
+            Ok(stickers) => Ok(stickers.into_iter().map(move |s| sticker_row(space, s)).collect()),
         }
     }
 
@@ -250,7 +239,6 @@ impl StickersApi for IdeaChatBackend {
         server_id: i64,
         name: String,
         description: String,
-        related_emoji: String,
         data_url: String,
     ) -> Result<Sticker, ServerError> {
         let space = live::wire_of(server_id);
@@ -264,44 +252,21 @@ impl StickersApi for IdeaChatBackend {
                 args.push(client::arg(upload));
                 match client::call_as::<SpaceSticker>("create_sticker", args).await {
                     Err(e) => Err(e),
-                    Ok(sticker) => Ok(sticker_row(space, sticker, related_emoji)),
+                    Ok(sticker) => Ok(sticker_row(space, sticker)),
                 }
             },
         }
     }
 
-    // `rename_sticker(space, sticker, name)` takes the name only: a changed
-    // description is refused in plain words, since this server cannot store one
-    // after create. An unchanged one rides through as the record already holds it.
-    async fn edit_sticker(
-        sticker_id: i64,
-        name: String,
-        description: String,
-        related_emoji: String,
-    ) -> Result<Sticker, ServerError> {
+    // `rename_sticker(space, sticker, name)`: the description stays as it was
+    // uploaded, there is no verb to change it.
+    async fn rename_sticker(sticker_id: i64, name: String) -> Result<(), ServerError> {
         let sticker_wire = live::wire_of(sticker_id);
-        let world = live::snapshot();
-        match space_of_sticker(&world, sticker_wire) {
+        match space_of_sticker(&live::snapshot(), sticker_wire) {
             None => Err(ServerError::failed("that sticker is not on this server")),
             Some(space) => {
-                let held = match world.spaces.get(&space).and_then(move |s| s.stickers.get(&sticker_wire)) {
-                    None => return Err(ServerError::failed("that sticker is not on this server")),
-                    Some(record) => record.clone(),
-                };
-                if description_changed(&held.description, &description) {
-                    return Err(description_refusal());
-                }
-                let mut args = Vec::new();
-                args.push(client::arg(space));
-                args.push(client::arg(sticker_wire));
-                args.push(client::arg(&name));
-                match client::post("rename_sticker", args).await {
-                    Err(e) => Err(e),
-                    Ok(_) => match live::snapshot().spaces.get(&space).and_then(move |s| s.stickers.get(&sticker_wire)) {
-                        None => Err(ServerError::failed("the sticker is not on this server")),
-                        Some(sticker) => Ok(sticker_row(space, sticker.clone(), related_emoji)),
-                    },
-                }
+                let args = Vec::from([client::arg(space), client::arg(sticker_wire), client::arg(&name)]);
+                client::post("rename_sticker", args).await.map(|_| ())
             },
         }
     }
@@ -398,9 +363,9 @@ mod tests {
         // 256 KiB is the emoji cap; one byte over earns the text before any
         // slot is PUT, and an ordinary attachment purpose has no cap here.
         assert_eq!(model::Purpose::Emoji.size_refusal(256 * 1024), None);
-        let refusal = model::Purpose::Emoji.size_refusal(256 * 1024 + 1);
-        assert_eq!(crate::errors::friendly(&refusal.unwrap_or(model::not_supported())), "Files can be up to 256 KiB.");
-        assert_eq!(crate::errors::friendly(&model::Purpose::Message.size_refusal(9 * 1024 * 1024).unwrap_or(model::not_supported())), "not supported on this server");
+        let refusal = model::Purpose::Emoji.size_refusal(256 * 1024 + 1).expect("one byte over is refused");
+        assert_eq!(crate::errors::friendly(&refusal), "Files can be up to 256 KiB.");
+        assert_eq!(model::Purpose::Message.size_refusal(9 * 1024 * 1024), None);
     }
 
     fn sticker(n: u128, upload: u128, name: &str, description: &str) -> SpaceSticker {
@@ -413,7 +378,7 @@ mod tests {
         // description verbatim, image at the upload's url, and no related emoji
         // because a chat_model record has no such field.
         let record = sticker(30, 31, "wave", "a waving cat");
-        let row = sticker_row(uid(3), record.clone(), String::new());
+        let row = sticker_row(uid(3), record.clone());
         assert_eq!(row.name, "wave".to_string());
         assert_eq!(row.description, "a waving cat".to_string());
         assert_eq!(row.related_emoji, String::new());
@@ -463,17 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sticker_edit_refuses_a_changed_description() {
-        // This server only renames: a different description is refused before
-        // the call, and the same one (or a blank field) rides through.
-        assert_eq!(description_changed("a waving cat", "a waving cat"), false);
-        assert_eq!(description_changed("a waving cat", ""), false);
-        assert_eq!(description_changed("a waving cat", "a sleeping cat"), true);
-        assert_eq!(description_changed("", "a waving cat"), true);
-        assert_eq!(crate::errors::friendly(&description_refusal()), "this server only renames a sticker; the description is set when it is uploaded");
-    }
-
-    #[test]
     fn the_sticker_verb_args_are_the_space_then_the_names_in_declaration_order() {
         // Recorded call shapes on the wire: list_stickers(space),
         // create_sticker(space, name, description, upload),
@@ -519,8 +473,8 @@ mod tests {
         // 512 KiB is the sticker cap: one byte over earns the text, the cap
         // itself passes, and the emoji cap stays the smaller one.
         assert_eq!(model::Purpose::Sticker.size_refusal(512 * 1024), None);
-        let refusal = model::Purpose::Sticker.size_refusal(512 * 1024 + 1);
-        assert_eq!(crate::errors::friendly(&refusal.unwrap_or(model::not_supported())), "Files can be up to 512 KiB.");
+        let refusal = model::Purpose::Sticker.size_refusal(512 * 1024 + 1).expect("one byte over is refused");
+        assert_eq!(crate::errors::friendly(&refusal), "Files can be up to 512 KiB.");
         assert_eq!(model::Purpose::Emoji.size_refusal(512 * 1024) != None, true);
     }
 }
