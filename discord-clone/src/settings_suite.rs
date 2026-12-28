@@ -248,7 +248,7 @@ fn voice_tab() -> Element {
         ("Off", crate::voice_prefs::OFF),
     ];
     // Screen share defaults: what the "Share your screen" dialog opens on.
-    let (h0, f0) = crate::voice_prefs::share_options();
+    let (h0, f0, s0) = crate::voice_prefs::share_options();
     let height: Signal<u32> = signal(h0);
     let fps: Signal<u32> = signal(f0);
     let pick_height: Rc<dyn Fn(u32)> = Rc::new(move |v: u32| {
@@ -259,6 +259,18 @@ fn voice_tab() -> Element {
         crate::voice_prefs::save_share_fps(v);
         fps.set(v);
     });
+    let smooth: Signal<u32> = signal(s0 as u32);
+    let pick_smooth: Rc<dyn Fn(u32)> = Rc::new(move |v: u32| {
+        crate::voice_prefs::save_share_smooth(v == 1);
+        smooth.set(v);
+    });
+    let priorities = ui! {
+        ChoiceList(
+            options = vec![("Smoothness, for games and films", 1), ("Quality, for text and detail", 0)],
+            picked = smooth,
+            on_pick = pick_smooth,
+        )
+    };
     let noise = ui! { ChoiceList(options = suppressors, picked = suppressor, on_pick = pick_suppressor) };
     let heights = ui! { ChoiceList(options = vec![("720p", 720), ("1080p", 1080)], picked = height, on_pick = pick_height) };
     let rates = ui! {
@@ -271,6 +283,7 @@ fn voice_tab() -> Element {
             { settings_card("Background noise reduction".to_string(), vec![noise]) }
             { settings_card("Screen share resolution".to_string(), vec![heights]) }
             { settings_card("Screen share frame rate".to_string(), vec![rates]) }
+            { settings_card("Screen share priority".to_string(), vec![priorities]) }
             text(style = StyleRules {
                 font_size: Some(px(12.0)),
                 color: Some(col(theme::TEXT_MUTED)),

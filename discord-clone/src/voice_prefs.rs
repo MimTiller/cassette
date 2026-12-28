@@ -61,18 +61,24 @@ fn default_choice() -> u32 {
 
 const KEY_SHARE_HEIGHT: &str = "rwnd.voice.share_height";
 const KEY_SHARE_FPS: &str = "rwnd.voice.share_fps";
+const KEY_SHARE_SMOOTH: &str = "rwnd.voice.share_smooth";
 
-/// The screen share this device starts from: picture height (720 or 1080) and frames per second (15, 30 or 60). 720p at 30 until
+/// The screen share this device starts from: picture height (720 or 1080), frames per second (15, 30 or 60), and
+/// whether smoothness goes before quality. 720p at 30, smooth, until
 /// changed in Settings > Voice & Video; the "Share your screen" dialog opens on it and can change it for one share.
-pub fn share_options() -> (u32, u32) {
+pub fn share_options() -> (u32, u32, bool) {
     let get = |key: &str| store().get_now(key).ok().flatten().and_then(|v| v.trim().parse::<u32>().ok());
     let height = match get(KEY_SHARE_HEIGHT) { Some(1080) => 1080, _ => 720 };
     let fps = match get(KEY_SHARE_FPS) { Some(15) => 15, Some(60) => 60, _ => 30 };
-    (height, fps)
+    (height, fps, get(KEY_SHARE_SMOOTH) != Some(0))
 }
 
 pub fn save_share_height(height: u32) {
     let _ = store().set_now(KEY_SHARE_HEIGHT, if height >= 1080 { "1080" } else { "720" });
+}
+
+pub fn save_share_smooth(smooth: bool) {
+    let _ = store().set_now(KEY_SHARE_SMOOTH, if smooth { "1" } else { "0" });
 }
 
 pub fn save_share_fps(fps: u32) {
@@ -111,7 +117,7 @@ mod tests {
 
     fn isolated(f: impl FnOnce()) {
         let _guard = LOCK.lock().unwrap();
-        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_INPUT, KEY_OUTPUT] {
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT] {
             let _ = store().remove_now(key);
         }
         f();
@@ -121,7 +127,7 @@ mod tests {
     fn a_device_that_never_saved_a_preference_gets_the_defaults() {
         isolated(|| {
             assert_eq!(load(), default_choice());
-            assert_eq!(share_options(), (720, 30));
+            assert_eq!(share_options(), (720, 30, true));
             assert_eq!(input_device(), "");
             assert_eq!(output_device(), "");
         });
@@ -160,20 +166,24 @@ mod tests {
         isolated(|| {
             save_share_height(1080);
             save_share_fps(60);
-            assert_eq!(share_options(), (1080, 60));
+            assert_eq!(share_options(), (1080, 60, true));
             save_share_height(720);
             save_share_fps(15);
-            assert_eq!(share_options(), (720, 15));
+            assert_eq!(share_options(), (720, 15, true));
             // Anything else snaps to the nearest offered step.
             save_share_height(400);
             save_share_fps(24);
-            assert_eq!(share_options(), (720, 15));
+            assert_eq!(share_options(), (720, 15, true));
             save_share_height(30);
             save_share_fps(30);
-            assert_eq!(share_options(), (720, 30));
+            assert_eq!(share_options(), (720, 30, true));
             save_share_height(1080);
             save_share_fps(45);
-            assert_eq!(share_options(), (1080, 30));
+            assert_eq!(share_options(), (1080, 30, true));
+            save_share_smooth(false);
+            assert_eq!(share_options(), (1080, 30, false));
+            save_share_smooth(true);
+            assert_eq!(share_options(), (1080, 30, true));
         });
     }
 
@@ -182,11 +192,11 @@ mod tests {
         isolated(|| {
             let _ = store().set_now(KEY_SHARE_HEIGHT, "tall");
             let _ = store().set_now(KEY_SHARE_FPS, "x");
-            assert_eq!(share_options(), (720, 30));
+            assert_eq!(share_options(), (720, 30, true));
             // A number that parses but is not an offered choice: the default.
             let _ = store().set_now(KEY_SHARE_HEIGHT, "900");
             let _ = store().set_now(KEY_SHARE_FPS, "24");
-            assert_eq!(share_options(), (720, 30));
+            assert_eq!(share_options(), (720, 30, true));
         });
     }
 

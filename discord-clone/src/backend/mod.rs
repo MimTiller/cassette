@@ -1149,12 +1149,12 @@ pub fn apply_audio_devices() {
 }
 
 /// What the next screen share is sent at (picture height 720 or 1080, frames per second 15, 30 or 60), and a way to change it.
-pub fn screen_options() -> (u32, u32) {
+pub fn screen_options() -> (u32, u32, bool) {
     calls::screen_options()
 }
 
-pub fn set_screen_options(height: u32, fps: u32) {
-    calls::set_screen_options(height, fps)
+pub fn set_screen_options(height: u32, fps: u32, smooth: bool) {
+    calls::set_screen_options(height, fps, smooth)
 }
 
 /// What keeps sound from going through the call in `channel_id`, as a sentence, or `None` while it does: the microphone or the

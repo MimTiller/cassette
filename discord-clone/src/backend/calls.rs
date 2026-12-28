@@ -513,8 +513,9 @@ pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), S
         return if on { Err(NOT_CONNECTED.to_string()) } else { Ok(()) };
     };
     if on {
-        let (height, fps) = screen_options();
+        let (height, fps, smooth) = screen_options();
         video.set_screen_options(height, fps);
+        video.set_screen_smooth(smooth);
     }
     video.set_screen(on).await?;
     if on {
@@ -524,19 +525,19 @@ pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), S
 }
 
 thread_local! {
-    /// What the next screen share is sent at: picture height (720 or 1080) and frames per second (15, 30 or 60), as the
-    /// "Share your screen" dialog chose.
-    static SCREEN_OPTIONS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((720, 30)) };
+    /// What the next screen share is sent at: picture height (720 or 1080), frames per second (15, 30 or 60), and whether it
+    /// goes for smoothness over quality, as the "Share your screen" dialog chose.
+    static SCREEN_OPTIONS: std::cell::Cell<(u32, u32, bool)> = const { std::cell::Cell::new((720, 30, true)) };
 }
 
-pub(crate) fn screen_options() -> (u32, u32) {
+pub(crate) fn screen_options() -> (u32, u32, bool) {
     SCREEN_OPTIONS.with(|o| o.get())
 }
 
-pub(crate) fn set_screen_options(height: u32, fps: u32) {
+pub(crate) fn set_screen_options(height: u32, fps: u32, smooth: bool) {
     let height = if height >= 1080 { 1080 } else { 720 };
     let fps = if fps >= 60 { 60 } else if fps >= 30 { 30 } else { 15 };
-    SCREEN_OPTIONS.with(|o| o.set((height, fps)));
+    SCREEN_OPTIONS.with(|o| o.set((height, fps, smooth)));
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
