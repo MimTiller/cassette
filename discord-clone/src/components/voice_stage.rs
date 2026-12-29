@@ -4,7 +4,7 @@
 //!
 //! A press on a tile makes it large, with the others in a strip under it to go to next; another press goes back to all of them.
 //! While it is somebody else's screen that is large, the bottom right corner has how loud it is and, beside the button that fills
-//! the whole monitor, one that opens it in a window of its own.
+//! the whole monitor, one that opens it in a window of its own; and the red button leaves that screen before it leaves the call.
 //!
 //! Nothing here is built again while people talk, which moves `rev` several times a second: a video that is built again shows an
 //! empty frame first, and a button replaced between a press and its release never sees the release. A tile stays for as long as its
@@ -23,7 +23,7 @@ use crate::theme;
 use discord_server::voice::VoiceUser;
 use icons_lucide::{
     CHEVRON_LEFT, CHEVRON_RIGHT, LAYOUT_GRID, MAXIMIZE, MIC, MIC_OFF, MINIMIZE, PHONE_OFF, SCREEN_SHARE, SQUARE_ARROW_OUT_UP_RIGHT,
-    USERS, VIDEO, VIDEO_OFF, VOLUME_2, VOLUME_X,
+    USERS, VIDEO, VIDEO_OFF, VOLUME_2, VOLUME_X, X,
 };
 use runtime_core::accessibility::Role;
 use runtime_core::{
@@ -46,6 +46,8 @@ const HEADER_PX: f32 = 48.0;
 const BAR_PX: f32 = 80.0;
 /// Below this width the corner's buttons stand over the call's, not beside them.
 const NARROW_PX: f32 = 600.0;
+/// Two presses on the red button this close together are one.
+const DOUBLE_MS: i32 = 700;
 /// What is behind the tiles, in every theme: a video looks best on black.
 const BEHIND: &str = "#000000";
 /// What the page finds the stage by, to fill the monitor with it.
@@ -596,6 +598,25 @@ fn StageBar(
     let me = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
     // Somebody else's screen, large.
     let watched = memo(move || big.get().filter(|(user, screen)| *screen && *user != me).map(|(user, _)| user));
+    // Set for a moment after the red button left a stream: the second press of a double one does not leave the call too.
+    let just = signal(false);
+    let stop_watching = move || {
+        just.set(true);
+        runtime_core::after_ms_detached(DOUBLE_MS, move || {
+            if just.is_alive() {
+                just.set(false);
+            }
+        });
+        if full.peek() {
+            toggle_full();
+        }
+        picked.set(None);
+    };
+    let leave = Press::from(move || {
+        if !just.peek() {
+            on_leave.run();
+        }
+    });
     let bar = move || {
         let over = cinema.get();
         StyleRules {
@@ -678,7 +699,12 @@ fn StageBar(
                         on_press = on_share,
                     )
                 }
-                CallButton(test_id = "stage-leave", control = Control::Leave, label = "Disconnect", glyph = PHONE_OFF, on_press = on_leave)
+                // The red button leaves what is in front first: the stream, and from everybody the call.
+                if watched.get().is_some() {
+                    CallButton(test_id = "stage-stop-watching", control = Control::Leave, label = "Stop Watching", glyph = X, on_press = stop_watching)
+                } else {
+                    CallButton(test_id = "stage-leave", control = Control::Leave, label = "Disconnect", glyph = PHONE_OFF, on_press = leave.clone())
+                }
             }
             view(style = end(true), test_id = "stage-corner") {
                 match watched.get() {
