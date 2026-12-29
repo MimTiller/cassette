@@ -32,7 +32,7 @@ mod emoji_autocomplete;
 mod emoji_data;
 #[path = "components/typing_indicator.rs"]
 mod typing_indicator;
-mod share_watch;
+mod stage_layout;
 mod call_people;
 #[path = "components/call_video.rs"]
 mod call_video;
@@ -40,8 +40,6 @@ mod call_video;
 mod call_button;
 #[path = "components/voice_stage.rs"]
 mod voice_stage;
-#[path = "components/share_viewer.rs"]
-mod share_viewer;
 // The notification engine (in-app toast + browser Notification API + the
 // localStorage persistence for the picker level / accent color). Wired into
 // the gateway effect in `app.rs` and the `UserSettings` screen

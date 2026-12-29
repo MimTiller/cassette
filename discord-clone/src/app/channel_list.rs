@@ -213,8 +213,8 @@ fn TextChannel(
 }
 
 /// A voice channel, the people in it, and why it could not be joined. A press
-/// joins it; on the one this tab is in it opens or closes the stage. The stage
-/// of one it is joining opens when the call is there.
+/// joins it, and its stage opens when the call is there; on the one this tab is
+/// in it goes back to the stage.
 #[component]
 fn VoiceLine(
     #[prop(required)] shell: ShellState,
@@ -222,7 +222,7 @@ fn VoiceLine(
     #[prop(static)] id: i64,
     #[prop(static)] name: String,
 ) -> Element {
-    let ShellState { joined_voice, joining, live_voice_roster, live_voice_rev, voice_error, voice_stage, .. } = shell.clone();
+    let ShellState { joined_voice, joining, live_voice_roster, live_voice_rev, voice_error, .. } = shell.clone();
     let here = memo(move || voice_call::current(joining.get(), joined_voice.get()).is_some_and(|(_, at)| at == id));
     let people = crate::call_people::people_in(id, &live_voice_roster, live_voice_rev);
     let problem = memo(move || voice_error.get().and_then(|(at, why)| (at == id).then_some(why)));
@@ -232,7 +232,7 @@ fn VoiceLine(
         move || {
             if here.peek() {
                 // Leaving is the strip's button, and the stage's.
-                voice_stage.set(if voice_stage.get() == Some(id) { None } else { Some(id) });
+                voice_call::open_stage(&shell, id);
             } else {
                 voice_call::join(&shell, server, id);
             }
@@ -250,7 +250,7 @@ fn VoiceLine(
                 here = here,
                 on_press = press,
             )
-            VoicePeople(shell = shell, channel = id, people = people)
+            VoicePeople(shell = shell, server = server, channel = id, people = people)
             match problem.get() {
                 None => {},
                 Some(why) => { text(style = VoiceNote().tone(VoiceNoteTone::Wrong)) { why.clone() } }

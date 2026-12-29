@@ -75,7 +75,6 @@ use crate::create_server_modal::CreateServerModal;
 use crate::create_channel_modal::{CreateChannelModal, NewChannel};
 use crate::rename_channel_modal::{RenameChannelModal, Renamed};
 use crate::typing_indicator::TypingIndicator;
-use crate::share_viewer::ShareViewer;
 use crate::voice_stage::VoiceStage;
 use crate::emoji_picker::EmojiPicker;
 use crate::invite_modal::InviteModal;
@@ -510,13 +509,12 @@ fn app_shell(authed: Signal<bool>) -> Element {
     // controls write to this tab's call session alone.
     let voice_row_menu: Signal<Option<i64>> = signal(None);
     let voice_tile_menu: Signal<Option<i64>> = signal(None);
-    // The screen-share viewer (a big layer for watching remote shares): open flag and the picked sharers.
-    let share_viewer_open: Signal<bool> = signal(false);
     // The "Share your screen" dialog (resolution and frame rate), asked before a share starts.
     let share_dialog_open: Signal<bool> = signal(false);
     // The voice stage (Discord's big voice view): the joined channel whose stage is open, if any.
     let voice_stage: Signal<Option<i64>> = signal(None);
-    let share_watch: Signal<Vec<i64>> = signal(Vec::new());
+    // The tile of the stage that is large, if any.
+    let stage_picked: Signal<crate::voice_stage::Picked> = signal(None);
     // The web robot bridge never delivers a secondary press, so the suite
     // drives the tile's opener through `cassette.open_voice_tile`: the hook
     // flips this same signal, and registering it here keeps the tab's one
@@ -754,7 +752,6 @@ fn app_shell(authed: Signal<bool>) -> Element {
             || notif_mode.get()
             || profile_mode.get()
             || ss_open.get()
-            || share_viewer_open.get()
             || mobile::hidden(mobile::Pane::Chat);
         if covered {
             None
@@ -805,11 +802,10 @@ fn app_shell(authed: Signal<bool>) -> Element {
         voice_error: voice_error.clone(),
         voice_row_menu,
         voice_tile_menu: voice_tile_menu.clone(),
-        share_viewer_open: share_viewer_open.clone(),
         share_dialog_open: share_dialog_open.clone(),
         voice_stage: voice_stage.clone(),
         stage_shown,
-        share_watch: share_watch.clone(),
+        stage_picked,
         live_attachments: live_attachments.clone(),
         live_chan_menu: live_chan_menu.clone(),
         live_channels: live_channels.clone(),
@@ -872,7 +868,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
     // (`popups::entries`), so Back never closes a smaller set; the share layers
     // and the phone's settings nav / DM screen stay Back-only.
     mobile::install_back(&s);
-    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, invite_el, ss_el, viewer_el, dialog_el } = modals::build(&s);
+    let modals::ModalsParts { join_el, create_el, cc_el, rc_el, invite_el, ss_el, dialog_el } = modals::build(&s);
     let friend_picker_el = friend_picker::dialog(&s);
     let channel_perms_el = crate::channel_permissions::dialog();
     let notif_menu_el = crate::notif_menu::dialog();
@@ -901,8 +897,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
             deafened = deafened,
             camera = camera,
             screen_share = screen_share,
-            viewer_open = share_viewer_open,
-            watch = share_watch,
+            picked = stage_picked,
             channels = live_channels,
             roster = live_voice_roster.clone(),
         )
@@ -994,7 +989,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
             }
             // The member list, with a drag handle on its left edge: dragging it
             // left resizes `member_panel_width` (left = grow, so sign `-1`).
-            MembersPlace(pref = members_pref) {
+            MembersPlace(pref = members_pref, away = rx!(stage_shown.get().is_some())) {
                 { resize_handle(member_panel_width, -1.0, "resize-members") }
                 { members_el }
             }
@@ -1015,7 +1010,6 @@ fn app_shell(authed: Signal<bool>) -> Element {
             rc_el
             ss_el
             invite_el
-            viewer_el
             dialog_el
             channel_perms_el
             notif_menu_el

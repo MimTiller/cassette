@@ -96,6 +96,12 @@ thread_local! {
     /// 1.0 as sent, 2.0 double), keyed by RWND user id. LOCAL ONLY:
     /// the gain rides this tab's own `Call`, nothing is sent to the room.
     static VOLUMES: RefCell<HashMap<i64, f32>> = RefCell::new(HashMap::new());
+    /// How loud each one's screen share is beside their voice, on the same
+    /// scale. LOCAL ONLY.
+    static SHARE_VOLUMES: RefCell<HashMap<i64, f32>> = RefCell::new(HashMap::new());
+    /// Moves with every camera or screen this tab starts, to tell its own
+    /// pictures of them apart.
+    static OWN_VIDEO: Cell<u32> = const { Cell::new(0) };
     /// Which remotes this tab has locally muted (mute keeps the volume:
     /// unmuting restores the position above). LOCAL ONLY.
     static MUTED: RefCell<HashMap<i64, bool>> = RefCell::new(HashMap::new());
@@ -309,6 +315,9 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     }
     // The settings are from before the dial, which takes a moment.
     apply_gains();
+    for (user, position) in SHARE_VOLUMES.with(|v| v.borrow().clone()) {
+        with_call(|c| c.set_share_volume(&relay_name(user), taper(position)));
+    }
     watch_audio(channel_id);
     Ok(())
 }
@@ -442,6 +451,27 @@ pub(crate) fn set_user_volume(_channel_id: i64, user_id: i64, position: f32) {
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn set_user_volume(_channel_id: i64, _user_id: i64, _position: f32) {}
 
+/// LOCAL ONLY: how loud the sound of one remote's screen share is here, on
+/// top of their own volume. Remembered like it.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn set_stream_volume(user_id: i64, position: f32) {
+    SHARE_VOLUMES.with(|v| v.borrow_mut().insert(user_id, position));
+    with_call(|c| c.set_share_volume(&relay_name(user_id), taper(position)));
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn set_stream_volume(_user_id: i64, _position: f32) {}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn get_stream_volume(user_id: i64) -> f32 {
+    SHARE_VOLUMES.with(|v| v.borrow().get(&user_id).copied().unwrap_or(1.0))
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn get_stream_volume(_user_id: i64) -> f32 {
+    1.0
+}
+
 /// LOCAL ONLY: mute or unmute one remote in this tab. Mute keeps the volume
 /// above, so unmuting restores it.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -457,6 +487,7 @@ pub(crate) fn set_user_mute(_channel_id: i64, _user_id: i64, _on: bool) {}
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn forget_volumes() {
     VOLUMES.with(|v| v.borrow_mut().clear());
+    SHARE_VOLUMES.with(|v| v.borrow_mut().clear());
     MUTED.with(|m| m.borrow_mut().clear());
 }
 
@@ -512,6 +543,7 @@ pub(crate) async fn set_screen_share(_channel_id: i64, on: bool) -> Result<(), S
     let Some(video) = with_call(|c| c.video.clone()) else {
         return if on { Err(NOT_CONNECTED.to_string()) } else { Ok(()) };
     };
+    OWN_VIDEO.with(|n| n.set(n.get().wrapping_add(1)));
     if on {
         let (height, fps, smooth) = screen_options();
         video.set_screen_options(height, fps);
@@ -552,6 +584,7 @@ pub(crate) async fn set_camera(_channel_id: i64, on: bool) -> Result<(), String>
     let Some(video) = with_call(|c| c.video.clone()) else {
         return if on { Err(NOT_CONNECTED.to_string()) } else { Ok(()) };
     };
+    OWN_VIDEO.with(|n| n.set(n.get().wrapping_add(1)));
     video.set_camera(on).await
 }
 
@@ -647,6 +680,18 @@ pub(crate) async fn videos(_channel_id: i64) -> Vec<VideoFeed> {
             user_id: user_number(&user),
             screen: track == TRACK_SCREEN,
             track: format!("{id}t{track}"),
+            stream,
+            keep_alive: None,
+        });
+    }
+    // What this tab sends, for its own tiles.
+    let me = OWN_USER.with(|u| user_number(&u.borrow()));
+    for (track, on) in [(TRACK_MAIN, video.camera_on()), (TRACK_SCREEN, video.screen_on())] {
+        let Some(stream) = video.local(track).filter(|_| on && me != 0) else { continue };
+        feeds.push(VideoFeed {
+            user_id: me,
+            screen: track == TRACK_SCREEN,
+            track: format!("own{}t{track}", OWN_VIDEO.with(Cell::get)),
             stream,
             keep_alive: None,
         });

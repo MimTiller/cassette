@@ -57,6 +57,8 @@ pub fn CallButton(
     #[prop(static, default = icons_lucide::MIC)] glyph: IconData,
     #[prop(static, default = icons_lucide::MIC)] on_glyph: IconData,
     #[prop(static)] flat: bool,
+    /// Stands with others in a `StageGroup`, which is the box they share.
+    #[prop(static)] grouped: bool,
     on: bool,
     #[prop(static)] on_press: Press,
 ) -> Element {
@@ -77,6 +79,7 @@ pub fn CallButton(
         }
     };
     let body = match (flat, control) {
+        _ if grouped => CallButtonBoxBody::Grouped,
         (true, _) => CallButtonBoxBody::Flat,
         (false, Control::Leave) => CallButtonBoxBody::Long,
         (false, _) => CallButtonBoxBody::Round,

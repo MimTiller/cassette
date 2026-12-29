@@ -55,13 +55,15 @@ pub(super) fn current(joining: Option<Joining>, joined: Option<(u32, u32)>) -> O
 /// channel it is in already, dial that call again.
 pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
     let s = s.clone();
-    let ShellState { joining, joined_voice, call_trouble, voice_error, voice_stage, .. } = s.clone();
+    let ShellState { joining, joined_voice, call_trouble, voice_error, voice_stage, stage_picked, .. } = s.clone();
     let on = Joining { server, channel, attempt: ATTEMPTS.with(next) };
     let again = joined_voice.peek().is_some_and(|(_, at)| i64::from(at) == channel);
     joining.set(Some(on));
     voice_error.set(None);
+    // Its stage opens when the call is there.
     if !again {
-        voice_stage.set(None);
+        voice_stage.set(Some(channel));
+        stage_picked.set(None);
     }
     TOLD.with(next);
     crate::backend::hush(shown(&s));
@@ -76,6 +78,9 @@ pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
             return;
         }
         joined_voice.set(Some((server as u32, channel as u32)));
+        if !again && voice_stage.peek() == Some(channel) {
+            mobile::show(mobile::Pane::Chat);
+        }
         call_trouble.set(crate::backend::call_trouble(channel));
         // Nobody has asked for a camera or a screen in this call yet.
         let flags = VoiceFlags { camera: false, screen_share: false, ..shown(&s) };
@@ -86,6 +91,23 @@ pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
             show(&s, flags);
         }
     });
+}
+
+/// Show the stage of the call in `channel`.
+pub(super) fn open_stage(s: &ShellState, channel: i64) {
+    s.voice_stage.set(Some(channel));
+    mobile::show(mobile::Pane::Chat);
+}
+
+/// Watch the screen that `user` shares in `channel`, joining the call there if
+/// this tab is in another or in none.
+pub(super) fn watch(s: &ShellState, server: i64, channel: i64, user: i64) {
+    if current(s.joining.peek(), s.joined_voice.peek()).is_some_and(|(_, at)| at == channel) {
+        open_stage(s, channel);
+    } else {
+        join(s, server, channel);
+    }
+    s.stage_picked.set(Some((user, true)));
 }
 
 /// Leave the call, or give up joining one.

@@ -35,13 +35,12 @@ pub(super) struct ShellState {
     /// on the tile with their video.
     pub(super) voice_row_menu: Signal<Option<i64>>,
     pub(super) voice_tile_menu: Signal<Option<i64>>,
-    pub(super) share_viewer_open: Signal<bool>,
     pub(super) share_dialog_open: Signal<bool>,
     pub(super) voice_stage: Signal<Option<i64>>,
     /// The voice channel whose stage covers the chat. `voice_stage` alone does
     /// not say so: it keeps its channel when the call ends.
     pub(super) stage_shown: Memo<Option<i64>>,
-    pub(super) share_watch: Signal<Vec<i64>>,
+    pub(super) stage_picked: Signal<crate::voice_stage::Picked>,
     pub(super) live_attachments: Rc<RefCell<HashMap<i64, Vec<discord_server::server_settings::MessageAttachment>>>>,
     pub(super) live_chan_menu: Signal<Option<i64>>,
     pub(super) live_channels: Signal<Vec<crate::servers::ChannelSummary>>,

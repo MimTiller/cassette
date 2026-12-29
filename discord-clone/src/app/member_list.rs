@@ -170,13 +170,15 @@ fn is_here(role: &str) -> bool {
 /// no room for one, over the chat from the right, with a dimmed strip at its
 /// left that closes it. While the list is hidden this takes no room.
 #[component]
-pub(crate) fn MembersPlace(#[prop(required)] pref: Signal<Option<bool>>, children: Vec<Element>) -> Element {
+pub(crate) fn MembersPlace(#[prop(required)] pref: Signal<Option<bool>>, away: bool, children: Vec<Element>) -> Element {
+    let hidden = memo(move || away.get());
     ui! {
         view(style = move || {
             let over = mobile::members_overlay();
             StyleRules {
                 flex_direction: Some(FlexDirection::Row),
-                width: if !members_visible(pref) { Some(px(0.0)) } else if over { Some(pct(100.0)) } else { None },
+                // The voice stage has no list beside it.
+                width: if hidden.get() || !members_visible(pref) { Some(px(0.0)) } else if over { Some(pct(100.0)) } else { None },
                 height: over.then(|| pct(100.0)),
                 position: over.then_some(Position::Absolute),
                 top: over.then(|| px(0.0)),

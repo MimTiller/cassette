@@ -20,12 +20,11 @@ pub(super) struct ModalsParts {
     pub(super) rc_el: Element,
     pub(super) invite_el: Element,
     pub(super) ss_el: Element,
-    pub(super) viewer_el: Element,
     pub(super) dialog_el: Element,
 }
 
 pub(super) fn build(s: &ShellState) -> ModalsParts {
-    let ShellState { active_live_server, create_open, invite_to, join_open, live_members, live_servers, new_channel, renaming, ss_open, share_viewer_open, share_watch, joined_voice, live_voice_rev, live_voice_roster, ..} = s.clone();
+    let ShellState { active_live_server, create_open, invite_to, join_open, live_members, live_servers, new_channel, renaming, ss_open, ..} = s.clone();
     // A server that was joined or made opens at its first channel.
     let enter = |dialog: Signal<bool>| -> Rc<dyn Fn(i64)> {
         let shell = s.clone();
@@ -91,15 +90,6 @@ pub(super) fn build(s: &ShellState) -> ModalsParts {
             InviteModal(server = server, on_close = move || invite_to.set(None))
         }
     };
-    let viewer_el = ui! {
-        ShareViewer(
-            open = share_viewer_open,
-            watch = share_watch,
-            joined = joined_voice,
-            rev = live_voice_rev,
-            roster = live_voice_roster.clone(),
-        )
-    };
     // Resolution and frame rate, asked before a screen share starts.
     let share_dialog_open = s.share_dialog_open;
     let share = voice_call::press(s, voice_call::share_screen);
@@ -120,5 +110,5 @@ pub(super) fn build(s: &ShellState) -> ModalsParts {
             )
         }
     };
-    ModalsParts { join_el, create_el, cc_el, rc_el, invite_el, ss_el, viewer_el, dialog_el }
+    ModalsParts { join_el, create_el, cc_el, rc_el, invite_el, ss_el, dialog_el }
 }

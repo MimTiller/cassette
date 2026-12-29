@@ -1123,15 +1123,16 @@ pub async fn refresh_video_feeds(channel_id: i64) -> bool {
     call_media::refresh_videos(channel_id).await
 }
 
-/// Which video `user_id` sends in `channel_id`. The name stays while the same
-/// one is sent, whatever else changes in the call.
-pub fn video_track(channel_id: i64, user_id: i64) -> Option<String> {
-    video_feeds::track(channel_id, user_id)
+/// Which video `user_id` sends in `channel_id`, their `screen` or their
+/// camera. The name stays while the same one is sent, whatever else changes in
+/// the call.
+pub fn video_track(channel_id: i64, user_id: i64, screen: bool) -> Option<String> {
+    video_feeds::track(channel_id, user_id, screen)
 }
 
-/// The live video for `user_id` in `channel_id`, if this tab has one.
-pub fn video_feed(channel_id: i64, user_id: i64) -> Option<media_stream::MediaStream> {
-    video_feeds::feed(channel_id, user_id)
+/// The live video of that, if this tab has it.
+pub fn video_feed(channel_id: i64, user_id: i64, screen: bool) -> Option<media_stream::MediaStream> {
+    video_feeds::feed(channel_id, user_id, screen)
 }
 
 /// The content a "joined the server" entry carries (it has no body of its own): the message list draws it as a system line.
@@ -1320,6 +1321,15 @@ pub fn set_user_volume(channel_id: i64, user_id: i64, position: f32) -> Result<(
 
 pub fn set_user_mute(channel_id: i64, user_id: i64, on: bool) -> Result<(), String> {
     call_media::set_user_mute(channel_id, user_id, on)
+}
+
+/// How loud the sound of somebody's screen share is, on top of their volume.
+pub fn set_stream_volume(channel_id: i64, user_id: i64, position: f32) {
+    call_media::set_stream_volume(channel_id, user_id, position)
+}
+
+pub fn get_stream_volume(user_id: i64) -> f32 {
+    call_media::get_stream_volume(user_id)
 }
 
 pub fn get_user_volume(channel_id: i64, user_id: i64) -> f32 {

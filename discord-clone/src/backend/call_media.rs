@@ -98,6 +98,17 @@ pub(crate) fn set_user_volume(channel_id: i64, user_id: i64, position: f32) -> R
     Ok(())
 }
 
+/// LOCAL ONLY: how loud one remote's screen share is, on top of their volume.
+pub(crate) fn set_stream_volume(channel_id: i64, user_id: i64, position: f32) {
+    if holds(channel_id) {
+        calls::set_stream_volume(user_id, position);
+    }
+}
+
+pub(crate) fn get_stream_volume(user_id: i64) -> f32 {
+    calls::get_stream_volume(user_id)
+}
+
 /// LOCAL ONLY: mute or unmute one remote in this tab, keeping their volume
 /// (unmuting restores it).
 pub(crate) fn set_user_mute(channel_id: i64, user_id: i64, on: bool) -> Result<(), String> {

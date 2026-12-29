@@ -131,13 +131,12 @@ fn popups(s: &ShellState) -> Rc<Vec<Entry>> {
 
 /// Dialogs and full-screen panes Escape closes when no popup is open.
 fn dialogs(s: &ShellState) -> Rc<Vec<Entry>> {
-    let ShellState { create_open, friend_picker, join_open, notif_mode, profile_mode, share_dialog_open, share_viewer_open, .. } = s.clone();
+    let ShellState { create_open, friend_picker, join_open, notif_mode, profile_mode, share_dialog_open, .. } = s.clone();
     let others = [
         flag(create_open),
         flag(join_open),
         opt(friend_picker),
         flag(share_dialog_open),
-        flag(share_viewer_open),
         flag(profile_mode),
         settings(notif_mode),
     ];

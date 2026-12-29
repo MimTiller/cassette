@@ -5418,7 +5418,6 @@ stylesheet! {
 const VOICE_TILE_GAP: f32 = 6.0;
 const VOICE_TILE_SHAPE: f32 = 16.0 / 9.0;
 const VOICE_TILE_LABEL_GAP: f32 = 4.0;
-const VOICE_TILE_WATCH_PX: f32 = 10.0;
 
 stylesheet! {
     /// The videos sent into a voice channel, under its people.
@@ -5434,11 +5433,13 @@ stylesheet! {
 }
 
 stylesheet! {
-    /// One of them: two stand side by side, a shared screen has the whole
-    /// width. Its edge is the ring of somebody who is heard.
+    /// One of them: two stand side by side. Its edge is the ring of somebody
+    /// who is heard.
     pub VoiceTileBox<()> {
         base(_t) {
             flex_grow: 1.0,
+            flex_basis: 88.0,
+            max_width: 160.0,
             align_items: AlignItems::Center,
             border_radius: 6.0,
             border_width: 2.0,
@@ -5450,11 +5451,6 @@ stylesheet! {
             #[default]
             off(_t) {}
             on(_t) { border_color: col(theme::SUCCESS) }
-        }
-        variant shape {
-            #[default]
-            camera(_t) { flex_basis: 88.0, max_width: 160.0 }
-            screen(_t) { flex_basis: Length::pct(100.0) }
         }
     }
 }
@@ -5486,30 +5482,6 @@ stylesheet! {
 }
 
 stylesheet! {
-    pub VoiceTileWatch<()> {
-        base(_t) {
-            flex_shrink: 0.0,
-            padding_horizontal: VOICE_TILE_LABEL_GAP,
-            border_radius: 4.0,
-            cursor: Cursor::Pointer,
-            user_select: UserSelect::None,
-        }
-        state hovered(_t) {
-            background: col(theme::BG_HOVER),
-        }
-    }
-}
-
-stylesheet! {
-    pub VoiceTileWatchText<()> {
-        base(_t) {
-            font_size: VOICE_TILE_WATCH_PX,
-            color: col(theme::ACCENT),
-        }
-    }
-}
-
-stylesheet! {
     /// A `CallButton`: `round` ones and the `long` one that hangs up are the
     /// stage's, `flat` ones share a row of the user panel's strip. `on` is the
     /// light fill while what the button switches is being sent, `leave` the
@@ -5526,7 +5498,8 @@ stylesheet! {
                 width: 48.0, height: 48.0, flex_shrink: 0.0, border_radius: 24.0,
                 background: col(theme::BG_SECONDARY),
             }
-            long(_t) { width: 72.0, height: 48.0, flex_shrink: 0.0, border_radius: 24.0 }
+            long(_t) { width: 64.0, height: 48.0, flex_shrink: 0.0, border_radius: 12.0 }
+            grouped(_t) { width: 44.0, height: 40.0, flex_shrink: 0.0, border_radius: 8.0 }
             flat(_t) { height: 32.0, border_radius: 8.0, background: col(theme::BG_HOVER) }
         }
         variant fill {
@@ -5548,54 +5521,53 @@ stylesheet! {
     }
 }
 
-const TILE_BUTTONS_GAP: f32 = 6.0;
-const TILE_BUTTON_PAD: f32 = 8.0;
-const TILE_BUTTON_PX: f32 = 12.0;
-
 stylesheet! {
-    /// The buttons in the corner of a shared screen on the stage.
-    pub TileButtons<()> {
+    /// A box around buttons of the stage's bar that belong together.
+    pub StageGroup<()> {
         base(_t) {
-            position: Position::Absolute,
-            top: 10.0,
-            right: 10.0,
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::FlexEnd,
-            gap: TILE_BUTTONS_GAP,
-        }
-    }
-}
-
-stylesheet! {
-    pub TileButtonBox<()> {
-        base(_t) {
-            height: 24.0,
-            padding_horizontal: TILE_BUTTON_PAD,
+            flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            border_radius: 5.0,
-            cursor: Cursor::Pointer,
-            user_select: UserSelect::None,
-            background: col(theme::OVERLAY),
-        }
-        state hovered(_t) {
+            gap: 4.0,
+            height: 48.0,
+            padding_horizontal: 4.0,
+            border_radius: 12.0,
+            border_width: 1.0,
+            border_color: col(theme::DIVIDER),
             background: col(theme::BG_FLOATING),
         }
-        state pressed(_t) {
-            transform: vec![Transform::Scale(0.95)],
-        }
-        transitions {
-            background: 120ms EaseOut,
-            transform: 120ms EaseOut,
+    }
+}
+
+stylesheet! {
+    /// What a press on a shared screen does, over its middle while the pointer
+    /// is on it. The press is the tile's.
+    pub StageWatch<()> {
+        base(_t) {
+            position: Position::Absolute,
+            padding_horizontal: 14.0,
+            padding_vertical: 8.0,
+            border_radius: 8.0,
+            background: col(theme::OVERLAY),
+            pointer_events: PointerEvents::None,
         }
     }
 }
 
 stylesheet! {
-    pub TileButtonText<()> {
+    pub StageWatchText<()> {
         base(_t) {
-            font_size: TILE_BUTTON_PX,
-            color: col(theme::TEXT_STRONG),
+            font_size: 14.0,
+            font_weight: FontWeight::SemiBold,
+            color: col(theme::TEXT_ON_ACCENT),
+        }
+    }
+}
+
+stylesheet! {
+    pub VolumeSlider<()> {
+        base(_t) {
+            width: 100.0,
+            cursor: Cursor::Pointer,
         }
     }
 }
@@ -5610,7 +5582,7 @@ stylesheet! {
             top: 0.0,
             width: Length::pct(100.0),
             height: Length::pct(100.0),
-            border_radius: 10.0,
+            border_radius: 8.0,
             border_width: 3.0,
             border_color: col(theme::SUCCESS),
             pointer_events: PointerEvents::None,

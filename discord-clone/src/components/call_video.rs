@@ -18,17 +18,20 @@ use crate::styles::CallVideoLayer;
 #[component]
 pub fn CallVideo(
     #[prop(required)] who: CallPerson,
+    /// Their screen, not their camera.
+    #[prop(static)]
+    screen: bool,
     /// Fill the box and cut off what does not fit, as for a face; a screen is
     /// shown whole.
     #[prop(static)]
     fill: bool,
 ) -> Element {
-    let track = who.video();
+    let track = who.video(screen);
     ui! {
         match track.get() {
             None => {},
             Some(_) => {{
-                let picture: Option<Element> = crate::backend::video_feed(who.channel, who.user).map(|stream| {
+                let picture: Option<Element> = crate::backend::video_feed(who.channel, who.user, screen).map(|stream| {
                     Video(VideoProps {
                         source: video_sdk::stream(stream),
                         autoplay: true,

@@ -87,12 +87,12 @@ impl CallPerson {
         self.rev.update(|r| r.wrapping_add(1));
     }
 
-    /// The video they send, once the call has it.
-    pub(crate) fn video(&self) -> Memo<Option<String>> {
+    /// The video of their `screen` or of themselves, once the call has it.
+    pub(crate) fn video(&self, screen: bool) -> Memo<Option<String>> {
         let Self { channel, user, rev, .. } = *self;
         memo(move || {
             rev.get();
-            crate::backend::video_track(channel, user)
+            crate::backend::video_track(channel, user, screen)
         })
     }
 }
