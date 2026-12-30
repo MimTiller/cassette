@@ -108,6 +108,16 @@ pub(crate) fn focused(n: usize, big: usize, whole: bool, w: f32, h: f32, high: f
         .collect()
 }
 
+/// Who is watched once `to` is, too. Going to them from the large screen of
+/// `from` leaves that one; from everybody, or to somebody watched already, the
+/// others stay.
+pub(crate) fn watched_with(watching: &[i64], from: Option<i64>, to: i64) -> Vec<i64> {
+    if watching.contains(&to) {
+        return watching.to_vec();
+    }
+    watching.iter().copied().filter(|u| Some(*u) != from).chain([to]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +139,14 @@ mod tests {
                 assert!(!over, "{a:?} over {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn switching_streams_leaves_the_one_before_and_adding_does_not() {
+        assert_eq!(watched_with(&[], None, 1), [1]);
+        assert_eq!(watched_with(&[1], Some(1), 2), [2], "from one large to another");
+        assert_eq!(watched_with(&[1], None, 2), [1, 2], "from everybody");
+        assert_eq!(watched_with(&[1, 2], Some(1), 2), [1, 2], "both were on");
     }
 
     #[test]

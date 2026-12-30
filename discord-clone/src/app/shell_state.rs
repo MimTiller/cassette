@@ -41,6 +41,7 @@ pub(super) struct ShellState {
     /// not say so: it keeps its channel when the call ends.
     pub(super) stage_shown: Memo<Option<i64>>,
     pub(super) stage_picked: Signal<crate::voice_stage::Picked>,
+    pub(super) stage_watching: Signal<Vec<i64>>,
     pub(super) live_attachments: Rc<RefCell<HashMap<i64, Vec<discord_server::server_settings::MessageAttachment>>>>,
     pub(super) live_chan_menu: Signal<Option<i64>>,
     pub(super) live_channels: Signal<Vec<crate::servers::ChannelSummary>>,

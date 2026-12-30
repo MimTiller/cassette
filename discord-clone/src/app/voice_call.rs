@@ -55,7 +55,7 @@ pub(super) fn current(joining: Option<Joining>, joined: Option<(u32, u32)>) -> O
 /// channel it is in already, dial that call again.
 pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
     let s = s.clone();
-    let ShellState { joining, joined_voice, call_trouble, voice_error, voice_stage, stage_picked, .. } = s.clone();
+    let ShellState { joining, joined_voice, call_trouble, voice_error, voice_stage, stage_picked, stage_watching, .. } = s.clone();
     let on = Joining { server, channel, attempt: ATTEMPTS.with(next) };
     let again = joined_voice.peek().is_some_and(|(_, at)| i64::from(at) == channel);
     joining.set(Some(on));
@@ -64,6 +64,7 @@ pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
     if !again {
         voice_stage.set(Some(channel));
         stage_picked.set(None);
+        stage_watching.set(Vec::new());
     }
     TOLD.with(next);
     crate::backend::hush(shown(&s));
@@ -107,7 +108,31 @@ pub(super) fn watch(s: &ShellState, server: i64, channel: i64, user: i64) {
     } else {
         join(s, server, channel);
     }
+    let from = s.stage_picked.peek().filter(|(_, screen)| *screen).map(|(user, _)| user);
+    s.stage_watching.set(crate::stage_layout::watched_with(&s.stage_watching.peek(), from, user));
     s.stage_picked.set(Some((user, true)));
+}
+
+/// Have the call send this tab the screens it watches and no other. While the
+/// stage is away and they have no window of their own, only their sound.
+fn tell_watched(s: &ShellState) {
+    let Some((_, channel)) = s.joined_voice.peek() else { return };
+    let channel = i64::from(channel);
+    let me = crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
+    let sharers: Vec<i64> = match s.live_voice_roster.borrow().get(&channel) {
+        Some(people) => people.iter().filter(|p| p.screen_share && p.user_id != me).map(|p| p.user_id).collect(),
+        None => return,
+    };
+    let watching = s.stage_watching.peek();
+    // Whoever stopped sharing is watched again only when asked for again.
+    let heard: Vec<i64> = watching.iter().copied().filter(|u| sharers.contains(u)).collect();
+    if heard.len() != watching.len() {
+        s.stage_watching.set(heard.clone());
+    }
+    let open = s.stage_shown.peek() == Some(channel);
+    let shown: Vec<i64> = heard.iter().copied().filter(|&u| open || crate::voice_stage::popped_out(u)).collect();
+    let passed: Vec<i64> = sharers.into_iter().filter(|u| !shown.contains(u)).collect();
+    crate::backend::watch_streams(channel, &shown, &heard, &passed);
 }
 
 /// Leave the call, or give up joining one.
@@ -178,6 +203,14 @@ pub(super) fn heard_rosters(s: &ShellState, take_over: impl FnOnce(&mut HashMap<
 pub(super) fn follow(s: &ShellState) {
     runtime_core::on_scope_drop(crate::backend::end_calls);
     let s = s.clone();
+    {
+        // At once when something else is watched; for who starts or stops to share, see `ask`.
+        let s = s.clone();
+        runtime_core::effect!({
+            let _ = (s.stage_watching.get(), s.stage_shown.get());
+            runtime_core::untrack(|| tell_watched(&s));
+        });
+    }
     runtime_core::effect!({
         let joined = s.joined_voice.get();
         runtime_core::untrack(|| {
@@ -218,6 +251,7 @@ fn ask(s: &ShellState, channel: i64, turn: u32) {
                 if changed {
                     s.live_voice_rev.update(|r| r.wrapping_add(1));
                 }
+                tell_watched(&s);
                 let err = s.voice_error;
                 let showing = matches!(err.get(), Some((c, ref m)) if c == channel && m == BLOCKED);
                 if blocked && !showing {

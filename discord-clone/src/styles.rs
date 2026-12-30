@@ -5539,8 +5539,8 @@ stylesheet! {
 }
 
 stylesheet! {
-    /// What a press on a shared screen does, over its middle while the pointer
-    /// is on it. The press is the tile's.
+    /// What a press on a shared screen that is not watched does, over its
+    /// middle. The press is the tile's.
     pub StageWatch<()> {
         base(_t) {
             position: Position::Absolute,

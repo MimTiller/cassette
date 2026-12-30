@@ -318,6 +318,8 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     for (user, position) in SHARE_VOLUMES.with(|v| v.borrow().clone()) {
         with_call(|c| c.set_share_volume(&relay_name(user), taper(position)));
     }
+    // No stream is watched yet.
+    watch_streams(&[], &[], &[]);
     watch_audio(channel_id);
     Ok(())
 }
@@ -450,6 +452,18 @@ pub(crate) fn set_user_volume(_channel_id: i64, user_id: i64, position: f32) {
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn set_user_volume(_channel_id: i64, _user_id: i64, _position: f32) {}
+
+/// Be sent the pictures of only those `shown`, and the sound of only those
+/// `heard`; `passed` are the others who share a screen. The relay is told only
+/// when that changes.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn watch_streams(shown: &[i64], heard: &[i64], passed: &[i64]) {
+    let names = |users: &[i64]| users.iter().map(|&u| relay_name(u)).collect::<Vec<_>>();
+    with_call(|c| c.watch(names(shown), names(heard), names(passed)));
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn watch_streams(_shown: &[i64], _heard: &[i64], _passed: &[i64]) {}
 
 /// LOCAL ONLY: how loud the sound of one remote's screen share is here, on
 /// top of their own volume. Remembered like it.

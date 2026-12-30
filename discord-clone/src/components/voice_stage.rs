@@ -6,6 +6,9 @@
 //! While it is somebody else's screen that is large, the bottom right corner has how loud it is and, beside the button that fills
 //! the whole monitor, one that opens it in a window of its own; and the red button leaves that screen before it leaves the call.
 //!
+//! Somebody else's screen is only sent to those who watch it. Until then its tile offers to; it is watched from the first press on it
+//! until the red button leaves it, and going from one large screen to another leaves the one before.
+//!
 //! Nothing here is built again while people talk, which moves `rev` several times a second: a video that is built again shows an
 //! empty frame first, and a button replaced between a press and its release never sees the release. A tile stays for as long as its
 //! person does, in the same layer wherever it stands (see `stage_layout`), and shows by itself what changes about them.
@@ -16,7 +19,7 @@ use crate::call_people::{people_in, CallPerson, Roster};
 use crate::call_video::CallVideo;
 use crate::controls::{on_press_key, on_press_or_menu};
 use crate::icon_button::{IconButton, IconButtonSize, Press};
-use crate::stage_layout::{focused, grid, strip_holds, Place};
+use crate::stage_layout::{focused, grid, strip_holds, watched_with, Place};
 use crate::style_helpers::{col, pct, px, rounded};
 use crate::styles::{LiveBadge, LiveBadgeText, StageGroup, StageRing, StageWatch, StageWatchText, VolumeSlider};
 use crate::theme;
@@ -79,6 +82,7 @@ web_glue::import! {
         "(s, key) => { const stream = G.get(s); \
            const w = window.open('', 'share-' + key, 'popup=yes,width=960,height=540'); \
            if (!w) return 0; \
+           (window.__shares = window.__shares || {})[key] = w; \
            const d = w.document; \
            if (!d.getElementById('v')) { \
              d.title = 'Screen share'; \
@@ -91,6 +95,8 @@ web_glue::import! {
            const p = v.play(); if (p) p.catch(() => {}); \
            for (const t of stream.getVideoTracks()) t.addEventListener('ended', () => { try { w.close(); } catch (_) {} }); \
            w.focus(); return 1; }";
+    // Whether that window is still there.
+    fn js_popped_out(key: u32) -> u32 = "(k) => { const w = (window.__shares || {})[k]; return w && !w.closed ? 1 : 0; }";
 }
 
 /// Show one screen in its own browser window, so it can sit on another monitor or beside other windows. Must be called from a
@@ -107,6 +113,20 @@ fn pop_out(channel: i64, user: i64) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = (channel, user);
+        false
+    }
+}
+
+/// Whether the screen of `user` has a window of its own.
+pub(crate) fn popped_out(user: i64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // SAFETY: takes and returns plain numbers.
+        unsafe { js_popped_out(user as u32) == 1 }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = user;
         false
     }
 }
@@ -200,6 +220,8 @@ pub fn VoiceStage(
     camera: Signal<bool>,
     screen_share: Signal<bool>,
     picked: Signal<Picked>,
+    /// Whose screens are watched.
+    watching: Signal<Vec<i64>>,
     channels: Signal<Vec<crate::servers::ChannelSummary>>,
     #[prop(static)] roster: Roster,
 ) -> Element {
@@ -228,6 +250,7 @@ pub fn VoiceStage(
                         people = people_in(*channel, &roster, rev),
                         rev = rev,
                         picked = picked,
+                        watching = watching,
                         channels = channels,
                         muted = rx!(muted.get() || deafened.get()),
                         camera = camera,
@@ -251,6 +274,7 @@ fn Stage(
     #[prop(required)] people: Memo<Vec<VoiceUser>>,
     #[prop(required)] rev: Signal<u32>,
     #[prop(required)] picked: Signal<Picked>,
+    #[prop(required)] watching: Signal<Vec<i64>>,
     #[prop(required)] channels: Signal<Vec<crate::servers::ChannelSummary>>,
     muted: bool,
     #[prop(required)] camera: Signal<bool>,
@@ -372,6 +396,7 @@ fn Stage(
                                     screen = tile.screen,
                                     layout = layout,
                                     picked = picked,
+                                    watching = watching,
                                     big = big,
                                 )
                             }
@@ -395,6 +420,7 @@ fn Stage(
                 channel = channel,
                 big = big,
                 picked = picked,
+                watching = watching,
                 others = rx!(tiles.with(|all| all.len()) > 1),
                 alone = alone,
                 full = full,
@@ -454,13 +480,16 @@ fn StageTile(
     #[prop(static)] screen: bool,
     #[prop(required)] layout: Memo<(Vec<((i64, bool), Option<Place>)>, f32)>,
     #[prop(required)] picked: Signal<Picked>,
+    #[prop(required)] watching: Signal<Vec<i64>>,
     #[prop(required)] big: Memo<Picked>,
 ) -> Element {
     let key = (who.user, screen);
     let place = memo(move || layout.with(|(all, _)| all.iter().find(|(k, _)| *k == key).and_then(|(_, place)| *place)));
     let is_big = memo(move || big.get() == Some(key));
     let small = memo(move || place.get().is_some_and(|p| p.width < 260.0));
-    let hovered = signal(false);
+    // Somebody else's screen, which is there only while it is watched.
+    let theirs = screen && who.user != crate::auth::CURRENT_USER_ID.load(std::sync::atomic::Ordering::SeqCst);
+    let on = memo(move || !theirs || watching.with(|all| all.contains(&who.user)));
     let tile = {
         let handle = handle.clone();
         move || {
@@ -513,24 +542,40 @@ fn StageTile(
         pointer_events: Some(PointerEvents::None),
         ..rounded(6.0)
     };
-    let (face, small_face) = (handle.clone(), handle);
-    let press = move || picked.set(if big.peek() == Some(key) { None } else { Some(key) });
+    let (face, small_face, sharer) = (handle.clone(), handle.clone(), handle);
+    let press = move || {
+        if big.peek() == Some(key) {
+            picked.set(None);
+            return;
+        }
+        if theirs {
+            let from = big.peek().filter(|(_, screen)| *screen).map(|(user, _)| user);
+            watching.set(watched_with(&watching.peek(), from, who.user));
+        }
+        picked.set(Some(key));
+    };
     ui! {
         view(style = tile, test_id = if screen { "stage-screen" } else { "stage-tile" }) {
-            if screen {
-                text(style = StyleRules { font_size: Some(px(13.0)), color: Some(theme::fixed("#949ba4")), ..Default::default() }) {
-                    "Waiting for the video…"
-                }
-            } else {
+            if !screen {
                 if small.get() {
                     { crate::avatar_chip::avatar_chip(&small_face, theme::ACCENT, SMALL_FACE_PX) }
                 } else {
                     { crate::avatar_chip::avatar_chip(&face, theme::ACCENT, FACE_PX) }
                 }
             }
-            CallVideo(who = who, screen = screen, fill = !screen)
-            if screen && hovered.get() && !is_big.get() {
-                view(style = StageWatch()) {
+            if screen && on.get() {
+                text(style = StyleRules { font_size: Some(px(13.0)), color: Some(theme::fixed("#949ba4")), ..Default::default() }) {
+                    "Waiting for the video…"
+                }
+            }
+            if on.get() {
+                CallVideo(who = who, screen = screen, fill = !screen)
+            } else {
+                // Whose it is, faintly, under the offer.
+                view(style = StyleRules { opacity: fixed(0.3), ..Default::default() }) {
+                    { crate::avatar_chip::avatar_chip(&sharer, theme::ACCENT, FACE_PX) }
+                }
+                view(style = StageWatch(), test_id = "stage-watch") {
                     text(style = StageWatchText()) { "Watch Stream" }
                 }
             }
@@ -566,7 +611,6 @@ fn StageTile(
         .a11y_role(Role::Button)
         .focusable(true)
         .on_key_down(on_press_key(press))
-        .on_hover(move |over| hovered.set(over))
         .on_touch(on_press_or_menu(move |_, _| press(), |_, _| {}))
     }
 }
@@ -578,6 +622,7 @@ fn StageBar(
     #[prop(static)] channel: i64,
     #[prop(required)] big: Memo<Picked>,
     #[prop(required)] picked: Signal<Picked>,
+    #[prop(required)] watching: Signal<Vec<i64>>,
     others: bool,
     #[prop(required)] alone: Signal<bool>,
     #[prop(required)] full: Signal<bool>,
@@ -609,6 +654,9 @@ fn StageBar(
         });
         if full.peek() {
             toggle_full();
+        }
+        if let Some(user) = watched.peek() {
+            watching.set(watching.peek().into_iter().filter(|u| *u != user).collect());
         }
         picked.set(None);
     };

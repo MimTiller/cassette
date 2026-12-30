@@ -98,6 +98,13 @@ pub(crate) fn set_user_volume(channel_id: i64, user_id: i64, position: f32) -> R
     Ok(())
 }
 
+/// Which shared screens this tab is sent. See `calls::watch_streams`.
+pub(crate) fn watch_streams(channel_id: i64, shown: &[i64], heard: &[i64], passed: &[i64]) {
+    if holds(channel_id) {
+        calls::watch_streams(shown, heard, passed);
+    }
+}
+
 /// LOCAL ONLY: how loud one remote's screen share is, on top of their volume.
 pub(crate) fn set_stream_volume(channel_id: i64, user_id: i64, position: f32) {
     if holds(channel_id) {

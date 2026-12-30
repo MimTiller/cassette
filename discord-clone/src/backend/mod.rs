@@ -1323,6 +1323,12 @@ pub fn set_user_mute(channel_id: i64, user_id: i64, on: bool) -> Result<(), Stri
     call_media::set_user_mute(channel_id, user_id, on)
 }
 
+/// Be sent the pictures of the screens of only those `shown` in the call, and
+/// the sound of only those `heard`; `passed` are the others who share one.
+pub fn watch_streams(channel_id: i64, shown: &[i64], heard: &[i64], passed: &[i64]) {
+    call_media::watch_streams(channel_id, shown, heard, passed)
+}
+
 /// How loud the sound of somebody's screen share is, on top of their volume.
 pub fn set_stream_volume(channel_id: i64, user_id: i64, position: f32) {
     call_media::set_stream_volume(channel_id, user_id, position)

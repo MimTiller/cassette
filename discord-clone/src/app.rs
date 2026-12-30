@@ -515,6 +515,8 @@ fn app_shell(authed: Signal<bool>) -> Element {
     let voice_stage: Signal<Option<i64>> = signal(None);
     // The tile of the stage that is large, if any.
     let stage_picked: Signal<crate::voice_stage::Picked> = signal(None);
+    // Whose shared screens this tab watches, by user id. No other is sent to it.
+    let stage_watching: Signal<Vec<i64>> = signal(Vec::new());
     // The web robot bridge never delivers a secondary press, so the suite
     // drives the tile's opener through `cassette.open_voice_tile`: the hook
     // flips this same signal, and registering it here keeps the tab's one
@@ -806,6 +808,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
         voice_stage: voice_stage.clone(),
         stage_shown,
         stage_picked,
+        stage_watching,
         live_attachments: live_attachments.clone(),
         live_chan_menu: live_chan_menu.clone(),
         live_channels: live_channels.clone(),
@@ -898,6 +901,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
             camera = camera,
             screen_share = screen_share,
             picked = stage_picked,
+            watching = stage_watching,
             channels = live_channels,
             roster = live_voice_roster.clone(),
         )
