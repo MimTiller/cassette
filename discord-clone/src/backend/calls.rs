@@ -102,6 +102,12 @@ thread_local! {
     /// Moves with every camera or screen this tab starts, to tell its own
     /// pictures of them apart.
     static OWN_VIDEO: Cell<u32> = const { Cell::new(0) };
+    /// The microphone while its owner listens to it, and which try at that
+    /// this is: one given up while the microphone was opening does not start.
+    static MIC_TEST: RefCell<Option<call_audio::MicTest>> = const { RefCell::new(None) };
+    static MIC_TEST_TURN: Cell<u32> = const { Cell::new(0) };
+    /// Whether the call's microphone was off already, by the server's word.
+    static MIC_HELD: Cell<bool> = const { Cell::new(false) };
     /// Which remotes this tab has locally muted (mute keeps the volume:
     /// unmuting restores the position above). LOCAL ONLY.
     static MUTED: RefCell<HashMap<i64, bool>> = RefCell::new(HashMap::new());
@@ -230,6 +236,108 @@ const MODEL_PATH: &str = "/assets/DeepFilterNet3_onnx.tar.gz";
 #[cfg(not(target_arch = "wasm32"))]
 const MODEL_PATH: &str = "https://rwnd.chat/assets/DeepFilterNet3_onnx.tar.gz";
 
+/// What is done to the voice after suppression: the stages' defaults, and the
+/// threshold this device's owner set.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn voice_stages() -> VoiceStages {
+    VoiceStages { gate_db: crate::voice_prefs::gate(), ..VoiceStages::default() }
+}
+
+/// Take over the saved threshold, in the call and in a test that is running.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn apply_gate() {
+    call_session::set_voice_processing(&live(), voice_stages());
+    MIC_TEST.with(|t| {
+        if let Some(test) = t.borrow().as_ref() {
+            test.set_voice(voice_stages());
+        }
+    });
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn apply_gate() {}
+
+/// How this device cleans the microphone.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn chosen_suppression() -> Suppression {
+    match crate::voice_prefs::load() {
+        crate::voice_prefs::OFF => Suppression::Off,
+        crate::voice_prefs::BROWSER => Suppression::Browser,
+        _ => Suppression::Neural,
+    }
+}
+
+/// Play the microphone back to its owner, as a call would send it. A call
+/// hears nothing of it: its microphone is off meanwhile.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) async fn start_mic_test() -> Result<(), String> {
+    stop_mic_test();
+    let turn = MIC_TEST_TURN.with(Cell::get);
+    apply_audio_devices();
+    let settings = |suppression| {
+        let Settings { processing, voice, model, model_path, .. } = session_settings(suppression);
+        call_audio::SendSettings { processing, voice, model, model_path }
+    };
+    let mut suppression = chosen_suppression();
+    if suppression == Suppression::Neural {
+        if let Err(e) = call_audio::prepare_neural(MODEL_PATH).await {
+            log(&format!("[voice] noise suppression model unavailable ({e}); testing with the built-in suppressor"));
+            suppression = Suppression::Browser;
+        }
+    }
+    let test = call_audio::MicTest::open(settings(suppression)).await?;
+    if MIC_TEST_TURN.with(Cell::get) != turn {
+        return Ok(());
+    }
+    // Set again: it may have moved while the microphone opened.
+    test.set_voice(voice_stages());
+    MIC_TEST.with(|t| t.replace(Some(test)));
+    if let Some(off) = with_call(|c| c.muted()) {
+        MIC_HELD.with(|h| h.set(off && !MIC_OFF.with(Cell::get)));
+        set_muted(&live(), true);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) async fn start_mic_test() -> Result<(), String> {
+    Err("there is no microphone here".to_string())
+}
+
+/// End it, or the opening of it, and give the call its microphone back.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn stop_mic_test() {
+    MIC_TEST_TURN.with(|t| t.set(t.get().wrapping_add(1)));
+    if MIC_TEST.with(|t| t.take()).is_some() {
+        let off = MIC_OFF.with(Cell::get) || MIC_HELD.with(|h| h.replace(false));
+        if with_call(|c| c.muted()).is_some_and(|now| now != off) {
+            set_muted(&live(), off);
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn stop_mic_test() {}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn testing_mic() -> bool {
+    MIC_TEST.with(|t| t.borrow().is_some())
+}
+
+/// How loud the cleaned microphone is, from 0 to 1, and whether the threshold
+/// keeps it from being sent: in the test, or else in the call.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn mic_level() -> Option<(f32, bool)> {
+    let of = |s: call_audio::Stats| (s.level, s.gated);
+    let tested = MIC_TEST.with(|t| t.borrow().as_ref().map(|test| of(test.stats())));
+    tested.or_else(|| with_call(|c| of(*c.stats.borrow())))
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn mic_level() -> Option<(f32, bool)> {
+    None
+}
+
 /// The session's voice settings: the browser's own suppressor on the track,
 /// its defaults elsewhere, and our deafen as the starting gain so the first
 /// words anyone says are already at the level this device keeps for them.
@@ -241,7 +349,7 @@ pub(crate) fn session_settings(suppression: Suppression) -> Settings {
             suppression,
             auto_gain_control: false,
         },
-        voice: VoiceStages::default(),
+        voice: voice_stages(),
         model: ModelSettings::default(),
         // DeepFilterNet 3's weights (8 MB), fetched at the first join that wants them; the deploy puts them here.
         model_path: MODEL_PATH,
@@ -288,11 +396,7 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     };
     // The microphone is cleaned the way this device chose (DeepFilterNet 3 unless changed in Settings > Voice & Video). If the
     // neural model cannot be loaded (offline, file missing) the call still happens, with the browser's own suppressor.
-    let suppression = match crate::voice_prefs::load() {
-        crate::voice_prefs::OFF => Suppression::Off,
-        crate::voice_prefs::BROWSER => Suppression::Browser,
-        _ => Suppression::Neural,
-    };
+    let suppression = chosen_suppression();
     let joined = call_session::join(&relay, &relay_cert_hash(), access(), session_settings(suppression), hear).await;
     let call = match joined {
         Err(e) if impl_voice::is_about_the_model(&e) && is_latest(dial) => {
@@ -310,7 +414,7 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     OWN_USER.with(|u| u.replace(user_of(&grant)));
     JOINED_AT.with(|j| j.replace(epoch_millis()));
     HEARD.with(|h| h.borrow_mut().clear());
-    if !publish || MIC_OFF.with(Cell::get) {
+    if !publish || MIC_OFF.with(Cell::get) || testing_mic() {
         set_muted(&live(), true);
     }
     // The settings are from before the dial, which takes a moment.
@@ -411,8 +515,10 @@ pub(crate) fn live_channels() -> Vec<i64> {
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) fn hush(mic_off: bool, deafened: bool) {
     MIC_OFF.with(|m| m.set(mic_off));
-    if with_call(|c| c.muted()).is_some_and(|off| off != mic_off) {
-        set_muted(&live(), mic_off);
+    // While its owner tests the microphone, the call does without it.
+    let off = mic_off || testing_mic();
+    if with_call(|c| c.muted()).is_some_and(|now| now != off) {
+        set_muted(&live(), off);
     }
     DEAFENED.with(|d| d.set(deafened));
     apply_gains();

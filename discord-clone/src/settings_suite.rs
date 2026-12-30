@@ -15,6 +15,7 @@
 //! - **Voice & Video**: the microphone and the speaker, how noise is taken out,
 //!   and what the dialog that shares the screen starts with.
 
+use crate::mic_check::MicCheck;
 use crate::theme;
 use crate::account_settings::AccountSettings;
 use crate::choice::{ChoiceLine, ChoiceList};
@@ -181,6 +182,8 @@ fn DevicePicker(
     #[prop(static)] title: &'static str,
     #[prop(static)] input: bool,
     #[prop(required)] devices: Signal<Vec<(String, String, bool)>>,
+    /// Moves with every pick.
+    #[prop(required)] picks: Signal<u32>,
 ) -> Element {
     let open = signal(false);
     let saved = signal(if input { crate::voice_prefs::input_device() } else { crate::voice_prefs::output_device() });
@@ -194,6 +197,7 @@ fn DevicePicker(
             crate::voice_prefs::save_output_device(id);
         }
         crate::backend::apply_audio_devices();
+        picks.update(|n| n.wrapping_add(1));
         saved.set(id.to_string());
         open.set(false);
     };
@@ -235,8 +239,9 @@ fn voice_tab() -> Element {
     let devices: Signal<Vec<(String, String, bool)>> = signal(Vec::new());
     let page = runtime_core::ScopeAlive::current();
     runtime_core::spawn_then_in(&page, crate::backend::audio_devices(), move |list| devices.set(list));
-    let microphone = ui! { DevicePicker(test_id = "mic-picker", title = "Microphone", input = true, devices = devices) };
-    let speaker = ui! { DevicePicker(test_id = "speaker-picker", title = "Speaker", devices = devices) };
+    let picks = signal(0u32);
+    let microphone = ui! { DevicePicker(test_id = "mic-picker", title = "Microphone", input = true, devices = devices, picks = picks) };
+    let speaker = ui! { DevicePicker(test_id = "speaker-picker", title = "Speaker", devices = devices, picks = picks) };
     let suppressor: Signal<u32> = signal(crate::voice_prefs::load());
     let pick_suppressor: Rc<dyn Fn(u32)> = Rc::new(move |v: u32| {
         crate::voice_prefs::save(v);
@@ -272,6 +277,7 @@ fn voice_tab() -> Element {
         )
     };
     let noise = ui! { ChoiceList(options = suppressors, picked = suppressor, on_pick = pick_suppressor) };
+    let check = ui! { MicCheck(suppressor = suppressor, picks = picks) };
     let heights = ui! { ChoiceList(options = vec![("720p", 720), ("1080p", 1080)], picked = height, on_pick = pick_height) };
     let rates = ui! {
         ChoiceList(options = vec![("15 fps", 15), ("30 fps", 30), ("60 fps", 60)], picked = fps, on_pick = pick_fps)
@@ -281,6 +287,7 @@ fn voice_tab() -> Element {
             { microphone }
             { speaker }
             { settings_card("Background noise reduction".to_string(), vec![noise]) }
+            { check }
             { settings_card("Screen share resolution".to_string(), vec![heights]) }
             { settings_card("Screen share frame rate".to_string(), vec![rates]) }
             { settings_card("Screen share priority".to_string(), vec![priorities]) }
@@ -289,7 +296,7 @@ fn voice_tab() -> Element {
                 color: Some(col(theme::TEXT_MUTED)),
                 ..Default::default()
             }) {
-                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time); it applies from the next call you join. The microphone applies from the next call too; the speaker changes at once (Chrome and Edge). The screen share choices are what the Share your screen dialog opens on; you can still change them there for one share."
+                "DeepFilterNet 3 removes keyboards, fans and room noise from your microphone before it is sent (an 8 MB download the first time); it applies from the next call you join, and at once in the microphone test. The microphone applies from the next call too; the speaker changes at once (Chrome and Edge). The screen share choices are what the Share your screen dialog opens on; you can still change them there for one share."
                     .to_string()
             }
         }

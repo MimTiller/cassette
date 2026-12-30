@@ -5564,6 +5564,16 @@ stylesheet! {
 }
 
 stylesheet! {
+    /// The microphone's threshold, as wide as the meter over it.
+    pub ThresholdSlider<()> {
+        base(_t) {
+            width: Length::pct(100.0),
+            cursor: Cursor::Pointer,
+        }
+    }
+}
+
+stylesheet! {
     pub VolumeSlider<()> {
         base(_t) {
             width: 100.0,

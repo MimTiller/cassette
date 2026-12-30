@@ -1144,6 +1144,27 @@ pub async fn audio_devices() -> Vec<(String, String, bool)> {
     calls::audio_devices().await
 }
 
+/// Take over the microphone's saved threshold.
+pub fn apply_gate() {
+    calls::apply_gate()
+}
+
+/// Play this device's microphone back to its owner, cleaned as a call would
+/// have it.
+pub async fn start_mic_test() -> Result<(), String> {
+    calls::start_mic_test().await
+}
+
+pub fn stop_mic_test() {
+    calls::stop_mic_test()
+}
+
+/// How loud the cleaned microphone is, from 0 to 1, and whether the threshold
+/// keeps it from being sent. `None` while neither a test nor a call has it.
+pub fn mic_level() -> Option<(f32, bool)> {
+    calls::mic_level()
+}
+
 /// Apply the saved microphone and speaker choice to the audio layer (the speaker immediately, the microphone from the next join).
 pub fn apply_audio_devices() {
     calls::apply_audio_devices()

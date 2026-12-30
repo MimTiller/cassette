@@ -149,6 +149,8 @@ mod card_head;
 mod profile_preview;
 #[path = "components/choice.rs"]
 mod choice;
+#[path = "components/mic_check.rs"]
+mod mic_check;
 #[path = "components/switch_row.rs"]
 mod switch_row;
 #[path = "components/avatar_chip.rs"]

@@ -85,6 +85,31 @@ pub fn save_share_fps(fps: u32) {
     let _ = store().set_now(KEY_SHARE_FPS, if fps >= 60 { "60" } else if fps >= 30 { "30" } else { "15" });
 }
 
+const KEY_GATE: &str = "rwnd.voice.gate";
+const KEY_GATE_DB: &str = "rwnd.voice.gate_db";
+
+/// The quietest and the loudest a microphone's threshold can be set to, in dB below full scale, and where it starts.
+pub const GATE_LEAST: i8 = -80;
+pub const GATE_MOST: i8 = 0;
+pub const GATE_START: i8 = -45;
+
+/// How loud the microphone has to be to be sent. `None`: that is decided for the person, which is so until they turn it off.
+pub fn gate() -> Option<i8> {
+    let by_hand = store().get_now(KEY_GATE).ok().flatten().as_deref() == Some("hand");
+    by_hand.then(gate_db)
+}
+
+/// The threshold last set by hand, which stays while another decides.
+pub fn gate_db() -> i8 {
+    let saved = store().get_now(KEY_GATE_DB).ok().flatten().and_then(|v| v.trim().parse::<i8>().ok());
+    saved.unwrap_or(GATE_START).clamp(GATE_LEAST, GATE_MOST)
+}
+
+pub fn save_gate(by_hand: bool, db: i8) {
+    let _ = store().set_now(KEY_GATE, if by_hand { "hand" } else { "auto" });
+    let _ = store().set_now(KEY_GATE_DB, &db.clamp(GATE_LEAST, GATE_MOST).to_string());
+}
+
 const KEY_INPUT: &str = "rwnd.voice.input";
 const KEY_OUTPUT: &str = "rwnd.voice.output";
 
@@ -117,7 +142,7 @@ mod tests {
 
     fn isolated(f: impl FnOnce()) {
         let _guard = LOCK.lock().unwrap();
-        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT] {
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB] {
             let _ = store().remove_now(key);
         }
         f();
@@ -128,6 +153,7 @@ mod tests {
         isolated(|| {
             assert_eq!(load(), default_choice());
             assert_eq!(share_options(), (1080, 30, true));
+            assert_eq!(gate(), None);
             assert_eq!(input_device(), "");
             assert_eq!(output_device(), "");
         });
@@ -184,6 +210,20 @@ mod tests {
             assert_eq!(share_options(), (1080, 30, false));
             save_share_smooth(true);
             assert_eq!(share_options(), (1080, 30, true));
+        });
+    }
+
+    #[test]
+    fn a_threshold_set_by_hand_is_kept_while_it_is_not_used() {
+        isolated(|| {
+            save_gate(true, -52);
+            assert_eq!(gate(), Some(-52));
+            save_gate(false, -52);
+            assert_eq!((gate(), gate_db()), (None, -52));
+            save_gate(true, -120);
+            assert_eq!(gate(), Some(GATE_LEAST));
+            let _ = store().set_now(KEY_GATE_DB, "loud");
+            assert_eq!(gate(), Some(GATE_START));
         });
     }
 
