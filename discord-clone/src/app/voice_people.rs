@@ -268,8 +268,8 @@ fn VoiceTile(
 }
 
 /// How loud somebody is on this device: a slider, from silent to twice as loud
-/// as they send it, and a switch that silences them. Nobody is told. Silencing
-/// leaves the slider where it is, so that switching back restores it.
+/// as they send it. Nobody is told. Somebody silenced elsewhere is at nothing
+/// here, and heard again once the slider is moved.
 #[component]
 fn VolumeMenu(
     #[prop(required)] who: CallPerson,
@@ -278,13 +278,9 @@ fn VolumeMenu(
     #[prop(static)]
     tile: bool,
 ) -> Element {
-    let volume = signal(crate::backend::get_user_volume(who.channel, who.user));
-    let silenced = signal(who.silenced());
-    let (panel, slide, switch_off) = if tile {
-        ("voice-tile-menu", "voice-tile-volume", "voice-tile-mute")
-    } else {
-        ("voice-user-menu", "voice-user-volume", "voice-user-mute")
-    };
+    let volume = signal(if who.silenced() { 0.0 } else { crate::backend::get_user_volume(who.channel, who.user) });
+    let (panel, slide) =
+        if tile { ("voice-tile-menu", "voice-tile-volume") } else { ("voice-user-menu", "voice-user-volume") };
     ui! {
         anchored_overlay(
             target = AnchorTarget::from(anchor),
@@ -310,26 +306,14 @@ fn VolumeMenu(
                     on_change = move |v: f32| {
                         volume.set(v);
                         crate::backend::set_user_volume(who.channel, who.user, v).ok();
+                        if who.silenced() {
+                            who.silence(false);
+                        }
                     },
                     test_id = slide,
                 ) {}
-                view(style = StyleRules {
-                    flex_direction: Some(FlexDirection::Row),
-                    align_items: Some(AlignItems::Center),
-                    gap: Some(px(VOLUME_GAP)),
-                    ..Default::default()
-                }) {
-                    toggle(
-                        value = silenced,
-                        on_change = move |on: bool| {
-                            silenced.set(on);
-                            who.silence(on);
-                        },
-                        test_id = switch_off,
-                    ) {}
-                    text(style = StyleRules { font_size: Some(px(VOLUME_PX)), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
-                        rx!(if silenced.get() { "Muted for you".to_string() } else { format!("{:.0}%", volume.get() * 100.0) })
-                    }
+                text(style = StyleRules { font_size: Some(px(VOLUME_PX)), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
+                    rx!(format!("{:.0}%", volume.get() * 100.0))
                 }
             }
         }

@@ -349,7 +349,7 @@ dependencies = [
 [[package]]
 name = "audio-codec"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "jitter",
  "rusty-opus",
@@ -381,7 +381,7 @@ dependencies = [
 [[package]]
 name = "audio-io"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "audio-engine",
  "futures",
@@ -403,7 +403,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "av-sync"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 
 [[package]]
 name = "aws-lc-rs"
@@ -782,7 +782,7 @@ dependencies = [
 [[package]]
 name = "call-audio"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "audio-codec",
  "audio-io",
@@ -802,7 +802,7 @@ dependencies = [
 [[package]]
 name = "call-e2ee"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "aes",
  "call-proto",
@@ -814,17 +814,17 @@ dependencies = [
 [[package]]
 name = "call-proto"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 
 [[package]]
 name = "call-rate"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 
 [[package]]
 name = "call-session"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "call-audio",
  "call-e2ee",
@@ -844,7 +844,7 @@ dependencies = [
 [[package]]
 name = "call-video"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "av-sync",
  "call-proto",
@@ -1331,7 +1331,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 [[package]]
 name = "datagram"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 dependencies = [
  "bytes",
  "futures",
@@ -2935,7 +2935,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "jitter"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 
 [[package]]
 name = "jni"
@@ -6702,7 +6702,7 @@ dependencies = [
 [[package]]
 name = "voice-dsp"
 version = "0.1.0"
-source = "git+https://github.com/MimTiller/idea-chat?rev=fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1#fdfd8e75b79a0e0cf8d3d8fe77e8a11f0b0bffd1"
+source = "git+https://github.com/MimTiller/idea-chat?rev=c3f417a25c9e48edcf0624d531bbf68955641287#c3f417a25c9e48edcf0624d531bbf68955641287"
 
 [[package]]
 name = "walkdir"
