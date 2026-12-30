@@ -283,6 +283,8 @@ fn chosen_suppression() -> Suppression {
 /// Open the call's microphone again the way it is chosen now.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn reopen_mic() {
+    // It starts from the gain it had.
+    apply_voice();
     let processing = session_settings(chosen_suppression()).processing;
     if let Err(e) = call_session::reprocess(&live(), processing).await {
         log(&format!("[voice] the microphone stays as it was: {e}"));
