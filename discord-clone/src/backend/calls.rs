@@ -22,7 +22,7 @@ use std::pin::Pin;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use call_session::{Access, Call, Fetch, Renew, Settings, log, set_muted, sync_screen_audio};
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-use call_audio::{ModelSettings, Processing, Suppression, VoiceStages, taper};
+use call_audio::{ModelSettings, Processing, Sibilants, Suppression, VoiceStages, taper};
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 use runtime_core::after_ms_detached;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -246,6 +246,11 @@ fn voice_stages() -> VoiceStages {
         level: crate::voice_prefs::even_volume(),
         gate_db: crate::voice_prefs::gate(),
         start_gain_db: crate::voice_prefs::mic_gain(),
+        sibilants: match crate::voice_prefs::sibilants() {
+            0 => Sibilants::AsTheyAre,
+            2 => Sibilants::Softest,
+            _ => Sibilants::Softer,
+        },
         ..VoiceStages::default()
     }
 }

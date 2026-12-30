@@ -136,6 +136,21 @@ pub fn save_even_volume(on: bool) {
     let _ = store().set_now(KEY_EVEN, if on { "on" } else { "off" });
 }
 
+const KEY_SIBILANTS: &str = "rwnd.voice.sibilants";
+
+/// How much S and T are softened: 0 not at all, 1 (unless chosen otherwise), or 2 for more.
+pub fn sibilants() -> u32 {
+    match store().get_now(KEY_SIBILANTS).ok().flatten().as_deref() {
+        Some("0") => 0,
+        Some("2") => 2,
+        _ => 1,
+    }
+}
+
+pub fn save_sibilants(how: u32) {
+    let _ = store().set_now(KEY_SIBILANTS, &how.min(2).to_string());
+}
+
 const KEY_INPUT: &str = "rwnd.voice.input";
 const KEY_OUTPUT: &str = "rwnd.voice.output";
 
@@ -168,7 +183,7 @@ mod tests {
 
     fn isolated(f: impl FnOnce()) {
         let _guard = LOCK.lock().unwrap();
-        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN, KEY_GAIN] {
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN, KEY_GAIN, KEY_SIBILANTS] {
             let _ = store().remove_now(key);
         }
         f();
@@ -237,6 +252,17 @@ mod tests {
             assert_eq!(share_options(), (1080, 30, false));
             save_share_smooth(true);
             assert_eq!(share_options(), (1080, 30, true));
+        });
+    }
+
+    #[test]
+    fn sibilants_are_softened_unless_chosen_otherwise() {
+        isolated(|| {
+            assert_eq!(sibilants(), 1);
+            for how in [0, 2, 1] {
+                save_sibilants(how);
+                assert_eq!(sibilants(), how);
+            }
         });
     }
 

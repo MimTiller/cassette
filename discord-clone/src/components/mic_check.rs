@@ -4,19 +4,22 @@
 //! slider lies right under it on the same scale. Both work on the sound as it is: a move of the slider is heard at once in the test,
 //! and by the others in a call.
 
+use std::rc::Rc;
+
 use runtime_core::{
-    component, effect, memo, rx, signal, ui, AlignItems, Easing, Element, FlexDirection, JustifyContent, Overflow, Position, Signal,
+    component, effect, memo, rx, signal, ui, AlignItems, Easing, Element, FlexDirection, FontWeight, JustifyContent, Overflow, Position, Signal,
     StyleRules, Transition,
 };
 
 use crate::backend::MicLevel;
+use crate::choice::ChoiceList;
 use crate::settings_suite::settings_card;
 use crate::style_helpers::{col, pct, px, rounded};
 use crate::styles::ThresholdSlider;
 use crate::switch_row::SwitchRow;
 use crate::text_button::{ButtonKind, TextButton};
 use crate::theme;
-use crate::voice_prefs::{even_volume, gate, gate_db, save_even_volume, save_gate, GATE_LEAST, GATE_MOST};
+use crate::voice_prefs::{even_volume, gate, gate_db, save_even_volume, save_gate, save_sibilants, sibilants, GATE_LEAST, GATE_MOST};
 
 /// How often the meter moves.
 const METER_MS: i32 = 50;
@@ -110,6 +113,12 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
         save_even_volume(even.peek());
         crate::backend::apply_voice();
     };
+    let sibilant = signal(sibilants());
+    let pick_sibilant: Rc<dyn Fn(u32)> = Rc::new(move |how| {
+        save_sibilants(how);
+        sibilant.set(how);
+        crate::backend::apply_voice();
+    });
     let busy = memo(move || matches!(state.get(), Test::Starting | Test::On));
     let heard = memo(move || level.get().is_some_and(|mic| !mic.gated));
     let distorted = memo(move || level.get().is_some_and(|mic| mic.distorted));
@@ -202,6 +211,12 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
                 on = even,
                 on_press = toggle_even,
             )
+            view(style = StyleRules { flex_direction: Some(FlexDirection::Column), gap: Some(px(8.0)), ..Default::default() }, test_id = "mic-sibilants") {
+                text(style = StyleRules { font_size: Some(px(15.0)), font_weight: Some(FontWeight::SemiBold), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) {
+                    "Sharp S and T sounds"
+                }
+                ChoiceList(options = vec![("Leave as they are", 0), ("Softer (recommended)", 1), ("Softest", 2)], picked = sibilant, on_pick = pick_sibilant)
+            }
         }
     };
     settings_card("Input sensitivity and microphone test".to_string(), vec![card])
