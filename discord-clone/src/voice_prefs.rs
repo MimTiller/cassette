@@ -51,12 +51,35 @@ fn default_choice() -> u32 {
     let robot = js_sys::Reflect::get(&js_sys::global(), &wasm_bindgen::JsValue::from_str("IDEALYST_ROBOT_RELAY_URL"))
         .map(|v| !v.is_undefined() && !v.is_null())
         .unwrap_or(false);
-    if robot { BROWSER } else { DEEPFILTER }
+    // A phone cleans the microphone itself, and well, when it takes the echo out. The model on top of that hurts more than it
+    // helps, and is most of what the phone has to give.
+    if robot || on_phone() { BROWSER } else { DEEPFILTER }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn default_choice() -> u32 {
     BROWSER
+}
+
+/// Whether this is a phone or a tablet, which plays calls through a speaker next to its microphone.
+#[cfg(target_arch = "wasm32")]
+pub fn on_phone() -> bool {
+    let of = |key: &str| {
+        let navigator = js_sys::Reflect::get(&js_sys::global(), &"navigator".into()).unwrap_or_default();
+        js_sys::Reflect::get(&navigator, &key.into()).unwrap_or_default()
+    };
+    is_phone(&of("userAgent").as_string().unwrap_or_default(), of("maxTouchPoints").as_f64().unwrap_or(0.0))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn on_phone() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+/// By what the browser says of itself. An iPad says it is a Mac, and no Mac has a touch screen.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn is_phone(agent: &str, touches: f64) -> bool {
+    ["iPhone", "iPad", "iPod", "Android"].iter().any(|name| agent.contains(name)) || (agent.contains("Macintosh") && touches > 1.0)
 }
 
 const KEY_SHARE_HEIGHT: &str = "rwnd.voice.share_height";
@@ -267,6 +290,15 @@ mod tests {
             save_share_smooth(true);
             assert_eq!(share_options(), (1080, 30, true));
         });
+    }
+
+    #[test]
+    fn a_phone_is_told_by_what_its_browser_says() {
+        assert!(is_phone("Mozilla/5.0 (iPhone; CPU iPhone OS 26_4 like Mac OS X)", 5.0));
+        assert!(is_phone("Mozilla/5.0 (Linux; Android 16; Pixel 10)", 5.0));
+        assert!(is_phone("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 5.0), "an iPad");
+        assert!(!is_phone("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 0.0));
+        assert!(!is_phone("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", 10.0), "a laptop with a touch screen");
     }
 
     #[test]

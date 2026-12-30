@@ -249,9 +249,10 @@ fn voice_tab() -> Element {
         crate::voice_prefs::save(v);
         suppressor.set(v);
     });
+    let phone = crate::voice_prefs::on_phone();
     let suppressors = vec![
-        ("DeepFilterNet 3 (recommended)", crate::voice_prefs::DEEPFILTER),
-        ("Browser noise suppression", crate::voice_prefs::BROWSER),
+        (if phone { "DeepFilterNet 3" } else { "DeepFilterNet 3 (recommended)" }, crate::voice_prefs::DEEPFILTER),
+        (if phone { "Your phone's own (recommended)" } else { "Browser noise suppression" }, crate::voice_prefs::BROWSER),
         ("Off", crate::voice_prefs::OFF),
     ];
     // Screen share defaults: what the "Share your screen" dialog opens on.

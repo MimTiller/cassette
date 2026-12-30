@@ -246,6 +246,7 @@ fn voice_stages() -> VoiceStages {
         level: crate::voice_prefs::even_volume(),
         gate_db: crate::voice_prefs::gate(),
         start_gain_db: crate::voice_prefs::mic_gain(),
+        echo_guard: crate::voice_prefs::echo_removal(),
         sibilants: match crate::voice_prefs::sibilants() {
             0 => Sibilants::AsTheyAre,
             2 => Sibilants::Softest,
@@ -262,7 +263,7 @@ pub(crate) fn apply_voice() {
     call_session::set_voice_processing(&live(), voice_stages());
     MIC_TEST.with(|t| {
         if let Some(test) = t.borrow().as_ref() {
-            test.set_voice(voice_stages());
+            test.set_voice(VoiceStages { echo_guard: false, ..voice_stages() });
         }
     });
 }
@@ -303,7 +304,8 @@ pub(crate) async fn start_mic_test() -> Result<(), String> {
     apply_audio_devices();
     let settings = |suppression| {
         let Settings { processing, voice, model, model_path, .. } = session_settings(suppression);
-        call_audio::SendSettings { processing, voice, model, model_path }
+        // Its owner is who is heard in it, not an echo.
+        call_audio::SendSettings { processing, voice: VoiceStages { echo_guard: false, ..voice }, model, model_path }
     };
     let mut suppression = chosen_suppression();
     if suppression == Suppression::Neural {
@@ -317,7 +319,7 @@ pub(crate) async fn start_mic_test() -> Result<(), String> {
         return Ok(());
     }
     // Set again: it may have moved while the microphone opened.
-    test.set_voice(voice_stages());
+    test.set_voice(VoiceStages { echo_guard: false, ..voice_stages() });
     MIC_TEST.with(|t| t.replace(Some(test)));
     if let Some(off) = with_call(|c| c.muted()) {
         MIC_HELD.with(|h| h.set(off && !MIC_OFF.with(Cell::get)));
