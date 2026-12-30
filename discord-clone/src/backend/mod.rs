@@ -1149,6 +1149,16 @@ pub fn apply_voice() {
     calls::apply_voice()
 }
 
+/// Let sound start. Only right in a press does every browser allow it.
+pub fn wake_sound() {
+    calls::wake_sound();
+}
+
+/// Whether the browser is asking for the microphone now.
+pub fn asking_for_mic() -> bool {
+    calls::asking_for_mic()
+}
+
 /// Open the call's microphone again, if there is a call, the way it is chosen now.
 pub async fn reopen_mic() {
     calls::reopen_mic().await;

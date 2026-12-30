@@ -110,6 +110,7 @@ mod start;
 mod voice_call;
 mod voice_people;
 mod voice_strip;
+use voice_strip::StageStatus;
 mod messages;
 mod pinned;
 pub(crate) mod dm_history;
@@ -906,6 +907,10 @@ fn app_shell(authed: Signal<bool>) -> Element {
             roster = live_voice_roster.clone(),
         )
     };
+    let stage_status_el = {
+        let shell = s.clone();
+        ui! { StageStatus(shell = shell) }
+    };
     let main_style = move || StyleRules {
         flex_grow: Some(grow(if mobile::hidden(mobile::Pane::Chat) { 0.0 } else { 1.0 })),
         width: mobile::hidden(mobile::Pane::Chat).then(|| px(0.0)),
@@ -988,6 +993,7 @@ fn app_shell(authed: Signal<bool>) -> Element {
                 // staged-attachment chip stacks directly above the composer row.
                 composer_area
                 voice_stage_el
+                stage_status_el
                 // Swipe right from the left edge: back to the channel list (phones only).
                 swipe_back
             }

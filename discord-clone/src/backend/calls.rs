@@ -903,10 +903,29 @@ pub(crate) async fn speaking_ids(_channel_id: i64) -> Vec<i64> {
     Vec::new()
 }
 
-/// Whether the browser is still holding the call's audio back: a web build
-/// that joined has already opened its worklets (a browser without them fails
-/// the join outright), so there is nothing further blocked.
+/// Whether the browser holds the call's sound back, both ways, until something
+/// is pressed.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) async fn audio_blocked(_channel_id: i64) -> bool {
+    call_audio::blocked()
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) async fn audio_blocked(_channel_id: i64) -> bool {
+    false
+}
+
+/// Let sound start, in a press (Safari allows it nowhere else).
+pub(crate) fn wake_sound() {
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    call_audio::wake();
+}
+
+/// Whether the browser is asking for the microphone.
+pub(crate) fn asking_for_mic() -> bool {
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    return call_audio::asking();
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     false
 }
 

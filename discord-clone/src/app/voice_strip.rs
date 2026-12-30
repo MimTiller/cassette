@@ -16,6 +16,8 @@ use runtime_core::{component, Memo};
 
 const SIGNAL_PX: f32 = 18.0;
 const TITLE_PX: f32 = 13.0;
+/// How long joining may take before the stage says why it might.
+const SLOW_MS: i32 = 5_000;
 
 /// The channel and its server, by name. Another server than the one of the
 /// call can be open, so the channel is looked up by itself; `channels` only
@@ -156,6 +158,90 @@ pub(super) fn VoiceStrip(#[prop(required)] shell: ShellState, #[prop(required)] 
                                 }
                             }
                         }
+                    }
+                }
+            }}
+        }
+    }
+}
+
+/// Over the stage, while there is something to say of its call: on a phone the
+/// strip is on another page.
+#[component]
+pub(super) fn StageStatus(#[prop(required)] shell: ShellState) -> Element {
+    let ShellState { joining, joined_voice, call_trouble, voice_error, stage_shown, .. } = shell.clone();
+    // Long on the way, it says what may be in the way.
+    let slow = signal(false);
+    runtime_core::effect!({
+        let on = joining.get();
+        slow.set(false);
+        if on.is_some() {
+            runtime_core::after_ms_detached(SLOW_MS, move || {
+                if slow.is_alive() && joining.peek() == on {
+                    slow.set(true);
+                }
+            });
+        }
+    });
+    // The line, what is said under it, and whether it can be tried again.
+    let says = memo(move || {
+        let (_, channel) = current(joining.get(), joined_voice.get())?;
+        if stage_shown.get() != Some(channel) {
+            return None;
+        }
+        if joining.get().is_some() {
+            let why = if slow.get() { "If your browser asks for the microphone, allow it." } else { "" };
+            return Some((Line::Joining.title(), Line::Joining.tint(), why.to_string(), false));
+        }
+        if let Some(why) = call_trouble.get() {
+            return Some((Line::Down.title(), Line::Down.tint(), why, true));
+        }
+        let held = voice_error.get().is_some_and(|(at, why)| at == channel && why == voice_call::BLOCKED);
+        held.then(|| ("Sound is off", theme::WARNING, voice_call::BLOCKED.to_string(), false))
+    });
+    let retry = press(&shell, |s| {
+        if let Some((server, channel)) = s.joined_voice.peek() {
+            voice_call::join(s, server.into(), channel.into());
+        }
+    });
+    ui! {
+        match says.get() {
+            None => {},
+            Some((title, tint, why, again)) => {{
+                let (title, tint, why, again, retry) = (*title, *tint, (!why.is_empty()).then(|| why.clone()), *again, retry.clone());
+                ui! {
+                    view(style = StyleRules {
+                        position: Some(Position::Absolute),
+                        top: Some(px(56.0)),
+                        left: Some(px(16.0)),
+                        right: Some(px(16.0)),
+                        align_items: Some(AlignItems::Center),
+                        ..Default::default()
+                    }, test_id = "stage-status") {
+                        view(style = StyleRules {
+                            align_items: Some(AlignItems::Center),
+                            gap: Some(px(6.0)),
+                            padding_top: Some(px(10.0)),
+                            padding_bottom: Some(px(10.0)),
+                            padding_left: Some(px(16.0)),
+                            padding_right: Some(px(16.0)),
+                            ..crate::style_helpers::popover_panel()
+                        }) {
+                            text(style = StyleRules { font_size: Some(px(TITLE_PX)), font_weight: Some(FontWeight::SemiBold), color: Some(col(tint)), ..Default::default() }) { title.to_string() }
+                            if let Some(why) = &why {
+                                text(style = VoiceStripWhy()) { why.clone() }
+                            }
+                            if again {
+                                TextButton(
+                                    test_id = "stage-retry",
+                                    label = "Try Again",
+                                    kind = ButtonKind::Secondary,
+                                    size = ButtonSize::Small,
+                                    on_press = retry.clone(),
+                                )
+                            }
+                        }
+                        .a11y_role(Role::Status)
                     }
                 }
             }}

@@ -184,8 +184,8 @@ net = { version = "=2.4.0", registry = "idealyst", optional = true }
 # datagrams to call-audio/call-video, renew grants). Pinned to a commit that is on
 # the same idealyst as this app, so there is exactly one copy of media-stream /
 # web-glue / runtime-tls / runtime-core.
-call-session = { git = "https://github.com/MimTiller/idea-chat", rev = "1a0109d3928b9c3d19a97cdc60e1a2e0d316af3d", optional = true }
-call-audio = { git = "https://github.com/MimTiller/idea-chat", rev = "1a0109d3928b9c3d19a97cdc60e1a2e0d316af3d", optional = true }
+call-session = { git = "https://github.com/MimTiller/idea-chat", rev = "401f34279aec4f93cf521dc6c25e384e2eca3f58", optional = true }
+call-audio = { git = "https://github.com/MimTiller/idea-chat", rev = "401f34279aec4f93cf521dc6c25e384e2eca3f58", optional = true }
 
 # No backend deps: `register_scene_extensions` is generic over the scene
 # `Host` (this scaffold registers no third-party SDKs), so the app crate

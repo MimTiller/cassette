@@ -29,6 +29,18 @@ pub(super) struct Joining {
     attempt: u32,
 }
 
+/// How long a join may take before it is tried again, but not while the browser
+/// asks for the microphone, and how often it is.
+const JOIN_MS: i32 = 12_000;
+const JOINS: u32 = 3;
+/// How long after a call was lost it is dialled again, time after time; and how
+/// long one has to stand before that starts over.
+const DIAL_AGAIN_MS: [i32; 3] = [1_200, 4_000, 10_000];
+const STANDS_ASKS: u32 = 75;
+/// How soon after joining the server may only have meant the connection that
+/// this tab had before, as when the page was loaded again.
+const JUST_JOINED_ASKS: u32 = 25;
+
 /// How often the call is asked who is speaking.
 const ASK_MS: i32 = 400;
 
@@ -39,6 +51,10 @@ thread_local! {
     /// Moves with everything the server is told about what this tab sends.
     /// Only the answer to the last of it counts.
     static TOLD: Cell<u32> = const { Cell::new(0) };
+    /// How often in a row the call was dialled again by itself, and how often
+    /// it was asked since it last was joined.
+    static AGAIN: Cell<u32> = const { Cell::new(0) };
+    static ASKED: Cell<u32> = const { Cell::new(0) };
 }
 
 fn next(count: &Cell<u32>) -> u32 {
@@ -54,6 +70,13 @@ pub(super) fn current(joining: Option<Joining>, joined: Option<(u32, u32)>) -> O
 /// Join the call in `channel`, in place of the one this tab is in. For the
 /// channel it is in already, dial that call again.
 pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
+    crate::backend::wake_sound();
+    AGAIN.with(|n| n.set(0));
+    dial(s, server, channel, 1);
+}
+
+/// The `nth` time in a row.
+fn dial(s: &ShellState, server: i64, channel: i64, nth: u32) {
     let s = s.clone();
     let ShellState { joining, joined_voice, call_trouble, voice_error, voice_stage, stage_picked, stage_watching, .. } = s.clone();
     let on = Joining { server, channel, attempt: ATTEMPTS.with(next) };
@@ -68,6 +91,7 @@ pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
     }
     TOLD.with(next);
     crate::backend::hush(shown(&s));
+    give_up_waiting(&s, on, nth);
     runtime_core::spawn_then_in(&crate::app::shell_alive(), crate::backend::join_voice(channel), move |answer| {
         // Left again meanwhile, or another channel was pressed.
         if joining.peek() != Some(on) {
@@ -79,6 +103,7 @@ pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
             return;
         }
         joined_voice.set(Some((server as u32, channel as u32)));
+        ASKED.with(|n| n.set(0));
         if !again && voice_stage.peek() == Some(channel) {
             mobile::show(mobile::Pane::Chat);
         }
@@ -90,6 +115,45 @@ pub(super) fn join(s: &ShellState, server: i64, channel: i64) {
             tell(&s, channel, flags, flags);
         } else {
             show(&s, flags);
+        }
+    });
+}
+
+/// Nothing on the way into a call says that it will not answer: after a while
+/// try again, and in the end say so.
+fn give_up_waiting(s: &ShellState, on: Joining, nth: u32) {
+    let s = s.clone();
+    runtime_core::after_ms_detached(JOIN_MS, move || {
+        if !s.joining.is_alive() || s.joining.peek() != Some(on) {
+            return;
+        }
+        if crate::backend::asking_for_mic() {
+            give_up_waiting(&s, on, nth);
+        } else if nth < JOINS {
+            dial(&s, on.server, on.channel, nth + 1);
+        } else {
+            leave(&s);
+            crate::toast::failed("The call did not connect. Check your connection and try again.");
+        }
+    });
+}
+
+/// Dial a call that was lost again by itself, unless that did not help before
+/// or only the person can help: `why` is about their microphone.
+fn dial_again(s: &ShellState, why: &str) {
+    let nth = AGAIN.with(Cell::get);
+    let Some(wait) = DIAL_AGAIN_MS.get(nth as usize) else { return };
+    if why.contains("microphone") {
+        return;
+    }
+    AGAIN.with(|n| n.set(nth + 1));
+    let (s, joined) = (s.clone(), s.joined_voice.peek());
+    runtime_core::after_ms_detached(*wait, move || {
+        if !s.joined_voice.is_alive() || s.joining.peek().is_some() || s.joined_voice.peek() != joined || s.call_trouble.peek().is_none() {
+            return;
+        }
+        if let Some((server, channel)) = joined {
+            dial(&s, server.into(), channel.into(), 1);
         }
     });
 }
@@ -191,6 +255,11 @@ pub(super) fn heard_rosters(s: &ShellState, take_over: impl FnOnce(&mut HashMap<
     if taken_out && s.joining.peek().is_some() {
         // On the way into another channel.
         s.joined_voice.set(None);
+    } else if taken_out && ASKED.with(Cell::get) < JUST_JOINED_ASKS && AGAIN.with(Cell::get) == 0 {
+        AGAIN.with(|n| n.set(1));
+        if let Some((server, channel)) = s.joined_voice.peek() {
+            dial(s, server.into(), channel.into(), 1);
+        }
     } else if taken_out {
         leave(s);
     }
@@ -231,9 +300,11 @@ pub(super) fn follow(s: &ShellState) {
     });
 }
 
+/// What is said while the browser holds the sound back.
+pub(super) const BLOCKED: &str = "Tap anywhere to turn the sound on.";
+
 /// Ask the call in `channel` now and then, until `turn` is over.
 fn ask(s: &ShellState, channel: i64, turn: u32) {
-    const BLOCKED: &str = "click anywhere on the page to hear the call";
     let s = s.clone();
     runtime_core::after_ms_detached(ASK_MS, move || {
         if FOLLOWED.with(Cell::get) != turn || !s.joined_voice.is_alive() {
@@ -270,6 +341,12 @@ fn ask(s: &ShellState, channel: i64, turn: u32) {
                     let kept = (now.camera && sends, now.screen_share && sends && !crate::backend::screen_share_ended(channel));
                     if kept != (now.camera, now.screen_share) {
                         change(&s, |flags| (flags.camera, flags.screen_share) = kept);
+                    }
+                    let asked = ASKED.with(next);
+                    match &trouble {
+                        Some(why) if s.call_trouble.peek().is_none() || asked == 1 => dial_again(&s, why),
+                        None if asked == STANDS_ASKS => AGAIN.with(|n| n.set(0)),
+                        _ => {}
                     }
                     s.call_trouble.set(trouble);
                 }
