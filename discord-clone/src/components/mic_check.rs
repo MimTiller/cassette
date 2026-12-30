@@ -15,7 +15,7 @@ use crate::styles::ThresholdSlider;
 use crate::switch_row::SwitchRow;
 use crate::text_button::{ButtonKind, TextButton};
 use crate::theme;
-use crate::voice_prefs::{gate, gate_db, save_gate, GATE_LEAST, GATE_MOST};
+use crate::voice_prefs::{even_volume, gate, gate_db, save_even_volume, save_gate, GATE_LEAST, GATE_MOST};
 
 /// How often the meter moves.
 const METER_MS: i32 = 50;
@@ -101,7 +101,13 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
         by_hand.set(hand);
         line.set(db);
         save_gate(hand, db.round() as i8);
-        crate::backend::apply_gate();
+        crate::backend::apply_voice();
+    };
+    let even = signal(even_volume());
+    let toggle_even = move || {
+        even.update(|on| !on);
+        save_even_volume(even.peek());
+        crate::backend::apply_voice();
     };
     let busy = memo(move || matches!(state.get(), Test::Starting | Test::On));
     let heard = memo(move || level.get().is_some_and(|(_, gated)| !gated));
@@ -181,6 +187,13 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
                 about = "Turn this off to set yourself how loud your microphone has to be before others hear it.",
                 on = rx!(!by_hand.get()),
                 on_press = move || set(!by_hand.peek(), line.peek()),
+            )
+            SwitchRow(
+                test_id = "mic-even",
+                label = "Even out my volume",
+                about = "Slowly turns a quiet microphone up and a loud one down, so that everybody is about as loud.",
+                on = even,
+                on_press = toggle_even,
             )
         }
     };

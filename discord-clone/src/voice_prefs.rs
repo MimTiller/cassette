@@ -110,6 +110,17 @@ pub fn save_gate(by_hand: bool, db: i8) {
     let _ = store().set_now(KEY_GATE_DB, &db.clamp(GATE_LEAST, GATE_MOST).to_string());
 }
 
+const KEY_EVEN: &str = "rwnd.voice.even";
+
+/// Whether the voice is brought to the loudness of everybody else's before it is sent. So unless turned off.
+pub fn even_volume() -> bool {
+    store().get_now(KEY_EVEN).ok().flatten().as_deref() != Some("off")
+}
+
+pub fn save_even_volume(on: bool) {
+    let _ = store().set_now(KEY_EVEN, if on { "on" } else { "off" });
+}
+
 const KEY_INPUT: &str = "rwnd.voice.input";
 const KEY_OUTPUT: &str = "rwnd.voice.output";
 
@@ -142,7 +153,7 @@ mod tests {
 
     fn isolated(f: impl FnOnce()) {
         let _guard = LOCK.lock().unwrap();
-        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB] {
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN] {
             let _ = store().remove_now(key);
         }
         f();
@@ -154,6 +165,7 @@ mod tests {
             assert_eq!(load(), default_choice());
             assert_eq!(share_options(), (1080, 30, true));
             assert_eq!(gate(), None);
+            assert!(even_volume());
             assert_eq!(input_device(), "");
             assert_eq!(output_device(), "");
         });
@@ -210,6 +222,16 @@ mod tests {
             assert_eq!(share_options(), (1080, 30, false));
             save_share_smooth(true);
             assert_eq!(share_options(), (1080, 30, true));
+        });
+    }
+
+    #[test]
+    fn evening_the_volume_out_can_be_turned_off_and_on() {
+        isolated(|| {
+            for on in [false, true] {
+                save_even_volume(on);
+                assert_eq!(even_volume(), on);
+            }
         });
     }
 

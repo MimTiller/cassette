@@ -1144,9 +1144,9 @@ pub async fn audio_devices() -> Vec<(String, String, bool)> {
     calls::audio_devices().await
 }
 
-/// Take over the microphone's saved threshold.
-pub fn apply_gate() {
-    calls::apply_gate()
+/// Take over the saved threshold and whether the volume is evened out.
+pub fn apply_voice() {
+    calls::apply_voice()
 }
 
 /// Play this device's microphone back to its owner, cleaned as a call would

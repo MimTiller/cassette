@@ -236,16 +236,21 @@ const MODEL_PATH: &str = "/assets/DeepFilterNet3_onnx.tar.gz";
 #[cfg(not(target_arch = "wasm32"))]
 const MODEL_PATH: &str = "https://rwnd.chat/assets/DeepFilterNet3_onnx.tar.gz";
 
-/// What is done to the voice after suppression: the stages' defaults, and the
-/// threshold this device's owner set.
+/// What is done to the voice after suppression: the stages' defaults, and what
+/// this device's owner chose of them.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn voice_stages() -> VoiceStages {
-    VoiceStages { gate_db: crate::voice_prefs::gate(), ..VoiceStages::default() }
+    VoiceStages {
+        level: crate::voice_prefs::even_volume(),
+        gate_db: crate::voice_prefs::gate(),
+        ..VoiceStages::default()
+    }
 }
 
-/// Take over the saved threshold, in the call and in a test that is running.
+/// Take over what is saved of those choices, in the call and in a test that is
+/// running.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-pub(crate) fn apply_gate() {
+pub(crate) fn apply_voice() {
     call_session::set_voice_processing(&live(), voice_stages());
     MIC_TEST.with(|t| {
         if let Some(test) = t.borrow().as_ref() {
@@ -255,7 +260,7 @@ pub(crate) fn apply_gate() {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-pub(crate) fn apply_gate() {}
+pub(crate) fn apply_voice() {}
 
 /// How this device cleans the microphone.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
