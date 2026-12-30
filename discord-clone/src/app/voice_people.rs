@@ -10,7 +10,7 @@ use crate::call_people::CallPerson;
 use crate::call_video::CallVideo;
 use crate::controls::{on_press_key, on_press_or_menu};
 use crate::styles::{
-    LiveBadge, LiveBadgeText, SpeakingRing, VoiceFace, VoiceMarks, VoicePeopleList, VoicePersonRow, VoiceTileBox,
+    LiveBadge, LiveBadgeText, SpeakingRing, UserVolumeSlider, VoiceFace, VoiceMarks, VoicePeopleList, VoicePersonRow, VoiceTileBox,
     VoiceTileBoxHeard, VoiceTileGrid, VoiceTileLabel, VoiceTilePicture,
 };
 use crate::theme;
@@ -35,8 +35,13 @@ const MARK_PX: f32 = 14.0;
 
 /// The space around the volume menu's parts, between them, and its text's size.
 const VOLUME_PAD: f32 = 10.0;
-const VOLUME_GAP: f32 = 6.0;
 const VOLUME_PX: f32 = 12.0;
+const VOLUME_MOST: f32 = 2.0;
+const VOLUME_WIDE: f32 = 160.0;
+const VOLUME_THUMB: f32 = 16.0;
+const VOLUME_SAYS_WIDE: f32 = 48.0;
+/// How long after the last move the percentage stays.
+const VOLUME_SAID_MS: i32 = 900;
 
 /// The `people` in `channel`, and below them the videos sent into it while
 /// this tab is in the call.
@@ -279,6 +284,25 @@ fn VolumeMenu(
     tile: bool,
 ) -> Element {
     let volume = signal(if who.silenced() { 0.0 } else { crate::backend::get_user_volume(who.channel, who.user) });
+    let moving = signal(false);
+    // How often it was moved. Not a signal, which in a handler still says what
+    // was before it.
+    let moves = Rc::new(std::cell::Cell::new(0u32));
+    // Over the thumb, whose middle stays half its width inside the ends.
+    let bubble = move || {
+        let part = (volume.get() / VOLUME_MOST).clamp(0.0, 1.0);
+        StyleRules {
+            position: Some(Position::Absolute),
+            left: Some(px(VOLUME_THUMB / 2.0 + part * (VOLUME_WIDE - VOLUME_THUMB) - VOLUME_SAYS_WIDE / 2.0)),
+            top: Some(px(-38.0)),
+            width: Some(px(VOLUME_SAYS_WIDE)),
+            align_items: Some(AlignItems::Center),
+            padding_top: Some(px(4.0)),
+            padding_bottom: Some(px(4.0)),
+            pointer_events: Some(runtime_core::PointerEvents::None),
+            ..crate::style_helpers::popover_panel()
+        }
+    };
     let (panel, slide) =
         if tile { ("voice-tile-menu", "voice-tile-volume") } else { ("voice-user-menu", "voice-user-volume") };
     ui! {
@@ -290,30 +314,45 @@ fn VolumeMenu(
             backdrop = BackdropMode::None,
         ) {
             view(style = StyleRules {
-                gap: Some(px(VOLUME_GAP)),
                 padding_left: Some(px(VOLUME_PAD)),
                 padding_right: Some(px(VOLUME_PAD)),
                 padding_top: Some(px(VOLUME_PAD)),
                 padding_bottom: Some(px(VOLUME_PAD)),
                 ..crate::style_helpers::popover_panel()
             }, test_id = panel) {
-                text(style = section_label()) { "User volume" }
-                slider(
-                    value = volume,
-                    min = 0.0,
-                    max = 2.0,
-                    step = 0.05,
-                    on_change = move |v: f32| {
-                        volume.set(v);
-                        crate::backend::set_user_volume(who.channel, who.user, v).ok();
-                        if who.silenced() {
-                            who.silence(false);
+                view(style = StyleRules { position: Some(Position::Relative), ..Default::default() }) {
+                    slider(
+                        value = volume,
+                        min = 0.0,
+                        max = VOLUME_MOST,
+                        step = 0.05,
+                        on_change = move |v: f32| {
+                            volume.set(v);
+                            crate::backend::set_user_volume(who.channel, who.user, v).ok();
+                            if who.silenced() {
+                                who.silence(false);
+                            }
+                            // The slider does not say when it is let go.
+                            let (moves, this) = (moves.clone(), moves.get().wrapping_add(1));
+                            moves.set(this);
+                            moving.set(true);
+                            runtime_core::after_ms_detached(VOLUME_SAID_MS, move || {
+                                if moves.get() == this && moving.is_alive() {
+                                    moving.set(false);
+                                }
+                            });
+                        },
+                        style = UserVolumeSlider(),
+                        test_id = slide,
+                    ) {}
+                    .a11y_label("User volume")
+                    if moving.get() {
+                        view(style = bubble, test_id = "voice-volume-says") {
+                            text(style = StyleRules { font_size: Some(px(VOLUME_PX)), color: Some(col(theme::TEXT_STRONG)), ..Default::default() }) {
+                                rx!(format!("{:.0}%", volume.get() * 100.0))
+                            }
                         }
-                    },
-                    test_id = slide,
-                ) {}
-                text(style = StyleRules { font_size: Some(px(VOLUME_PX)), color: Some(col(TEXT_MUTED)), ..Default::default() }) {
-                    rx!(format!("{:.0}%", volume.get() * 100.0))
+                    }
                 }
             }
         }

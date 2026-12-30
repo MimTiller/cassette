@@ -5574,6 +5574,17 @@ stylesheet! {
 }
 
 stylesheet! {
+    /// As wide as `VOLUME_WIDE` in `app/voice_people.rs`.
+    pub UserVolumeSlider<()> {
+        base(_t) {
+            width: 160.0,
+            margin: 0.0,
+            cursor: Cursor::Pointer,
+        }
+    }
+}
+
+stylesheet! {
     pub VolumeSlider<()> {
         base(_t) {
             width: 100.0,
