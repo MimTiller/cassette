@@ -1149,6 +1149,11 @@ pub fn apply_voice() {
     calls::apply_voice()
 }
 
+/// Open the call's microphone again, if there is a call, the way it is chosen now.
+pub async fn reopen_mic() {
+    calls::reopen_mic().await;
+}
+
 /// Play this device's microphone back to its owner, cleaned as a call would
 /// have it.
 pub async fn start_mic_test() -> Result<(), String> {

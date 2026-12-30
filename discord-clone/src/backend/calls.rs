@@ -280,6 +280,18 @@ fn chosen_suppression() -> Suppression {
     }
 }
 
+/// Open the call's microphone again the way it is chosen now.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) async fn reopen_mic() {
+    let processing = session_settings(chosen_suppression()).processing;
+    if let Err(e) = call_session::reprocess(&live(), processing).await {
+        log(&format!("[voice] the microphone stays as it was: {e}"));
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) async fn reopen_mic() {}
+
 /// Play the microphone back to its owner, as a call would send it. A call
 /// hears nothing of it: its microphone is off meanwhile.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -374,7 +386,7 @@ pub(crate) fn mic_level() -> Option<crate::backend::MicLevel> {
 pub(crate) fn session_settings(suppression: Suppression) -> Settings {
     Settings {
         processing: Processing {
-            echo_cancellation: true,
+            echo_cancellation: crate::voice_prefs::echo_removal(),
             suppression,
             auto_gain_control: false,
         },

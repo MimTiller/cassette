@@ -19,7 +19,7 @@ use crate::styles::ThresholdSlider;
 use crate::switch_row::SwitchRow;
 use crate::text_button::{ButtonKind, TextButton};
 use crate::theme;
-use crate::voice_prefs::{even_volume, gate, gate_db, save_even_volume, save_gate, save_sibilants, sibilants, GATE_LEAST, GATE_MOST};
+use crate::voice_prefs::{echo_removal, even_volume, gate, gate_db, save_echo_removal, save_even_volume, save_gate, save_sibilants, sibilants, GATE_LEAST, GATE_MOST};
 
 /// How often the meter moves.
 const METER_MS: i32 = 50;
@@ -108,9 +108,12 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
         crate::backend::apply_voice();
     };
     let even = signal(even_volume());
+    let echo = signal(echo_removal());
     let toggle_even = move || {
-        even.update(|on| !on);
-        save_even_volume(even.peek());
+        // Not `peek` after a change: in a press it still says what was.
+        let on = !even.peek();
+        even.set(on);
+        save_even_volume(on);
         crate::backend::apply_voice();
     };
     let sibilant = signal(sibilants());
@@ -119,12 +122,24 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
         sibilant.set(how);
         crate::backend::apply_voice();
     });
+    let toggle_echo = move || {
+        let on = !echo.peek();
+        echo.set(on);
+        save_echo_removal(on);
+        if matches!(state.peek(), Test::On | Test::Starting) {
+            start(state);
+        }
+        // Done also when this page is closed meanwhile.
+        runtime_core::spawn_then_in(&crate::app::shell_alive(), crate::backend::reopen_mic(), |()| {});
+    };
     let busy = memo(move || matches!(state.get(), Test::Starting | Test::On));
     let heard = memo(move || level.get().is_some_and(|mic| !mic.gated));
     let distorted = memo(move || level.get().is_some_and(|mic| mic.distorted));
     let says = move || match state.get() {
         Test::Starting => "Starting your microphone…".to_string(),
         Test::Failed(why) => format!("The test did not start: {why}"),
+        Test::On if echo.get() => "Say something: you hear yourself as the others would, but cut up: echo removal takes your own voice for an echo here. With headphones on, turn it off below."
+            .to_string(),
         Test::On => "Say something: you hear yourself as the others would. Nobody else does, in a call too. Headphones keep it from echoing."
             .to_string(),
         Test::Off => "Hear your microphone as the others would, and find the right place for the line below.".to_string(),
@@ -203,6 +218,13 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
                 about = "Turn this off to set yourself how loud your microphone has to be before others hear it.",
                 on = rx!(!by_hand.get()),
                 on_press = move || set(!by_hand.peek(), line.peek()),
+            )
+            SwitchRow(
+                test_id = "mic-echo",
+                label = "Remove echo",
+                about = "Keep this on with speakers, or others hear themselves. Turn it off with headphones: your voice gets through whole, also in the test above and with two accounts on one computer.",
+                on = echo,
+                on_press = toggle_echo,
             )
             SwitchRow(
                 test_id = "mic-even",

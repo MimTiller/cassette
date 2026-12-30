@@ -110,13 +110,14 @@ pub fn save_gate(by_hand: bool, db: i8) {
     let _ = store().set_now(KEY_GATE_DB, &db.clamp(GATE_LEAST, GATE_MOST).to_string());
 }
 
-const KEY_GAIN: &str = "rwnd.voice.gain";
+// Not "rwnd.voice.gain": what is saved there was held to 12 dB.
+const KEY_GAIN: &str = "rwnd.voice.mic-gain";
 
 /// The gain, in dB, that the chosen microphone ended up with. Another one starts from none.
 pub fn mic_gain() -> i8 {
     let saved = store().get_now(KEY_GAIN).ok().flatten().unwrap_or_default();
     match saved.split_once(' ') {
-        Some((db, device)) if device == input_device() => db.parse::<i8>().unwrap_or(0).clamp(-12, 12),
+        Some((db, device)) if device == input_device() => db.parse::<i8>().unwrap_or(0).clamp(-12, 24),
         _ => 0,
     }
 }
@@ -125,7 +126,8 @@ pub fn save_mic_gain(db: i8) {
     let _ = store().set_now(KEY_GAIN, &format!("{db} {}", input_device()));
 }
 
-const KEY_EVEN: &str = "rwnd.voice.even";
+// Not "rwnd.voice.even": the switch used to save the opposite there.
+const KEY_EVEN: &str = "rwnd.voice.even-out";
 
 /// Whether the voice is brought to the loudness of everybody else's before it is sent. So unless turned off.
 pub fn even_volume() -> bool {
@@ -149,6 +151,18 @@ pub fn sibilants() -> u32 {
 
 pub fn save_sibilants(how: u32) {
     let _ = store().set_now(KEY_SIBILANTS, &how.min(2).to_string());
+}
+
+const KEY_ECHO: &str = "rwnd.voice.echo";
+
+/// Whether the browser takes what this device plays out of the microphone. It cannot tell the owner's own voice, played back, from
+/// an echo, and cuts it up: in the microphone test, and with two accounts on one computer. So unless turned off.
+pub fn echo_removal() -> bool {
+    store().get_now(KEY_ECHO).ok().flatten().as_deref() != Some("off")
+}
+
+pub fn save_echo_removal(on: bool) {
+    let _ = store().set_now(KEY_ECHO, if on { "on" } else { "off" });
 }
 
 const KEY_INPUT: &str = "rwnd.voice.input";
@@ -183,7 +197,7 @@ mod tests {
 
     fn isolated(f: impl FnOnce()) {
         let _guard = LOCK.lock().unwrap();
-        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN, KEY_GAIN, KEY_SIBILANTS] {
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN, KEY_GAIN, KEY_SIBILANTS, KEY_ECHO] {
             let _ = store().remove_now(key);
         }
         f();
@@ -252,6 +266,17 @@ mod tests {
             assert_eq!(share_options(), (1080, 30, false));
             save_share_smooth(true);
             assert_eq!(share_options(), (1080, 30, true));
+        });
+    }
+
+    #[test]
+    fn echo_is_removed_unless_turned_off() {
+        isolated(|| {
+            assert!(echo_removal());
+            save_echo_removal(false);
+            assert!(!echo_removal());
+            save_echo_removal(true);
+            assert!(echo_removal());
         });
     }
 
