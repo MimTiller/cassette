@@ -12,7 +12,8 @@ self.addEventListener('push', (event) => {
     body: data.body || '',
     tag: data.tag || undefined,
     icon: '/icons/icon-any-192.png',
-    badge: '/icons/icon-maskable-192.png',
+    // Android shows only the shape of this one, so it is a silhouette.
+    badge: '/icons/icon-badge-96.png',
     data: { url: data.url || '/' },
   }));
 });

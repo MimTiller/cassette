@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 #
 # Finish a web bundle so it can be served: `idealyst build --web --release`
-# leaves out three things the page needs, because they are not part of the app:
+# leaves out four things the page needs, because they are not part of the app:
 #
 #   sw.js, manifest.webmanifest   the service worker and install manifest that
 #                                 index.html links (committed here: deploy/web-static/)
+#   icons/icon-*.png              the installed app's icons, which those two and
+#                                 index.html name (drawn from the app's mark,
+#                                 discord-clone/icons/sunset.svg)
 #   assets/DeepFilterNet3_onnx.tar.gz   the noise-suppression model the wasm
 #                                 fetches at run time (7.8 MB, deliberately not
 #                                 committed; downloaded from upstream at a
@@ -43,12 +46,15 @@ if [ ! -f "$model" ] || [ "$(sum "$model")" != "$SHA256" ]; then
     mv "$model.partial" "$model"
 fi
 
-mkdir -p "$dest/assets"
+mkdir -p "$dest/assets" "$dest/icons"
 cp "$here/web-static/sw.js" "$here/web-static/manifest.webmanifest" "$dest/"
+cp "$here"/web-static/icons/*.png "$dest/icons/"
 cp "$model" "$dest/assets/DeepFilterNet3_onnx.tar.gz"
 
-# Every file index.html links to must now exist.
-for f in sw.js manifest.webmanifest assets/DeepFilterNet3_onnx.tar.gz; do
+# Every file index.html links to must now exist. A missing one is not a 404 on
+# the server: it answers with the page itself, so nobody notices.
+icons="$(grep -hoE 'icons/[A-Za-z0-9_-]+\.(png|svg)' "$dest/index.html" "$dest/manifest.webmanifest" "$dest/sw.js" | sort -u)"
+for f in sw.js manifest.webmanifest assets/DeepFilterNet3_onnx.tar.gz $icons; do
     [ -s "$dest/$f" ] || { echo "error: $dest/$f is missing after assembly" >&2; exit 1; }
 done
 echo "assembled $dest: sw.js, manifest.webmanifest, assets/DeepFilterNet3_onnx.tar.gz (sha256 verified)"
