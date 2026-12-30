@@ -252,6 +252,8 @@ fn ask(s: &ShellState, channel: i64, turn: u32) {
                     s.live_voice_rev.update(|r| r.wrapping_add(1));
                 }
                 tell_watched(&s);
+                // Asked for what it learns of the microphone on the way.
+                let _ = crate::backend::mic_level();
                 let err = s.voice_error;
                 let showing = matches!(err.get(), Some((c, ref m)) if c == channel && m == BLOCKED);
                 if blocked && !showing {

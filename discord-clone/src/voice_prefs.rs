@@ -110,6 +110,21 @@ pub fn save_gate(by_hand: bool, db: i8) {
     let _ = store().set_now(KEY_GATE_DB, &db.clamp(GATE_LEAST, GATE_MOST).to_string());
 }
 
+const KEY_GAIN: &str = "rwnd.voice.gain";
+
+/// The gain, in dB, that the chosen microphone ended up with. Another one starts from none.
+pub fn mic_gain() -> i8 {
+    let saved = store().get_now(KEY_GAIN).ok().flatten().unwrap_or_default();
+    match saved.split_once(' ') {
+        Some((db, device)) if device == input_device() => db.parse::<i8>().unwrap_or(0).clamp(-12, 12),
+        _ => 0,
+    }
+}
+
+pub fn save_mic_gain(db: i8) {
+    let _ = store().set_now(KEY_GAIN, &format!("{db} {}", input_device()));
+}
+
 const KEY_EVEN: &str = "rwnd.voice.even";
 
 /// Whether the voice is brought to the loudness of everybody else's before it is sent. So unless turned off.
@@ -153,7 +168,7 @@ mod tests {
 
     fn isolated(f: impl FnOnce()) {
         let _guard = LOCK.lock().unwrap();
-        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN] {
+        for key in [KEY, KEY_SHARE_HEIGHT, KEY_SHARE_FPS, KEY_SHARE_SMOOTH, KEY_INPUT, KEY_OUTPUT, KEY_GATE, KEY_GATE_DB, KEY_EVEN, KEY_GAIN] {
             let _ = store().remove_now(key);
         }
         f();
@@ -222,6 +237,23 @@ mod tests {
             assert_eq!(share_options(), (1080, 30, false));
             save_share_smooth(true);
             assert_eq!(share_options(), (1080, 30, true));
+        });
+    }
+
+    #[test]
+    fn a_gain_belongs_to_the_microphone_it_was_learned_on() {
+        isolated(|| {
+            assert_eq!(mic_gain(), 0);
+            save_mic_gain(-9);
+            assert_eq!(mic_gain(), -9);
+            save_input_device("headset");
+            assert_eq!(mic_gain(), 0);
+            save_mic_gain(5);
+            assert_eq!(mic_gain(), 5);
+            save_input_device("");
+            assert_eq!(mic_gain(), 0, "one is kept, for the one in use");
+            let _ = store().set_now(KEY_GAIN, "loud ");
+            assert_eq!(mic_gain(), 0);
         });
     }
 

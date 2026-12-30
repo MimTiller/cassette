@@ -106,6 +106,8 @@ thread_local! {
     /// this is: one given up while the microphone was opening does not start.
     static MIC_TEST: RefCell<Option<call_audio::MicTest>> = const { RefCell::new(None) };
     static MIC_TEST_TURN: Cell<u32> = const { Cell::new(0) };
+    /// The microphone the call was opened with, as `voice_prefs` has it.
+    static CALL_MIC: RefCell<String> = const { RefCell::new(String::new()) };
     /// Whether the call's microphone was off already, by the server's word.
     static MIC_HELD: Cell<bool> = const { Cell::new(false) };
     /// Which remotes this tab has locally muted (mute keeps the volume:
@@ -243,6 +245,7 @@ fn voice_stages() -> VoiceStages {
     VoiceStages {
         level: crate::voice_prefs::even_volume(),
         gate_db: crate::voice_prefs::gate(),
+        start_gain_db: crate::voice_prefs::mic_gain(),
         ..VoiceStages::default()
     }
 }
@@ -329,17 +332,33 @@ fn testing_mic() -> bool {
     MIC_TEST.with(|t| t.borrow().is_some())
 }
 
-/// How loud the cleaned microphone is, from 0 to 1, and whether the threshold
-/// keeps it from being sent: in the test, or else in the call.
+/// Remember where the leveller settled on the microphone, for the next call.
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-pub(crate) fn mic_level() -> Option<(f32, bool)> {
-    let of = |s: call_audio::Stats| (s.level, s.gated);
-    let tested = MIC_TEST.with(|t| t.borrow().as_ref().map(|test| of(test.stats())));
-    tested.or_else(|| with_call(|c| of(*c.stats.borrow())))
+fn keep_gain(settled: Option<f32>) {
+    if let Some(db) = settled.map(|db| db.round() as i8) {
+        // Within a word's difference of what is saved it is the same.
+        if (db - crate::voice_prefs::mic_gain()).abs() >= 2 {
+            crate::voice_prefs::save_mic_gain(db);
+        }
+    }
+}
+
+/// How the cleaned microphone does: in the test, or else in the call.
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+pub(crate) fn mic_level() -> Option<crate::backend::MicLevel> {
+    let of = |s: call_audio::Stats, learn: bool| {
+        keep_gain(s.settled_gain_db.filter(|_| learn));
+        crate::backend::MicLevel { level: s.level, gated: s.gated, distorted: s.distorted }
+    };
+    let tested = MIC_TEST.with(|t| t.borrow().as_ref().map(|test| of(test.stats(), true)));
+    // Another microphone picked in a call is there from the next one on, and
+    // is not to get what this one learned.
+    let own = CALL_MIC.with(|m| *m.borrow() == crate::voice_prefs::input_device());
+    tested.or_else(|| with_call(|c| of(*c.stats.borrow(), own)))
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-pub(crate) fn mic_level() -> Option<(f32, bool)> {
+pub(crate) fn mic_level() -> Option<crate::backend::MicLevel> {
     None
 }
 
@@ -393,6 +412,7 @@ pub(crate) async fn connect(channel_id: i64, relay: String, grant: String) -> Re
     let dial = DIAL.with(Cell::get);
     let hear = move |text: String| on_control(dial, text);
     apply_audio_devices();
+    CALL_MIC.with(|m| m.replace(crate::voice_prefs::input_device()));
     let access = || Access {
         room: room_of(&grant),
         grant: Some(grant.clone()),

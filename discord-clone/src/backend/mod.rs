@@ -1159,9 +1159,19 @@ pub fn stop_mic_test() {
     calls::stop_mic_test()
 }
 
-/// How loud the cleaned microphone is, from 0 to 1, and whether the threshold
-/// keeps it from being sent. `None` while neither a test nor a call has it.
-pub fn mic_level() -> Option<(f32, bool)> {
+/// How this device's microphone does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicLevel {
+    /// How loud it is once cleaned, from 0 to 1.
+    pub level: f32,
+    /// Whether the threshold keeps it from being sent.
+    pub gated: bool,
+    /// Whether it is set so high that it distorts.
+    pub distorted: bool,
+}
+
+/// `None` while neither a test nor a call has the microphone.
+pub fn mic_level() -> Option<MicLevel> {
     calls::mic_level()
 }
 

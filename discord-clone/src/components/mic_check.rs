@@ -9,6 +9,7 @@ use runtime_core::{
     StyleRules, Transition,
 };
 
+use crate::backend::MicLevel;
 use crate::settings_suite::settings_card;
 use crate::style_helpers::{col, pct, px, rounded};
 use crate::styles::ThresholdSlider;
@@ -65,7 +66,7 @@ fn stop(state: Signal<Test>) {
 }
 
 /// Look at the microphone's level for as long as the page is there.
-fn follow(level: Signal<Option<(f32, bool)>>) {
+fn follow(level: Signal<Option<MicLevel>>) {
     runtime_core::after_ms_detached(METER_MS, move || {
         if !level.is_alive() {
             return;
@@ -85,7 +86,7 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
     let state = signal(Test::Off);
     let by_hand = signal(gate().is_some());
     let line = signal(f32::from(gate_db()));
-    let level: Signal<Option<(f32, bool)>> = signal(None);
+    let level: Signal<Option<MicLevel>> = signal(None);
     follow(level);
     runtime_core::on_scope_drop(crate::backend::stop_mic_test);
     effect!({
@@ -110,7 +111,8 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
         crate::backend::apply_voice();
     };
     let busy = memo(move || matches!(state.get(), Test::Starting | Test::On));
-    let heard = memo(move || level.get().is_some_and(|(_, gated)| !gated));
+    let heard = memo(move || level.get().is_some_and(|mic| !mic.gated));
+    let distorted = memo(move || level.get().is_some_and(|mic| mic.distorted));
     let says = move || match state.get() {
         Test::Starting => "Starting your microphone…".to_string(),
         Test::Failed(why) => format!("The test did not start: {why}"),
@@ -123,7 +125,7 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
         left: Some(px(0.0)),
         top: Some(px(0.0)),
         height: Some(pct(100.0)),
-        width: Some(pct(level.get().map_or(0.0, |(level, _)| place(in_db(level))))),
+        width: Some(pct(level.get().map_or(0.0, |mic| place(in_db(mic.level))))),
         background: Some(col(if heard.get() { theme::SUCCESS } else { theme::WARNING })),
         width_transition: Some(Transition::new(METER_MS as u32, Easing::Linear)),
         ..rounded(5.0)
@@ -163,6 +165,11 @@ pub fn MicCheck(#[prop(required)] suppressor: Signal<u32>, #[prop(required)] pic
                     view(style = fill) {}
                     if by_hand.get() {
                         view(style = mark) {}
+                    }
+                }
+                if distorted.get() {
+                    text(style = StyleRules { font_size: Some(px(13.0)), color: Some(col(theme::WARNING)), ..Default::default() }, test_id = "mic-distorted") {
+                        "Your microphone is too loud and distorts. Turn it down in your computer's sound settings: here it can only be made quieter, not clearer."
                     }
                 }
                 if by_hand.get() {

@@ -197,6 +197,8 @@ fn DevicePicker(
             crate::voice_prefs::save_output_device(id);
         }
         crate::backend::apply_audio_devices();
+        // The gain to start from goes with the microphone.
+        crate::backend::apply_voice();
         picks.update(|n| n.wrapping_add(1));
         saved.set(id.to_string());
         open.set(false);
