@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'self'" />
+<title>Share your screen</title>
+<style>
+  body { margin: 0; background: #2b2d31; color: #dbdee1; font: 14px system-ui, sans-serif; }
+  h2 { font-size: 12px; margin: 18px 20px 8px; color: #b5bac1; text-transform: uppercase; }
+  .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; padding: 0 20px; }
+  button { background: #1e1f22; color: inherit; border: 2px solid transparent; border-radius: 8px; padding: 8px; font: inherit; text-align: left; cursor: pointer; }
+  button:hover, button:focus-visible { border-color: #5865f2; outline: none; }
+  img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; display: block; background: #000; border-radius: 4px; }
+  span { display: block; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body><main></main><script src="picker.js"></script></body>
+</html>

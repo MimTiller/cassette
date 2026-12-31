@@ -1,0 +1,54 @@
+{
+  "name": "rwnd",
+  "productName": "RWND",
+  "version": "0.1.0",
+  "description": "RWND: chat, voice and screen sharing",
+  "author": {
+    "name": "RWND",
+    "email": "noreply@rwnd.chat"
+  },
+  "homepage": "https://rwnd.chat",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --publish never"
+  },
+  "build": {
+    "appId": "chat.rwnd.desktop",
+    "files": [
+      "*.js",
+      "*.html",
+      "build/icon.png"
+    ],
+    "publish": {
+      "provider": "github",
+      "owner": "MimTiller",
+      "repo": "cassette",
+      "releaseType": "draft"
+    },
+    "win": {
+      "target": "nsis",
+      "artifactName": "RWND-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Network",
+      "artifactName": "RWND-${version}.${ext}"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0"
+  },
+  "overrides": {
+    "semver": "^7.8.6"
+  }
+}
