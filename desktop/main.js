@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Menu, Tray, Notification, desktopCapturer, ipcMain, nativeImage, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const sound = require('./sound.js');
 
 const HOME = process.env.RWND_URL || 'https://rwnd.chat/';
 const ORIGIN = new URL(HOME).origin;
@@ -15,6 +16,9 @@ let win = null;
 let tray = null;
 let quitting = false;
 let updateReady = null;
+// What the share being started is to have for sound, and what ends the sound of the one that runs.
+let soundWanted = null;
+let soundEnd = null;
 
 const ours = (url) => { try { return new URL(url).origin === ORIGIN; } catch { return false; } };
 const outside = (url) => { if (/^(https?|mailto):/i.test(url)) shell.openExternal(url); };
@@ -43,6 +47,7 @@ function open() {
     title: 'RWND', icon, backgroundColor: '#1e1f22', autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.js'),
       // A call goes on while the window is hidden or behind another.
       backgroundThrottling: false,
       spellcheck: true,
@@ -81,44 +86,77 @@ function trayMenu() {
   ]);
 }
 
-// "Share your screen": the page asks for a screen or a window, and the choice is made here. Under Wayland the system asks
-// itself, and what it gives is the only one there is.
+// This app's own processes, whose sound is the call.
+const own = () => new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)]);
+
+// "Share your screen": the page asks for a screen or a window, and the choice is made here, of its sound too. Under Wayland the
+// system asks itself, and what it gives is the only one there is.
 function shareScreen() {
   session.defaultSession.setDisplayMediaRequestHandler(async (request, answer) => {
+    soundWanted = null;
     if (!ours(request.securityOrigin)) return answer({});
     let sources = [];
     try {
       sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
     } catch { /* refused by the system */ }
-    const wayland = process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland';
-    const source = wayland || process.env.RWND_PICK_FIRST ? sources[0] : await pick(sources);
-    if (!source) return answer({});
-    // What the computer plays can be captured on Windows only.
-    answer({ video: source, ...(request.audioRequested && process.platform === 'win32' ? { audio: 'loopback' } : {}) });
+    const picked = await pick(sources);
+    if (!picked) return answer({});
+    soundWanted = picked.sound;
+    return answer({ video: picked.source });
   });
+
+  const end = () => { if (soundEnd) soundEnd(); soundEnd = null; };
+  const fromUs = (event) => win && event.sender === win.webContents && ours(event.senderFrame ? event.senderFrame.url : '');
+  ipcMain.handle('sound:start', (event) => {
+    end();
+    if (!fromUs(event) || !soundWanted) return false;
+    const page = event.sender;
+    let over = false;
+    soundEnd = sound.start(soundWanted, own, (pcm) => { if (!over && !page.isDestroyed()) page.send('sound', pcm); }, () => { over = true; });
+    soundWanted = null;
+    return !!soundEnd;
+  });
+  ipcMain.on('sound:stop', (event) => { if (fromUs(event)) end(); });
+  app.on('web-contents-created', (_event, page) => page.on('did-start-navigation', (at) => { if (at.isMainFrame && !at.isSameDocument && win && page === win.webContents) end(); }));
+  app.on('will-quit', end);
 }
 
-function pick(sources) {
-  if (!sources.length || !win) return Promise.resolve(null);
+async function pick(sources) {
+  if (!sources.length || !win) return null;
+  const can = await sound.possible();
+  const apps = can ? await sound.choices(own()) : [];
+  const windows = process.platform === 'win32';
+  const things = sources.map((s) => ({
+    id: s.id, name: s.name, screen: s.id.startsWith('screen:'), picture: s.thumbnail.toDataURL(),
+    // The sound a window comes with: its program's, which Windows tells by the window and Linux by a name that fits.
+    sound: s.id.startsWith('screen:') ? 'all' : windows ? `window:${s.id.split(':')[1]}` : fitting(s.name, apps),
+  }));
   return new Promise((done) => {
     const picker = new BrowserWindow({
-      parent: win, modal: true, width: 760, height: 560, title: 'Share your screen', icon, backgroundColor: '#2b2d31',
+      parent: win, modal: true, width: 780, height: 620, title: 'Share your screen', icon, backgroundColor: '#2b2d31',
       autoHideMenuBar: true, minimizable: false, maximizable: false,
       webPreferences: { contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'picker-preload.js') },
     });
     let picked = null;
-    const heard = (event, id) => {
+    const heard = (event, id, wanted) => {
       if (event.sender !== picker.webContents) return;
-      picked = sources.find((s) => s.id === id) || null;
+      const source = sources.find((s) => s.id === id);
+      const known = wanted === 'all' || things.some((t) => t.sound === wanted) || apps.some((a) => `app:${a.id}` === wanted);
+      picked = source ? { source, sound: can && known ? wanted : null } : null;
       picker.close();
     };
     ipcMain.on('picked', heard);
     picker.on('closed', () => { ipcMain.removeListener('picked', heard); done(picked); });
-    picker.webContents.on('did-finish-load', () => picker.webContents.send('sources', sources.map((s) => ({
-      id: s.id, name: s.name, screen: s.id.startsWith('screen:'), picture: s.thumbnail.toDataURL(),
-    }))));
+    picker.webContents.on('did-finish-load', () => picker.webContents.send('sources', { things, apps, can, windows }));
     picker.loadFile(path.join(__dirname, 'picker.html'));
   });
+}
+
+// The program of `apps` whose name is in a window's title, or else everything.
+function fitting(title, apps) {
+  const is = title.toLowerCase();
+  const one = apps.find((a) => is.includes(a.name.toLowerCase()) || is.includes(String(a.id).toLowerCase()));
+  return one ? `app:${one.id}` : 'all';
 }
 
 function permissions() {

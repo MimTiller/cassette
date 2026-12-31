@@ -3,11 +3,14 @@
 #
 #   cd desktop && npm version 0.2.0 --no-git-tag-version   # then commit, and:
 #   git tag v0.2.0 && git push origin v0.2.0
+#
+# A push to a branch `desktop-…` only builds and tries them.
 name: Desktop apps
 
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: ['desktop-*']
 
 permissions:
   contents: write
@@ -18,9 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: The tag is the version in package.json
+        if: github.ref_type == 'tag'
         run: test "v$(node -p "require('./desktop/package.json').version")" = "$GITHUB_REF_NAME"
       # Made once, before both builds look for it.
-      - run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --title "RWND ${GITHUB_REF_NAME#v}" --generate-notes
+      - if: github.ref_type == 'tag'
+        run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --title "RWND ${GITHUB_REF_NAME#v}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -41,6 +46,25 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
-      - run: npx electron-builder --publish always
+      # What records the sound of a share on Windows.
+      - if: runner.os == 'Windows'
+        run: cargo build --release --manifest-path native/Cargo.toml
+      - run: npx electron-builder --publish ${{ github.ref_type == 'tag' && 'always' || 'never' }}
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Whether that records what it should, with a sound card there is not. Apart from the builds: it installs a driver of
+  # somebody else's, and has no right to write here.
+  sound-on-windows:
+    if: github.ref_type == 'branch'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925 # v1
+      - run: cargo build --release --manifest-path desktop/native/Cargo.toml
+      - shell: pwsh
+        run: ./desktop/native/try.ps1

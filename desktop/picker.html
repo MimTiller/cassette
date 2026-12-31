@@ -5,14 +5,22 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'self'" />
 <title>Share your screen</title>
 <style>
-  body { margin: 0; background: #2b2d31; color: #dbdee1; font: 14px system-ui, sans-serif; }
+  body { margin: 0; background: #2b2d31; color: #dbdee1; font: 14px system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+  main { flex: 1; overflow-y: auto; padding-bottom: 16px; }
+  footer { display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: #232428; }
+  footer label { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+  select { flex: 1; min-width: 0; max-width: 380px; background: #1e1f22; color: inherit; border: 1px solid #3f4147; border-radius: 6px; padding: 9px 10px; font: inherit; }
+  #share { background: #5865f2; color: #fff; padding: 10px 22px; border: 0; }
+  #share:disabled { opacity: .5; cursor: default; }
+  #note { color: #b5bac1; font-size: 12px; }
   h2 { font-size: 12px; margin: 18px 20px 8px; color: #b5bac1; text-transform: uppercase; }
   .all { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; padding: 0 20px; }
   button { background: #1e1f22; color: inherit; border: 2px solid transparent; border-radius: 8px; padding: 8px; font: inherit; text-align: left; cursor: pointer; }
-  button:hover, button:focus-visible { border-color: #5865f2; outline: none; }
+  .all button:hover, button:focus-visible { border-color: #4e5058; outline: none; }
+  .all button[aria-pressed=true] { border-color: #5865f2; }
   img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; display: block; background: #000; border-radius: 4px; }
   span { display: block; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
-<body><main></main><script src="picker.js"></script></body>
+<body><main></main><footer><label>Sound <select id="sound"></select></label><span id="note"></span><button id="share" disabled>Share</button></footer><script src="picker.js"></script></body>
 </html>
